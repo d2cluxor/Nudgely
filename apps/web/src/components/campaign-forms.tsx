@@ -114,6 +114,7 @@ export interface EditorInitial {
   sendAt: 'now' | 'later';
   scheduledAt: string;
   quietHoursOverride: boolean;
+  linkUrl: string;
 }
 
 export function CampaignEditor({
@@ -192,6 +193,27 @@ export function CampaignEditor({
             Only templates WhatsApp has approved can be sent.
           </p>
         </div>
+      </div>
+      <div>
+        <label htmlFor="linkUrl" className="block text-sm font-medium">
+          Link opens <span className="font-normal text-fg-muted">(for a tracked-link button)</span>
+        </label>
+        <input
+          id="linkUrl"
+          name="linkUrl"
+          type="url"
+          inputMode="url"
+          maxLength={2000}
+          placeholder="https://yourstore.in/collections/diwali"
+          disabled={!editable}
+          defaultValue={v?.linkUrl ?? initial.linkUrl}
+          aria-describedby="linkUrl-hint"
+          className={inputCls}
+        />
+        <p id="linkUrl-hint" className="mt-1 text-xs text-fg-muted">
+          Each person gets their own short link to this page, with UTM tags, so clicks and orders
+          can be counted. Leave empty if the template has no tracked link.
+        </p>
       </div>
       <fieldset>
         <legend className="text-sm font-medium">When</legend>

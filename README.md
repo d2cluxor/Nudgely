@@ -12,10 +12,10 @@ WhatsApp + email engagement and marketing automation for Indian D2C brands (Shop
 apps/
   web/        Next.js App Router: sign-up/login (Better Auth), workspaces, team management,
               audit log, system email (Resend), app shell
-  ingress/    Separate Next.js/Vercel project for provider webhooks (app_ingress DB role);
-              POST /webhooks/shopify is live
+  ingress/    Separate Next.js/Vercel project for provider webhooks and click redirects
+              (app_ingress DB role); POST /webhooks/shopify and GET /l/<code> are live
   worker/     Background worker: runs @nudgely/jobs schedules and tasks (segment refresh,
-              nightly RFM, campaign start/send) with the local runner; /health endpoint
+              nightly RFM, campaign start/send, clicks, attribution) with the local runner; /health
 packages/
   core/       Domain constants, role permission matrix, provider ports. No framework imports.
   adapters/   Provider implementations behind the core ports. Today: a sandbox WhatsApp
@@ -23,12 +23,12 @@ packages/
   crypto/     KMS envelope encryption (AES-256-GCM), erasure HMAC, API keys, webhook signatures
   db/         withWorkspace()/withUser()/withRole() for RLS, credential vault, workspaces,
               invitations, member roles/removal, audit log, contacts, imports, templates,
-              segments, RFM, channels, campaigns, job sweeps
+              segments, RFM, channels, campaigns, clicks + attribution, replies, job sweeps
   jobs/       Runtime-agnostic task + schedule definitions, cron, in-process LocalRunner
 db/
-  migrations/ 001–019 SQL (forced RLS on every tenant table; 013 = auth tables + app_auth role,
+  migrations/ 001–020 SQL (forced RLS on every tenant table; 013 = auth tables + app_auth role,
               014 = audit actor email, 015 imports, 016 template drafts, 017 segment names,
-              018 job sweeps + RFM snapshots, 019 campaigns)
+              018 job sweeps + RFM snapshots, 019 campaigns, 020 links/attribution)
   seed/       Plans, playbooks, roles, feature flags
   tests/      run_validation.sh + rls_isolation_test.sql
 docs/plan/    Planning pack (docs 00–17, research)
@@ -79,31 +79,36 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 
 ## Open decisions found while building
 
-| #   | Question                                          | Where it conflicts                                                                                                                          | What the code does now                                                                                   |
-| --- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| 1   | Which roles exist?                                | PRD §2.1 has 7 (incl. `billing`, `support_agent`); the `workspace_role` enum has 6 (`support`, no `billing`); doc 16 S1-3 mentions `viewer` | The 6 enum roles, permissions from the PRD matrix                                                        |
-| 2   | API key format                                    | doc 10 §10 `plt_live_…`; SQL + doc 06 `pk_live_<8>.<secret>`                                                                                | Follows the SQL                                                                                          |
-| 3   | Store payloads with bad signatures?               | `app.ingest_inbound_event` parks them in `inbound_events_unrouted`; doc 06 §7 says "payload not stored"                                     | Rejects with 401 before the DB call                                                                      |
-| 4   | Can a developer create keys with `contacts:read`? | PRD gives developers masked contact reads only                                                                                              | No: `contacts:read` needs unmasked access (owner/admin/marketer/support)                                 |
-| 5   | `roles.permissions` in the seed                   | Seed strings differ from the PRD matrix                                                                                                     | TypeScript matrix is the source; seed column not used yet                                                |
-| 6   | What a hand-recorded opt-in stores                | doc 07 §8.5 wants the notice text the customer saw; a member recording consent has none                                                     | `notice_version = 'manual'`, source `manual_by_member`, note of 10+ chars as evidence                    |
-| 7   | Who may record consent by hand                    | PRD §2.2: support may opt people out but not in                                                                                             | Opt-in: owner/admin/marketer. Opt-out: those plus support                                                |
-| 8   | Consent source name for imports                   | PRD FR-CNS-004 `csv_import_declared`; doc 07 §8.5 `import_attested`                                                                         | `csv_import_declared`; method, wording, date and attester in `evidence`                                  |
-| 9   | Import size and where it runs                     | PRD says up to 1,00,000 rows (hypothesis); doc 04 plans an async job + Storage                                                              | Runs in the request, up to 25,000 rows (~35 s locally); file not kept                                    |
-| 10  | Template drafts before WhatsApp is connected      | 004 makes `templates.channel_account_id` required; onboarding writes templates before Embedded Signup ends                                  | Migration 016 allows drafts without an account; submission requires one (DB check)                       |
-| 11  | "Each edit creates a version" (FR-TPL-002)        | A row per keystroke-save would bury the history                                                                                             | Unsubmitted drafts save in place; editing a submitted version starts a new one                           |
-| 12  | When dynamic segments refresh (FR-SEG-001)        | Doc 06 wants refresh on change or every 15 min; there is no job runner yet                                                                  | Recomputed on save and with "Refresh now"; the live count is always computed fresh                       |
-| 13  | "Last N days" and the workspace timezone          | Rolling windows could count calendar days in IST or exact hours back from now                                                               | Exact rolling window from now (stated under the builder)                                                 |
-| 14  | Segment names and case                            | 003's unique constraint is case-sensitive, so "VIP" and "vip" could sit side by side in a campaign picker                                   | Migration 017: unique per workspace ignoring case                                                        |
-| 15  | Job runtime (doc 04 §7: Trigger.dev)              | Trigger.dev needs an account and the India-residency decision (doc 12 §80) is open                                                          | Tasks are plain functions in `packages/jobs`; a local runner runs them now, Trigger.dev wraps them later |
-| 16  | RFM scoring details (FR-SEG-004)                  | Quintiles split identical values arbitrarily; a 5×5×5 grid is hard to name                                                                  | Percent-rank scores (ties share a score); F and M averaged; 5×5 grid in `RFM_GRID` (HYPOTHESIS)          |
-| 17  | What `total_orders` / `total_spent` count         | Shopify's own count includes cancelled orders                                                                                               | Cancelled orders excluded; the nightly run repairs drift                                                 |
-| 18  | "Suppressed" vs "skipped" (SBR-1)                 | Docs say a gated message is "suppressed"; `messages.status` has `skipped` + `skip_reason`                                                   | `skipped` with a reason; "suppressed" is one reason (opted out / blocked)                                |
-| 19  | Consent purpose for broadcasts                    | A utility template sent to a segment is still a broadcast                                                                                   | Every campaign needs WhatsApp **marketing** consent, whatever the template category                      |
-| 20  | Campaigns before a WhatsApp number exists         | 004 makes `campaigns.channel_account_id` required                                                                                           | Migration 019: drafts need none; scheduling requires one (DB check)                                      |
-| 21  | Approval step (FR-CMP-007)                        | Optional per workspace; not in the P1 slice of doc 16                                                                                       | Not built: anyone with `campaigns.send` sends                                                            |
-| 22  | What the frequency cap counts                     | "2 marketing messages / 24 h" could count attempts or deliveries                                                                            | Messages handed to WhatsApp (sent, delivered, read) in the last 24 h; failed ones don't count            |
-| 23  | `partially_sent` campaign status                  | Mentioned in doc 06, not in the `campaign_status` enum                                                                                      | Not used: a run with some failures is `completed`, failures shown per reason                             |
+| #   | Question                                          | Where it conflicts                                                                                                                          | What the code does now                                                                                    |
+| --- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| 1   | Which roles exist?                                | PRD §2.1 has 7 (incl. `billing`, `support_agent`); the `workspace_role` enum has 6 (`support`, no `billing`); doc 16 S1-3 mentions `viewer` | The 6 enum roles, permissions from the PRD matrix                                                         |
+| 2   | API key format                                    | doc 10 §10 `plt_live_…`; SQL + doc 06 `pk_live_<8>.<secret>`                                                                                | Follows the SQL                                                                                           |
+| 3   | Store payloads with bad signatures?               | `app.ingest_inbound_event` parks them in `inbound_events_unrouted`; doc 06 §7 says "payload not stored"                                     | Rejects with 401 before the DB call                                                                       |
+| 4   | Can a developer create keys with `contacts:read`? | PRD gives developers masked contact reads only                                                                                              | No: `contacts:read` needs unmasked access (owner/admin/marketer/support)                                  |
+| 5   | `roles.permissions` in the seed                   | Seed strings differ from the PRD matrix                                                                                                     | TypeScript matrix is the source; seed column not used yet                                                 |
+| 6   | What a hand-recorded opt-in stores                | doc 07 §8.5 wants the notice text the customer saw; a member recording consent has none                                                     | `notice_version = 'manual'`, source `manual_by_member`, note of 10+ chars as evidence                     |
+| 7   | Who may record consent by hand                    | PRD §2.2: support may opt people out but not in                                                                                             | Opt-in: owner/admin/marketer. Opt-out: those plus support                                                 |
+| 8   | Consent source name for imports                   | PRD FR-CNS-004 `csv_import_declared`; doc 07 §8.5 `import_attested`                                                                         | `csv_import_declared`; method, wording, date and attester in `evidence`                                   |
+| 9   | Import size and where it runs                     | PRD says up to 1,00,000 rows (hypothesis); doc 04 plans an async job + Storage                                                              | Runs in the request, up to 25,000 rows (~35 s locally); file not kept                                     |
+| 10  | Template drafts before WhatsApp is connected      | 004 makes `templates.channel_account_id` required; onboarding writes templates before Embedded Signup ends                                  | Migration 016 allows drafts without an account; submission requires one (DB check)                        |
+| 11  | "Each edit creates a version" (FR-TPL-002)        | A row per keystroke-save would bury the history                                                                                             | Unsubmitted drafts save in place; editing a submitted version starts a new one                            |
+| 12  | When dynamic segments refresh (FR-SEG-001)        | Doc 06 wants refresh on change or every 15 min; there is no job runner yet                                                                  | Recomputed on save and with "Refresh now"; the live count is always computed fresh                        |
+| 13  | "Last N days" and the workspace timezone          | Rolling windows could count calendar days in IST or exact hours back from now                                                               | Exact rolling window from now (stated under the builder)                                                  |
+| 14  | Segment names and case                            | 003's unique constraint is case-sensitive, so "VIP" and "vip" could sit side by side in a campaign picker                                   | Migration 017: unique per workspace ignoring case                                                         |
+| 15  | Job runtime (doc 04 §7: Trigger.dev)              | Trigger.dev needs an account and the India-residency decision (doc 12 §80) is open                                                          | Tasks are plain functions in `packages/jobs`; a local runner runs them now, Trigger.dev wraps them later  |
+| 16  | RFM scoring details (FR-SEG-004)                  | Quintiles split identical values arbitrarily; a 5×5×5 grid is hard to name                                                                  | Percent-rank scores (ties share a score); F and M averaged; 5×5 grid in `RFM_GRID` (HYPOTHESIS)           |
+| 17  | What `total_orders` / `total_spent` count         | Shopify's own count includes cancelled orders                                                                                               | Cancelled orders excluded; the nightly run repairs drift                                                  |
+| 18  | "Suppressed" vs "skipped" (SBR-1)                 | Docs say a gated message is "suppressed"; `messages.status` has `skipped` + `skip_reason`                                                   | `skipped` with a reason; "suppressed" is one reason (opted out / blocked)                                 |
+| 19  | Consent purpose for broadcasts                    | A utility template sent to a segment is still a broadcast                                                                                   | Every campaign needs WhatsApp **marketing** consent, whatever the template category                       |
+| 20  | Campaigns before a WhatsApp number exists         | 004 makes `campaigns.channel_account_id` required                                                                                           | Migration 019: drafts need none; scheduling requires one (DB check)                                       |
+| 21  | Approval step (FR-CMP-007)                        | Optional per workspace; not in the P1 slice of doc 16                                                                                       | Not built: anyone with `campaigns.send` sends                                                             |
+| 22  | What the frequency cap counts                     | "2 marketing messages / 24 h" could count attempts or deliveries                                                                            | Messages handed to WhatsApp (sent, delivered, read) in the last 24 h; failed ones don't count             |
+| 23  | `partially_sent` campaign status                  | Mentioned in doc 06, not in the `campaign_status` enum                                                                                      | Not used: a run with some failures is `completed`, failures shown per reason                              |
+| 24  | Attribution window and multiple orders            | Doc 14 §5.1/§6: 1-day click, both orders after one click count; 011's `attribution_settings` defaults `count_multiple_orders = false`       | Without a settings row: doc 14 defaults (24 h, both count). A row, once saved, is honoured as stored      |
+| 25  | Match methods in P1                               | Doc 14 §5.5 lists click token, checkout token, landing UTM, identity window                                                                 | Click token (from the order's landing URL) and identity window; checkout token arrives with cart journeys |
+| 26  | Where clicks are written                          | Doc 14 §4.2: redirect enqueues, worker writes; no queue exists yet                                                                          | Redirect appends one `link_clicks` row via a definer function; the worker turns it into touches           |
+| 27  | STOP confirmation reply (FR-INB-003)              | Needs a session message through the real provider                                                                                           | Not sent yet; consent changes immediately. Arrives with the Meta adapter                                  |
+| 28  | Opt-outs from unknown numbers                     | A number not in contacts can't have consent withdrawn                                                                                       | Stored as a reply with no contact; no suppression entry yet (needs the identity hasher in the worker)     |
 
 ## Contacts and consent notes
 
@@ -171,6 +176,30 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 - No real WhatsApp connection yet. With `ENABLE_SANDBOX_CHANNEL=1`, Settings → Channels offers a
   **test number**: templates submitted to it are approved at once, sends return fake ids,
   numbers ending in 0000 fail as invalid, and simulated delivered/read receipts are applied.
+
+## Clicks, attribution and replies notes
+
+- Tracked links: a template's website button can be filled with **Tracked link** (URL
+  `https://<link domain>/l/{{1}}`). The campaign says which page it opens; each message gets its
+  own 10-character code. The redirect (`apps/ingress`, `GET /l/<code>`) adds UTMs
+  (`utm_source=whatsapp`, `utm_medium=nudgely_campaign`, `utm_campaign=<campaign slug>`) and the
+  click token `ndg_ct`, and stores only the code, the time and a bot flag (no IP, no user agent).
+  Link previews, scanners and HEAD requests are kept as bots and never counted; repeat clicks on
+  one message within 30 s count once.
+- Attribution (doc 14 §5): each order goes to the latest click on a marketing message within 24 h
+  before it (and at most 7 days after that message was sent). A click token in the order's
+  landing URL finds the click even when the buyer isn't a known contact. Cancelled orders lose
+  their credit. The worker checks orders new or changed in the last 2 days every 5 minutes, and
+  again 15 minutes after each order for late clicks. Reports say "Last-click attribution; does
+  not prove causation." Orders don't arrive from Shopify yet (store connection pending), so
+  this runs on orders written by tests and imports only.
+- Replies (Replies in the sidebar): every inbound WhatsApp message is stored and linked to the
+  contact and the message it answers. Built-in keywords (doc 07 §4, English and Hindi/Hinglish)
+  plus the workspace's own opt the contact out of promotions, out of everything, or back in
+  (START works only for someone who opted in before). Single words must be the whole message;
+  "don't stop my delivery" is just a message. Owners and admins can add keywords.
+- With a test number, Replies → "Try it with the test number" feeds a pretend reply through the
+  same code path real webhooks will use.
 
 ## Background jobs and RFM notes
 

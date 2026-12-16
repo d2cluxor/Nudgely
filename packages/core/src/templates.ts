@@ -51,6 +51,7 @@ export const BINDING_SOURCES = [
   { value: 'checkout.total', label: 'Cart total', group: 'Cart' },
   { value: 'checkout.first_item', label: 'First item in cart', group: 'Cart' },
   { value: 'shop.name', label: 'Store name', group: 'Store' },
+  { value: 'link.tracked', label: 'Tracked link (campaign destination)', group: 'Link' },
   { value: 'static', label: 'Fixed text', group: 'Other' },
 ] as const;
 export type BindingSource = (typeof BINDING_SOURCES)[number]['value'];
@@ -137,6 +138,9 @@ export interface LintIssue {
   field: string;
   message: string;
 }
+
+/** A website button whose {{1}} is a Nudgely short-link code: https://<link domain>/l/{{1}}. */
+export const TRACKED_URL_RE = /^https:\/\/[^/]+\/l\/\{\{\s*1\s*\}\}$/;
 
 const PROMO_RE =
   /\b(sale|offer|discount|deal|off|coupon|cashback|free|hurry|limited time|buy now|shop now)\b|%\s*off|\d+\s*%/i;
@@ -412,7 +416,23 @@ export function lintTemplate(d: TemplateDraft): LintIssue[] {
         field: `variable.${slot}`,
         message: `${label}: choose what fills it when the message is sent.`,
       });
-    else if (v.binding === 'static' && !v.fallback?.trim()) {
+    else if (v.binding === 'link.tracked' && !/^button\.\d+\.1$/.test(slot)) {
+      issues.push({
+        code: 'tracked_link_slot',
+        severity: 'error',
+        field: `variable.${slot}`,
+        message: `${label}: a tracked link can only fill a website button.`,
+      });
+    } else if (v.binding === 'link.tracked') {
+      const b = d.buttons[Number(slot.split('.')[1])];
+      if (b?.type === 'url' && !TRACKED_URL_RE.test(b.url))
+        issues.push({
+          code: 'tracked_link_url',
+          severity: 'error',
+          field: `variable.${slot}`,
+          message: `${label}: a tracked-link button must point to your tracked-link address ending in /l/{{1}}.`,
+        });
+    } else if (v.binding === 'static' && !v.fallback?.trim()) {
       issues.push({
         code: 'static_empty',
         severity: 'error',

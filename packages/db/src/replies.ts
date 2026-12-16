@@ -1,0 +1,313 @@
+import {
+  DEFAULT_KEYWORD_RULES,
+  assertCan,
+  can,
+  classifyInbound,
+  maskPhone,
+  normaliseKeyword,
+  normalizePhone,
+  validKeywordPattern,
+  type InboundIntent,
+  type KeywordAction,
+  type KeywordMatch,
+  type KeywordRule,
+  type WorkspaceRole,
+} from '@nudgely/core';
+import { withWorkspace, type Pool, type Queryable } from './with-workspace';
+
+/**
+ * Minimal inbound processing (FR-INB-001..005, FR-CNS-007, doc 07 §4). One function handles a
+ * parsed inbound WhatsApp message, whichever way it arrived (Meta webhook later; the sandbox's
+ * "simulate a reply" now): store it, link it to the contact and the message it answers, and apply
+ * opt-out / opt-in keywords to the consent ledger. Withdrawal takes effect at once; queued
+ * campaign messages are re-checked by the send-time gate.
+ */
+export class ReplyError extends Error {
+  constructor(
+    public readonly code: 'invalid' | 'exists' | 'not_found',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ReplyError';
+  }
+}
+
+interface Actor {
+  workspaceId: string;
+  userId: string;
+  role: WorkspaceRole;
+}
+const ctx = (a: Actor) => ({ workspaceId: a.workspaceId, userId: a.userId, actorType: 'user' as const });
+const isUuid = (v: unknown): v is string =>
+  typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+
+export interface InboundMessage {
+  channelAccountId: string;
+  providerMessageId: string;
+  /** Sender in E.164. */
+  from: string;
+  type: string;
+  text?: string | null;
+  payload?: string | null;
+  /** Provider id of the outbound message this replies to (button replies carry it). */
+  contextProviderMessageId?: string | null;
+  receivedAt: Date;
+}
+
+export interface InboundResult {
+  duplicate: boolean;
+  intent: InboundIntent;
+  action: KeywordAction | null;
+  contactId: string | null;
+  consentChanged: boolean;
+}
+
+async function activeRules(db: Queryable): Promise<KeywordRule[]> {
+  const r = await db.query<{ match_type: KeywordMatch; pattern: string; action: KeywordAction; is_active: boolean; is_default: boolean }>(
+    `select match_type, pattern::text, action, is_active, is_default from inbound_keyword_rules where channel = 'whatsapp'`,
+  );
+  const off = new Set(r.rows.filter((x) => !x.is_active).map((x) => normaliseKeyword(x.pattern)));
+  const custom = r.rows.filter((x) => x.is_active).map((x) => ({ matchType: x.match_type, pattern: x.pattern, action: x.action }));
+  return [...DEFAULT_KEYWORD_RULES.filter((d) => !off.has(normaliseKeyword(d.pattern))), ...custom];
+}
+
+/** Process one inbound message as actor `system`. Idempotent per provider message id. */
+export async function processInboundMessage(pool: Pool, workspaceId: string, msg: InboundMessage): Promise<InboundResult> {
+  if (!isUuid(msg.channelAccountId) || !/^\+[1-9]\d{6,14}$/.test(msg.from) || !msg.providerMessageId)
+    throw new ReplyError('invalid', 'Malformed inbound message.');
+  return withWorkspace(pool, { workspaceId, actorType: 'system' }, async (db) => {
+    const rules = await activeRules(db);
+    const cls = classifyInbound({ type: msg.type, text: msg.text, payload: msg.payload }, rules);
+    const contact = await db.query<{ id: string }>(
+      `select id from contacts where phone_e164 = $1 and deleted_at is null and pseudonymised_at is null order by created_at limit 1`,
+      [msg.from],
+    );
+    const contactId = contact.rows[0]?.id ?? null;
+    const ins = await db.query<{ id: string }>(
+      `insert into inbound_messages (workspace_id, channel_account_id, contact_id, from_address, provider_message_id, message_type,
+                                     body, payload, context_provider_message_id, intent, received_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       on conflict (workspace_id, channel_account_id, provider_message_id) do nothing
+       returning id`,
+      [workspaceId, msg.channelAccountId, contactId, msg.from, msg.providerMessageId, msg.type.slice(0, 32), msg.text?.slice(0, 4096) ?? null,
+       { ...(msg.payload ? { button_payload: msg.payload.slice(0, 256) } : {}), ...(cls.matched ? { keyword: cls.matched } : {}) },
+       msg.contextProviderMessageId ?? null, cls.intent, msg.receivedAt],
+    );
+    const id = ins.rows[0]?.id;
+    if (!id) return { duplicate: true, intent: cls.intent, action: cls.action, contactId, consentChanged: false };
+
+    // A reply to one of our messages is a touch (reporting only; attribution uses clicks).
+    if (contactId && msg.contextProviderMessageId) {
+      await db.query(
+        `insert into attribution_touches (workspace_id, contact_id, channel, touch_type, message_id, message_created_at, campaign_id, occurred_at)
+         select $1, $2, 'whatsapp', 'reply', m.id, m.created_at, m.campaign_id, $4
+           from messages m where m.provider_message_id = $3 and m.contact_id = $2
+          limit 1`,
+        [workspaceId, contactId, msg.contextProviderMessageId, msg.receivedAt],
+      );
+    }
+
+    let consentChanged = false;
+    if (contactId && cls.action) {
+      const evidence = { keyword: cls.matched, inbound_message_id: id, provider_message_id: msg.providerMessageId };
+      const purposes = cls.action === 'optout_all' ? ['marketing', 'transactional'] : ['marketing'];
+      if (cls.action === 'optin_marketing') {
+        // FR-INB-004: START re-subscribes only someone who opted in before.
+        const before = await db.query(
+          `select 1 from consent_events where contact_id = $1 and channel = 'whatsapp' and purpose = 'marketing' and action = 'grant' limit 1`,
+          [contactId],
+        );
+        const cur = await db.query<{ status: string }>(`select status::text from consents where contact_id = $1 and channel = 'whatsapp' and purpose = 'marketing'`, [contactId]);
+        if (before.rowCount && cur.rows[0]?.status !== 'granted') {
+          await db.query(
+            `insert into consent_events (workspace_id, contact_id, channel, purpose, action, notice_version, source, actor_type, actor_id, evidence, occurred_at)
+             values ($1, $2, 'whatsapp', 'marketing', 'grant', 'keyword_resubscribe', 'inbound_opt_in_keyword', 'contact', $2, $3, $4)`,
+            [workspaceId, contactId, evidence, msg.receivedAt],
+          );
+          consentChanged = true;
+        }
+      } else {
+        for (const purpose of purposes) {
+          const cur = await db.query<{ status: string }>(`select status::text from consents where contact_id = $1 and channel = 'whatsapp' and purpose = $2`, [contactId, purpose]);
+          if (cur.rows[0]?.status === 'withdrawn') continue;
+          await db.query(
+            `insert into consent_events (workspace_id, contact_id, channel, purpose, action, notice_version, source, actor_type, actor_id, evidence, occurred_at)
+             values ($1, $2, 'whatsapp', $3, 'withdraw', 'keyword', 'inbound_opt_out_keyword', 'contact', $2, $4, $5)`,
+            [workspaceId, contactId, purpose, evidence, msg.receivedAt],
+          );
+          consentChanged = true;
+        }
+      }
+    }
+    await db.query(`update inbound_messages set processed_at = now() where id = $1`, [id]);
+    return { duplicate: false, intent: cls.intent, action: cls.action, contactId, consentChanged };
+  });
+}
+
+export interface ReplyRow {
+  id: string;
+  receivedAt: Date;
+  intent: InboundIntent;
+  type: string;
+  text: string | null;
+  buttonPayload: string | null;
+  keyword: string | null;
+  contactId: string | null;
+  contactName: string | null;
+  phone: string | null;
+  campaignId: string | null;
+  campaignName: string | null;
+}
+
+export const REPLY_FILTERS = ['all', 'stop', 'start', 'buttons', 'free_text'] as const;
+export type ReplyFilter = (typeof REPLY_FILTERS)[number];
+
+/** Recent inbound messages (read-only; FR-INB-007: no inbox). Phones masked without PII access. */
+export async function listReplies(pool: Pool, actor: Actor, opts: { filter?: ReplyFilter; limit?: number } = {}): Promise<ReplyRow[]> {
+  assertCan(actor.role, 'timeline.read');
+  const masked = !can(actor.role, 'contacts.read_pii');
+  const filter = opts.filter ?? 'all';
+  const intents: Record<ReplyFilter, string[] | null> = {
+    all: null,
+    stop: ['stop'],
+    start: ['start'],
+    buttons: ['button_reply', 'quick_reply'],
+    free_text: ['free_text', 'other'],
+  };
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const r = await db.query<{
+      id: string; received_at: Date; intent: InboundIntent; message_type: string; body: string | null; payload: Record<string, string>;
+      contact_id: string | null; first_name: string | null; last_name: string | null; from_address: string | null; campaign_id: string | null; campaign_name: string | null;
+    }>(
+      `select i.id, i.received_at, i.intent, i.message_type, i.body, i.payload, i.contact_id, c.first_name, c.last_name, i.from_address,
+              m.campaign_id, cp.name as campaign_name
+         from inbound_messages i
+         left join contacts c on c.id = i.contact_id
+         left join lateral (select campaign_id from messages where provider_message_id = i.context_provider_message_id limit 1) m on true
+         left join campaigns cp on cp.id = m.campaign_id
+        where ($1::text[] is null or i.intent = any($1::text[]))
+        order by i.received_at desc
+        limit $2`,
+      [intents[filter], Math.min(Math.max(opts.limit ?? 100, 1), 500)],
+    );
+    return r.rows.map((x) => ({
+      id: x.id,
+      receivedAt: x.received_at,
+      intent: x.intent,
+      type: x.message_type,
+      text: x.body,
+      buttonPayload: x.payload?.button_payload ?? null,
+      keyword: x.payload?.keyword ?? null,
+      contactId: x.contact_id,
+      contactName: [x.first_name, x.last_name].filter(Boolean).join(' ') || null,
+      phone: x.from_address ? (masked ? maskPhone(x.from_address) : x.from_address) : null,
+      campaignId: x.campaign_id,
+      campaignName: x.campaign_name,
+    }));
+  });
+}
+
+export interface KeywordRuleRow {
+  id: string | null;
+  pattern: string;
+  matchType: KeywordMatch;
+  action: KeywordAction;
+  builtIn: boolean;
+}
+
+/** Built-in keywords (always on) plus the workspace's own (FR-CNS-007: list editable). */
+export async function listKeywordRules(pool: Pool, actor: Actor): Promise<KeywordRuleRow[]> {
+  assertCan(actor.role, 'consents.read');
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const r = await db.query<{ id: string; pattern: string; match_type: KeywordMatch; action: KeywordAction }>(
+      `select id, pattern::text, match_type, action from inbound_keyword_rules where channel = 'whatsapp' and is_active and not is_default order by created_at`,
+    );
+    return [
+      ...DEFAULT_KEYWORD_RULES.map((d) => ({ id: null, pattern: d.pattern, matchType: d.matchType, action: d.action, builtIn: true })),
+      ...r.rows.map((x) => ({ id: x.id, pattern: x.pattern, matchType: x.match_type, action: x.action, builtIn: false })),
+    ];
+  });
+}
+
+const ACTIONS: KeywordAction[] = ['optout_marketing', 'optout_all', 'optin_marketing'];
+
+export async function addKeywordRule(pool: Pool, actor: Actor, input: { pattern: string; matchType: KeywordMatch; action: KeywordAction }): Promise<string> {
+  assertCan(actor.role, 'workspace.settings.edit');
+  const pattern = validKeywordPattern(input.pattern);
+  if (!pattern) throw new ReplyError('invalid', 'Keywords are 2–64 characters (letters, numbers and spaces).');
+  if (!['exact', 'prefix'].includes(input.matchType) || !ACTIONS.includes(input.action)) throw new ReplyError('invalid', 'Choose how it matches and what it does.');
+  if (DEFAULT_KEYWORD_RULES.some((d) => normaliseKeyword(d.pattern) === pattern)) throw new ReplyError('exists', `“${pattern}” is already a built-in keyword.`);
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    try {
+      const r = await db.query<{ id: string }>(
+        `insert into inbound_keyword_rules (workspace_id, channel, match_type, pattern, action, created_by)
+         values ($1, 'whatsapp', $2, $3, $4, $5) returning id`,
+        [actor.workspaceId, input.matchType, pattern, input.action, actor.userId],
+      );
+      await db.query(
+        `insert into audit_logs (workspace_id, actor_type, actor_id, actor_label, action, target_type, target_id, after)
+         values ($1, 'user', $2, (select email::text from users where id = $2), 'keyword.added', 'inbound_keyword_rules', $3, $4)`,
+        [actor.workspaceId, actor.userId, r.rows[0]!.id, { pattern, match_type: input.matchType, action: input.action }],
+      );
+      return r.rows[0]!.id;
+    } catch (err) {
+      if ((err as { code?: string }).code === '23505') throw new ReplyError('exists', `“${pattern}” is already on the list.`);
+      throw err;
+    }
+  });
+}
+
+export async function deleteKeywordRule(pool: Pool, actor: Actor, id: string): Promise<void> {
+  assertCan(actor.role, 'workspace.settings.edit');
+  if (!isUuid(id)) throw new ReplyError('not_found', 'Keyword not found.');
+  await withWorkspace(pool, ctx(actor), async (db) => {
+    const r = await db.query<{ pattern: string; action: string }>(
+      `delete from inbound_keyword_rules where id = $1 and not is_default returning pattern::text, action`,
+      [id],
+    );
+    if (!r.rows[0]) throw new ReplyError('not_found', 'Keyword not found.');
+    await db.query(
+      `insert into audit_logs (workspace_id, actor_type, actor_id, actor_label, action, target_type, target_id, after)
+       values ($1, 'user', $2, (select email::text from users where id = $2), 'keyword.removed', 'inbound_keyword_rules', $3, $4)`,
+      [actor.workspaceId, actor.userId, id, { pattern: r.rows[0].pattern, action: r.rows[0].action }],
+    );
+  });
+}
+
+/**
+ * Dev/demo only: pretend a customer replied to the sandbox number. A button reply answers the
+ * latest message sent to that number. Goes through exactly the same processing as a real one.
+ */
+export async function simulateSandboxReply(
+  pool: Pool,
+  actor: Actor,
+  input: { phone: string; text: string; button: boolean },
+): Promise<InboundResult> {
+  assertCan(actor.role, 'campaigns.send');
+  const phone = normalizePhone(input.phone);
+  if (!phone.ok) throw new ReplyError('invalid', 'Enter a valid phone number.');
+  const text = input.text.trim().slice(0, 1024);
+  if (!text) throw new ReplyError('invalid', 'Write the reply text.');
+  const found = await withWorkspace(pool, ctx(actor), async (db) => {
+    const a = await db.query<{ id: string }>(`select id from channel_accounts where provider = 'sandbox' and status = 'active' limit 1`);
+    const m = input.button
+      ? await db.query<{ provider_message_id: string }>(
+          `select provider_message_id from messages where to_address = $1 and provider_message_id is not null order by created_at desc limit 1`,
+          [phone.e164],
+        )
+      : null;
+    return { accountId: a.rows[0]?.id, context: m?.rows[0]?.provider_message_id ?? null };
+  });
+  if (!found.accountId) throw new ReplyError('not_found', 'Add a test number in Settings → Channels first.');
+  const stop = /^stop promotions$/i.test(text);
+  return processInboundMessage(pool, actor.workspaceId, {
+    channelAccountId: found.accountId,
+    providerMessageId: `sbx.in.${crypto.randomUUID()}`,
+    from: phone.e164,
+    type: input.button ? 'button' : 'text',
+    text,
+    payload: input.button ? (stop ? 'optout:marketing' : text.toLowerCase().replace(/\s+/g, '_').slice(0, 64)) : null,
+    contextProviderMessageId: found.context,
+    receivedAt: new Date(),
+  });
+}

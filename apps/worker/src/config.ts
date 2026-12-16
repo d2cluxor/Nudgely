@@ -26,11 +26,12 @@ export function readConfig(env: Record<string, string | undefined>): WorkerConfi
   if (!databaseUrl) throw new Error('DATABASE_URL_WORKER (or DATABASE_URL) is required');
   const segments = int(env.WORKER_SEGMENT_CONCURRENCY, 'WORKER_SEGMENT_CONCURRENCY', 1, 32, 4);
   const campaigns = int(env.WORKER_CAMPAIGN_CONCURRENCY, 'WORKER_CAMPAIGN_CONCURRENCY', 1, 32, 4);
-  const busy = segments + campaigns;
+  const analytics = int(env.WORKER_ANALYTICS_CONCURRENCY, 'WORKER_ANALYTICS_CONCURRENCY', 1, 16, 2);
+  const busy = segments + campaigns + analytics;
   const poolSize = int(env.WORKER_DB_POOL, 'WORKER_DB_POOL', 2, 80, Math.max(4, busy + 2));
   if (poolSize < busy + 1)
     throw new Error(
-      'WORKER_DB_POOL must exceed WORKER_SEGMENT_CONCURRENCY + WORKER_CAMPAIGN_CONCURRENCY (sweeps need a connection too)',
+      'WORKER_DB_POOL must exceed the total queue concurrency (sweeps need a connection too)',
     );
   const port = int(env.WORKER_HEALTH_PORT, 'WORKER_HEALTH_PORT', 0, 65535, 0);
   return {
@@ -44,6 +45,6 @@ export function readConfig(env: Record<string, string | undefined>): WorkerConfi
       600_000,
       30_000,
     ),
-    queues: { segments, campaigns },
+    queues: { segments, campaigns, analytics },
   };
 }

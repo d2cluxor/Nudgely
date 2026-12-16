@@ -7,3 +7,5 @@ export * from './templates';
 export * from './segments';
 export * from './rfm';
 export * from './campaigns';
+export * from './links';
+export * from './replies';

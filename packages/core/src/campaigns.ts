@@ -92,7 +92,15 @@ export const BROADCAST_SOURCES: ReadonlySet<BindingSource> = new Set([
   'contact.full_name',
   'shop.name',
   'static',
+  'link.tracked',
 ]);
+
+/** True when a website button is filled with a tracked link (the campaign then needs a destination). */
+export function usesTrackedLink(d: TemplateDraft): boolean {
+  return Object.entries(d.variables).some(
+    ([slot, v]) => v.binding === 'link.tracked' && slot.startsWith('button.'),
+  );
+}
 
 /**
  * Slots that could be empty in a broadcast. A slot is safe when it has fallback text, or is
@@ -103,7 +111,8 @@ export function broadcastBindingProblems(d: TemplateDraft): string[] {
   const slots: string[] = [];
   const check = (slot: string) => {
     const v = d.variables[slot];
-    if (!(v?.fallback?.trim() || v?.binding === 'shop.name')) slots.push(slot);
+    if (!(v?.fallback?.trim() || v?.binding === 'shop.name' || v?.binding === 'link.tracked'))
+      slots.push(slot);
   };
   if (d.header.type === 'text')
     for (const n of new Set(variablesIn(d.header.text))) check(`header.${n}`);
@@ -118,6 +127,8 @@ export interface SendValues {
   firstName?: string | null;
   fullName?: string | null;
   shopName?: string | null;
+  /** Short-link code for a tracked-link button (one per message). */
+  linkCode?: string | null;
 }
 
 function valueFor(d: TemplateDraft, slot: string, v: SendValues): string {
@@ -136,6 +147,9 @@ function valueFor(d: TemplateDraft, slot: string, v: SendValues): string {
       break;
     case 'static':
       value = fallback;
+      break;
+    case 'link.tracked':
+      value = v.linkCode?.trim() ?? '';
       break;
     default:
       value = '';

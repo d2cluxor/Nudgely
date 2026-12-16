@@ -10,7 +10,9 @@
     "./templates": "./src/templates.ts",
     "./segments": "./src/segments.ts",
     "./rfm": "./src/rfm.ts",
-    "./campaigns": "./src/campaigns.ts"
+    "./campaigns": "./src/campaigns.ts",
+    "./links": "./src/links.ts",
+    "./replies": "./src/replies.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

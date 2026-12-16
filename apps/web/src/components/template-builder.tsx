@@ -103,6 +103,7 @@ export function TemplateBuilder({
   locked,
   save,
   newVersionNotice,
+  linkBase,
 }: {
   initial: TemplateDraft;
   editable: boolean;
@@ -110,6 +111,8 @@ export function TemplateBuilder({
   locked: boolean;
   save: SaveAction;
   newVersionNotice: boolean;
+  /** Tracked-link address, e.g. https://go.nudgely.app (buttons point to <base>/l/{{1}}). */
+  linkBase?: string;
 }) {
   const [draft, setDraft] = useState<TemplateDraft>(initial);
   const [saved, setSaved] = useState<string>(JSON.stringify(initial));
@@ -584,6 +587,26 @@ export function TemplateBuilder({
                       className={input}
                     />
                   </div>
+                  {v.binding === 'link.tracked' && slot.startsWith('button.') ? (
+                    <div className="text-sm text-fg-muted sm:col-span-3">
+                      Each message gets its own short link that opens the page you choose in the
+                      campaign, so clicks and orders can be counted.{' '}
+                      {linkBase ? (
+                        <button
+                          type="button"
+                          className="font-medium text-primary hover:underline"
+                          onClick={() => {
+                            const i = Number(slot.split('.')[1]);
+                            const b = draft.buttons[i];
+                            if (b?.type === 'url')
+                              setButton(i, { ...b, url: `${linkBase}/l/{{1}}` });
+                          }}
+                        >
+                          Set the button link to {linkBase}/l/{'{{1}}'}
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
                   <div className="sm:col-span-3">
                     <FieldIssues issues={issues} field={`variable.${slot}`} />
                   </div>

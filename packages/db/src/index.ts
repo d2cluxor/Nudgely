@@ -11,3 +11,5 @@ export * from './rfm';
 export * from './jobs';
 export * from './channels';
 export * from './campaigns';
+export * from './attribution';
+export * from './replies';

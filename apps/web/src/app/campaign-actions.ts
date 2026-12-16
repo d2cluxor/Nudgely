@@ -79,6 +79,7 @@ export async function saveCampaignAction(
     sendAt: form.get('sendAt') === 'later' ? 'later' : 'now',
     scheduledAt: String(form.get('scheduledAt') ?? ''),
     quietHoursOverride: form.get('quietHoursOverride') === 'on' ? 'on' : '',
+    linkUrl: String(form.get('linkUrl') ?? '').trim(),
   };
   const scheduledAt = values.sendAt === 'later' ? istLocalToIso(values.scheduledAt) : null;
   if (values.sendAt === 'later' && !scheduledAt)
@@ -91,6 +92,7 @@ export async function saveCampaignAction(
       sendAt: values.sendAt as 'now' | 'later',
       scheduledAt,
       quietHoursOverride: values.quietHoursOverride === 'on',
+      linkUrl: values.linkUrl || null,
     });
   } catch (err) {
     const msg = friendly(err);

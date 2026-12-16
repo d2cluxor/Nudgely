@@ -17,6 +17,7 @@ import { TemplateBuilder } from '@/components/template-builder';
 import { TemplateStatusBadge } from '@/components/template-status';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
+import { linkBase } from '@/lib/links';
 import { requireMembership } from '@/lib/session';
 
 export const metadata: Metadata = { title: 'Edit template' };
@@ -105,6 +106,7 @@ export default async function TemplatePage({
           editable={canWrite}
           locked={t.everSubmitted}
           newVersionNotice={!t.currentIsDraft}
+          linkBase={linkBase()}
           save={saveTemplateAction.bind(null, slug, t.id)}
         />
 

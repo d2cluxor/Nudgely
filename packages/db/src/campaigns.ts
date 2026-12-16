@@ -8,7 +8,12 @@ import {
   estimateWhatsAppCost,
   fromMetaComponents,
   inQuietHours,
+  isLinkDestination,
   nextSendableTime,
+  newLinkCode,
+  trackedDestination,
+  usesTrackedLink,
+  utmSlug,
   type CampaignStatus,
   type QuietHours,
   type TemplateCategory,
@@ -149,6 +154,8 @@ export interface CampaignInput {
   sendAt: 'now' | 'later';
   scheduledAt: string | null;
   quietHoursOverride: boolean;
+  /** Page a tracked-link button opens (https). Empty when the template has no tracked link. */
+  linkUrl?: string | null;
 }
 
 function cleanName(name: string): string {
@@ -191,6 +198,8 @@ export async function updateCampaign(pool: Pool, actor: Actor, id: string, input
     if (!scheduledAt || Number.isNaN(scheduledAt.getTime())) throw new CampaignError('invalid', 'Pick a date and time to send.');
     if (scheduledAt.getTime() > Date.now() + 90 * 86_400_000) throw new CampaignError('invalid', 'Schedule within the next 90 days.');
   }
+  const linkUrl = input.linkUrl?.trim() || null;
+  if (linkUrl && !isLinkDestination(linkUrl)) throw new CampaignError('invalid', 'Enter the full link address, starting with https://.');
   if (input.quietHoursOverride && !canOverrideQuietHours(actor.role)) {
     throw new CampaignError('forbidden', 'Only an owner or admin can send during quiet hours.');
   }
@@ -209,9 +218,9 @@ export async function updateCampaign(pool: Pool, actor: Actor, id: string, input
               template_id = (select id from templates where id = $4 and channel = 'whatsapp'),
               scheduled_at = $5, quiet_hours_override = $6,
               override_confirmed_by = case when $6 then coalesce(override_confirmed_by, $7) end,
-              updated_at = now()
+              link_url = $8, updated_at = now()
         where id = $1`,
-      [id, name, segmentId, templateId, scheduledAt, override, override && canOverrideQuietHours(actor.role) ? actor.userId : null],
+      [id, name, segmentId, templateId, scheduledAt, override, override && canOverrideQuietHours(actor.role) ? actor.userId : null, linkUrl],
     );
   });
 }
@@ -221,8 +230,8 @@ export async function duplicateCampaign(pool: Pool, actor: Actor, id: string): P
   if (!isUuid(id)) throw new CampaignError('not_found', 'Campaign not found.');
   return withWorkspace(pool, ctx(actor), async (db) => {
     const r = await db.query<{ id: string; name: string }>(
-      `insert into campaigns (workspace_id, name, channel, segment_id, template_id, created_by)
-       select workspace_id, left('Copy of ' || name, 100), channel, segment_id, template_id, $2 from campaigns where id = $1
+      `insert into campaigns (workspace_id, name, channel, segment_id, template_id, link_url, created_by)
+       select workspace_id, left('Copy of ' || name, 100), channel, segment_id, template_id, link_url, $2 from campaigns where id = $1
        returning id, name`,
       [id, actor.userId],
     );
@@ -276,6 +285,7 @@ interface CampaignRow {
   scheduled_at: Date | null;
   quiet_hours_override: boolean;
   channel_account_id: string | null;
+  link_url: string | null;
 }
 
 async function reviewIn(db: Queryable, c: CampaignRow, now: Date): Promise<CampaignReview & { approved: ApprovedTemplate | null }> {
@@ -319,6 +329,8 @@ async function reviewIn(db: Queryable, c: CampaignRow, now: Date): Promise<Campa
         problems.push(
           `Template ${t.name} has variables a broadcast cannot fill (${missing.join(', ')}). Give them fallback text in the template and resubmit.`,
         );
+      if (usesTrackedLink(t.approved.draft) && !c.link_url) problems.push('This template has a tracked link. Add the page it should open.');
+      if (!usesTrackedLink(t.approved.draft) && c.link_url) warnings.push('This template has no tracked-link button, so the link is not used.');
       if (t.approved.category !== 'marketing')
         warnings.push(`This is a ${t.approved.category} template. WhatsApp may re-categorise promotional content as marketing.`);
     }
@@ -369,7 +381,7 @@ async function reviewIn(db: Queryable, c: CampaignRow, now: Date): Promise<Campa
   return out;
 }
 
-const CAMPAIGN_COLS = `id, name, status, segment_id, template_id, scheduled_at, quiet_hours_override, channel_account_id`;
+const CAMPAIGN_COLS = `id, name, status, segment_id, template_id, scheduled_at, quiet_hours_override, channel_account_id, link_url`;
 
 export async function reviewCampaign(pool: Pool, actor: Actor, id: string): Promise<CampaignReview> {
   assertCan(actor.role, 'campaigns.read');
@@ -523,6 +535,7 @@ export interface CampaignDetail {
   templateName: string | null;
   scheduledAt: Date | null;
   quietHoursOverride: boolean;
+  linkUrl: string | null;
   estimatedAudience: number | null;
   estimatedCost: number | null;
   createdBy: string | null;
@@ -536,11 +549,11 @@ export async function getCampaign(pool: Pool, actor: Actor, id: string): Promise
   return withWorkspace(pool, ctx(actor), async (db) => {
     const r = await db.query<{
       id: string; name: string; status: CampaignStatus; status_reason: string | null; segment_id: string | null; segment_name: string | null;
-      template_id: string | null; template_name: string | null; scheduled_at: Date | null; quiet_hours_override: boolean;
+      template_id: string | null; template_name: string | null; scheduled_at: Date | null; quiet_hours_override: boolean; link_url: string | null;
       estimated_audience: number | null; estimated_cost: string | null; created_by: string | null; created_at: Date;
     }>(
       `select c.id, c.name, c.status, c.status_reason, c.segment_id, s.name as segment_name, c.template_id, t.name as template_name,
-              c.scheduled_at, c.quiet_hours_override, c.estimated_audience, c.estimated_cost, u.email::text as created_by, c.created_at
+              c.scheduled_at, c.quiet_hours_override, c.link_url, c.estimated_audience, c.estimated_cost, u.email::text as created_by, c.created_at
          from campaigns c
          left join segments s on s.id = c.segment_id
          left join templates t on t.id = c.template_id
@@ -582,7 +595,7 @@ export async function getCampaign(pool: Pool, actor: Actor, id: string): Promise
     }
     return {
       id: c.id, name: c.name, status: c.status, statusReason: c.status_reason, segmentId: c.segment_id, segmentName: c.segment_name,
-      templateId: c.template_id, templateName: c.template_name, scheduledAt: c.scheduled_at, quietHoursOverride: c.quiet_hours_override,
+      templateId: c.template_id, templateName: c.template_name, scheduledAt: c.scheduled_at, quietHoursOverride: c.quiet_hours_override, linkUrl: c.link_url,
       estimatedAudience: c.estimated_audience, estimatedCost: c.estimated_cost === null ? null : Number(c.estimated_cost),
       createdBy: c.created_by, createdAt: c.created_at, run: progress,
     };
@@ -726,8 +739,8 @@ export async function sendRunBatch(
   if (!isUuid(runId)) return { state: 'stopped', ...empty };
 
   const claim = await withWorkspace(pool, sys(workspaceId), async (db) => {
-    const r = await db.query<{ campaign_id: string; run_status: string; status: CampaignStatus; quiet_hours_override: boolean; template_id: string | null; account_status: string | null; provider: string | null }>(
-      `select r.campaign_id, r.status as run_status, c.status, c.quiet_hours_override, c.template_id, a.status as account_status, a.provider
+    const r = await db.query<{ campaign_id: string; run_status: string; status: CampaignStatus; quiet_hours_override: boolean; template_id: string | null; account_status: string | null; provider: string | null; link_url: string | null; name: string }>(
+      `select r.campaign_id, r.status as run_status, c.status, c.quiet_hours_override, c.template_id, a.status as account_status, a.provider, c.link_url, c.name
          from campaign_runs r join campaigns c on c.id = r.campaign_id
          left join channel_accounts a on a.id = c.channel_account_id
         where r.id = $1 for update of r`,
@@ -771,7 +784,7 @@ export async function sendRunBatch(
       [runId, limit],
     );
     const ids = claimed.rows.map((x) => x.id);
-    if (!ids.length) return { ids: [], todo: [], skipped: 0, tpl: tpl.approved, provider: run.provider, campaignId: run.campaign_id };
+    if (!ids.length) return { ids: [], todo: [], skipped: 0, tpl: tpl.approved, provider: run.provider, campaignId: run.campaign_id, links: new Map<string, string>() };
     // SBR-1, per message, right before the provider call.
     const gated = await db.query<{ id: string }>(
       `with g as (
@@ -804,7 +817,29 @@ export async function sendRunBatch(
       [ids.filter((x) => !skippedIds.has(x))],
     );
     const shop = await db.query<{ name: string }>(`select name from workspaces where id = $1`, [workspaceId]);
-    return { ids, todo: todo.rows, skipped: skippedIds.size, tpl: tpl.approved, provider: run.provider, campaignId: run.campaign_id, shopName: shop.rows[0]?.name ?? '' };
+    // One short link per message for a tracked-link button (reused if the message is retried).
+    const links = new Map<string, string>();
+    if (usesTrackedLink(tpl.approved.draft) && run.link_url && todo.rows.length) {
+      const todoIds = todo.rows.map((m) => m.id);
+      const have = await db.query<{ message_id: string; code: string }>(
+        `select message_id, code from short_links where message_id = any($1::uuid[])`,
+        [todoIds],
+      );
+      for (const x of have.rows) links.set(x.message_id, x.code);
+      const fresh = todoIds.filter((m) => !links.has(m)).map((m) => ({ id: m, code: newLinkCode() }));
+      if (fresh.length) {
+        const utm = { source: 'whatsapp', medium: 'nudgely_campaign', campaign: utmSlug(run.name), id: runId.slice(-12) };
+        await db.query(
+          `insert into short_links (workspace_id, code, message_id, message_created_at, destination_url, expires_at)
+           select $1, x.code, m.id, m.created_at, x.dest, now() + interval '180 days'
+             from unnest($2::uuid[], $3::text[], $4::text[]) as x(id, code, dest)
+             join messages m on m.id = x.id`,
+          [workspaceId, fresh.map((f) => f.id), fresh.map((f) => f.code), fresh.map((f) => trackedDestination(run.link_url!, utm, f.code))],
+        );
+        for (const f of fresh) links.set(f.id, f.code);
+      }
+    }
+    return { ids, todo: todo.rows, skipped: skippedIds.size, tpl: tpl.approved, provider: run.provider, campaignId: run.campaign_id, shopName: shop.rows[0]?.name ?? '', links };
   });
 
   if ('stop' in claim) return { state: 'stopped', ...empty };
@@ -816,6 +851,7 @@ export async function sendRunBatch(
       firstName: m.first_name,
       fullName: [m.first_name, m.last_name].filter(Boolean).join(' '),
       shopName: 'shopName' in claim ? claim.shopName : '',
+      linkCode: claim.links.get(m.id) ?? null,
     });
     if (missing.length) {
       outcomes.push({ id: m.id, out: { ok: false, errorKind: 'bad_request', errorCode: 'missing_variable' } });

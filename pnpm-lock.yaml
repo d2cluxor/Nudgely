@@ -41,6 +41,9 @@ importers:
 
   apps/ingress:
     dependencies:
+      '@nudgely/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@nudgely/crypto':
         specifier: workspace:*
         version: link:../../packages/crypto

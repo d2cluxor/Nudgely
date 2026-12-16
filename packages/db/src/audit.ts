@@ -122,6 +122,10 @@ export function summarise(action: string, before: Record<string, unknown> | null
       return `Campaign “${a.name}” cancelled; ${a.messages_cancelled ?? 0} messages not sent`;
     case 'campaign.deleted':
       return `Campaign “${a.name}” deleted`;
+    case 'keyword.added':
+      return `Keyword “${a.pattern}” added (${String(a.action).replace(/_/g, ' ')})`;
+    case 'keyword.removed':
+      return `Keyword “${a.pattern}” removed`;
     case 'subscriptions.insert':
       return `Subscription started (${a.status})`;
     case 'provider_credentials.insert':

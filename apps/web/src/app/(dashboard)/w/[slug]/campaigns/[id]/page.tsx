@@ -5,8 +5,10 @@ import { ArrowLeft } from 'lucide-react';
 import { can } from '@nudgely/core';
 import {
   campaignOptions,
+  campaignResults,
   getCampaign,
   reviewCampaign,
+  type CampaignResults,
   type CampaignReview,
   type RunProgress,
 } from '@nudgely/db';
@@ -65,11 +67,12 @@ export default async function CampaignPage({
   const canWrite = can(membership.role, 'campaigns.write');
   const canSend = can(membership.role, 'campaigns.send');
   const isDraft = c.status === 'draft';
-  const [review, options] = await Promise.all([
+  const [review, options, results] = await Promise.all([
     isDraft || c.status === 'scheduled'
       ? reviewCampaign(appPool(), actor, id)
       : Promise.resolve(null),
     isDraft && canWrite ? campaignOptions(appPool(), actor) : Promise.resolve(null),
+    c.run ? campaignResults(appPool(), actor, id) : Promise.resolve(null),
   ]);
   const live = c.status === 'running' || c.status === 'scheduled';
   const state = (a: 'unschedule' | 'pause' | 'resume' | 'cancel') =>
@@ -118,6 +121,7 @@ export default async function CampaignPage({
                   sendAt: c.scheduledAt ? 'later' : 'now',
                   scheduledAt: isoToIstLocal(c.scheduledAt),
                   quietHoursOverride: c.quietHoursOverride,
+                  linkUrl: c.linkUrl ?? '',
                 }}
                 segments={options.segments}
                 templates={options.templates}
@@ -181,6 +185,9 @@ export default async function CampaignPage({
         )}
 
         {c.run ? <Progress run={c.run} /> : null}
+        {c.run && results ? (
+          <Results results={results} sent={c.run.sent} linkUrl={c.linkUrl} />
+        ) : null}
 
         <div className="flex flex-wrap gap-2">
           {canSend && c.status === 'scheduled' ? (
@@ -339,6 +346,66 @@ function Progress({ run }: { run: RunProgress }) {
           ) : null}
         </div>
       ) : null}
+    </section>
+  );
+}
+
+function Results({
+  results,
+  sent,
+  linkUrl,
+}: {
+  results: CampaignResults;
+  sent: number;
+  linkUrl: string | null;
+}) {
+  const ctr = sent ? Math.round((results.uniqueClickers / sent) * 1000) / 10 : 0;
+  const tiles = [
+    {
+      label: 'People who clicked',
+      value: num(results.uniqueClickers),
+      note: sent ? `${ctr}% of sent` : '',
+    },
+    { label: 'Clicks', value: num(results.clicks), note: 'repeats within 30 s count once' },
+    {
+      label: 'Orders',
+      value: num(results.orders),
+      note: `within ${results.windowHours} h of a click`,
+    },
+    { label: 'Revenue', value: inr.format(results.revenue), note: 'order totals' },
+  ];
+  return (
+    <section
+      aria-labelledby="results-title"
+      className="rounded-lg border border-border bg-surface p-5"
+    >
+      <h2 id="results-title" className="font-semibold">
+        Results
+      </h2>
+      {linkUrl ? (
+        <>
+          <dl className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {tiles.map((t) => (
+              <div key={t.label} className="rounded-md bg-surface-2 p-3">
+                <dt className="text-xs text-fg-muted">{t.label}</dt>
+                <dd className="text-h3 font-semibold tabular-nums">{t.value}</dd>
+                {t.note ? <dd className="text-xs text-fg-subtle">{t.note}</dd> : null}
+              </div>
+            ))}
+          </dl>
+          <p className="mt-3 text-xs text-fg-muted">
+            Last-click attribution; does not prove causation. An order counts when it is placed
+            within {results.windowHours} hours after the person last clicked a link in this
+            campaign, and no other message was clicked in between. Link previews and scanners are
+            not counted.
+          </p>
+        </>
+      ) : (
+        <p className="mt-2 text-sm text-fg-muted">
+          This campaign had no tracked link, so clicks and orders cannot be counted. Use a template
+          with a tracked-link button next time.
+        </p>
+      )}
     </section>
   );
 }
