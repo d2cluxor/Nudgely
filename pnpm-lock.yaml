@@ -66,6 +66,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@nudgely/adapters':
+        specifier: workspace:*
+        version: link:../../packages/adapters
       '@nudgely/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -115,6 +118,9 @@ importers:
 
   apps/worker:
     dependencies:
+      '@nudgely/adapters':
+        specifier: workspace:*
+        version: link:../../packages/adapters
       '@nudgely/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -131,6 +137,16 @@ importers:
       tsx:
         specifier: ^4.20.0
         version: 4.23.16
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@22.20.8)(vite@8.4.4(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))
+
+  packages/adapters:
+    dependencies:
+      '@nudgely/core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@22.20.8)(vite@8.4.4(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))
@@ -176,6 +192,9 @@ importers:
 
   packages/jobs:
     dependencies:
+      '@nudgely/adapters':
+        specifier: workspace:*
+        version: link:../adapters
       '@nudgely/core':
         specifier: workspace:*
         version: link:../core

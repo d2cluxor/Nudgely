@@ -261,3 +261,79 @@ async function audit(db: Queryable, actor: Actor, action: string, id: string, af
     [actor.workspaceId, actor.userId, action, id, after],
   );
 }
+
+export interface SubmitInput {
+  name: string;
+  language: string;
+  category: TemplateCategory;
+  components: unknown[];
+}
+export type SubmitFn = (input: SubmitInput) => Promise<{ externalTemplateId: string; status: string }>;
+
+/**
+ * Submit the current version to WhatsApp through `submit` (the provider adapter), attaching the
+ * template to the channel account (FR-TPL-003). Requires no lint errors. The provider is called
+ * outside any transaction; if it refuses, the template returns to draft with the reason.
+ */
+export async function submitTemplate(
+  pool: Pool,
+  actor: Actor,
+  id: string,
+  channelAccountId: string,
+  submit: SubmitFn,
+): Promise<{ status: TemplateStatus }> {
+  assertCan(actor.role, 'templates.write');
+  if (!isUuid(id) || !isUuid(channelAccountId)) throw new TemplateError('not_found', 'Template not found.');
+  const input = await withWorkspace(pool, ctx(actor), async (db) => {
+    const t = await db.query<{
+      name: string; language: string; category: TemplateCategory; status: TemplateStatus; version_id: string; version_status: string;
+      components: Array<Record<string, unknown>>; variable_bindings: Record<string, VariableSpec>;
+    }>(
+      `select t.name, t.language, t.category, t.status, v.id as version_id, v.status as version_status, v.components, v.variable_bindings
+         from templates t join template_versions v on v.id = t.current_version_id
+        where t.id = $1 and t.channel = 'whatsapp' for update of t`,
+      [id],
+    );
+    const row = t.rows[0];
+    if (!row) throw new TemplateError('not_found', 'Template not found.');
+    if (row.version_status !== 'draft') throw new TemplateError('locked', 'This version was already submitted. Edit the template to start a new version.');
+    const draft = fromMetaComponents(row.components, row.variable_bindings, row);
+    const errors = lintTemplate(draft).filter((i) => i.severity === 'error');
+    if (errors.length) throw new TemplateError('invalid', `Fix ${errors.length === 1 ? 'this problem' : `${errors.length} problems`} first: ${errors[0]!.message}`);
+    const acc = await db.query(`select 1 from channel_accounts where id = $1 and channel = 'whatsapp' and status = 'active'`, [channelAccountId]);
+    if (!acc.rowCount) throw new TemplateError('not_found', 'That WhatsApp number is not connected.');
+    try {
+      await db.query(`update templates set channel_account_id = $2, status = 'submitted', rejection_reason = null, updated_at = now() where id = $1`, [id, channelAccountId]);
+    } catch (err) {
+      if ((err as { code?: string }).code === '23505') throw new TemplateError('name_taken', `This number already has a template called ${row.name} (${row.language}).`);
+      throw err;
+    }
+    await db.query(`update template_versions set status = 'submitted', submitted_at = now(), requested_category = $2 where id = $1`, [row.version_id, row.category]);
+    await audit(db, actor, 'template.submitted', id, { name: row.name, language: row.language, category: row.category });
+    return { versionId: row.version_id, submit: { name: row.name, language: row.language, category: row.category, components: toMetaComponents(draft) } };
+  });
+
+  let result: { externalTemplateId: string; status: string };
+  try {
+    result = await submit(input.submit);
+  } catch (err) {
+    await withWorkspace(pool, ctx(actor), async (db) => {
+      await db.query(`update templates set status = 'draft', rejection_reason = $2, updated_at = now() where id = $1`, [id, 'WhatsApp did not accept the submission. Try again.']);
+      await db.query(`update template_versions set status = 'draft', submitted_at = null where id = $1`, [input.versionId]);
+    });
+    throw new TemplateError('invalid', `WhatsApp did not accept the submission (${err instanceof Error ? err.message : 'error'}). Try again.`);
+  }
+  const status: TemplateStatus = result.status === 'APPROVED' ? 'approved' : result.status === 'REJECTED' ? 'rejected' : 'submitted';
+  await withWorkspace(pool, ctx(actor), async (db) => {
+    await db.query(
+      `update templates set status = $2, external_template_id = $3, last_synced_at = now(), updated_at = now() where id = $1`,
+      [id, status, result.externalTemplateId],
+    );
+    await db.query(
+      `update template_versions set status = $2, provider_template_ref = $3, category = requested_category,
+              decided_at = case when $2 in ('approved', 'rejected') then now() end where id = $1`,
+      [input.versionId, status, result.externalTemplateId],
+    );
+  });
+  return { status };
+}

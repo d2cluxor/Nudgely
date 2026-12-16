@@ -4,11 +4,12 @@ import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { can } from '@nudgely/core';
 import { TEMPLATE_LANGUAGES } from '@nudgely/core/templates';
-import { getTemplate } from '@nudgely/db';
+import { getTemplate, listChannelAccounts } from '@nudgely/db';
 import {
   addLanguageAction,
   deleteTemplateAction,
   saveTemplateAction,
+  submitTemplateAction,
 } from '@/app/template-actions';
 import { ActionButton } from '@/components/forms';
 import { AddLanguageForm } from '@/components/template-forms';
@@ -37,6 +38,12 @@ export default async function TemplatePage({
   const t = await getTemplate(appPool(), actor, id);
   if (!t) notFound();
   const canWrite = can(membership.role, 'templates.write');
+  const canSubmit = canWrite && t.currentIsDraft && can(membership.role, 'channels.read');
+  const account = canSubmit
+    ? (await listChannelAccounts(appPool(), actor)).find(
+        (a) => a.channel === 'whatsapp' && a.status === 'active',
+      )
+    : undefined;
   const otherLanguages = TEMPLATE_LANGUAGES.filter((l) => l.code !== t.draft.language);
 
   return (
@@ -59,6 +66,38 @@ export default async function TemplatePage({
           <p role="alert" className="rounded-md bg-danger-bg p-3 text-sm text-danger">
             Meta rejected this template: {t.rejectionReason}. Edit it and submit again.
           </p>
+        ) : null}
+
+        {canSubmit ? (
+          <section
+            aria-labelledby="submit-title"
+            className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface p-4"
+          >
+            <div className="flex-1">
+              <h2 id="submit-title" className="font-semibold">
+                Submit to WhatsApp
+              </h2>
+              <p className="text-sm text-fg-muted">
+                {account
+                  ? `Save your changes first. Meta reviews templates, usually within minutes. Sends from ${account.displayName}${account.sandbox ? ' (test number: approved instantly)' : ''}.`
+                  : 'Connect a WhatsApp number before submitting.'}
+              </p>
+            </div>
+            {account ? (
+              <ActionButton
+                action={submitTemplateAction.bind(null, slug, t.id)}
+                label="Submit for approval"
+                confirmText="Submit this version? It can't be edited after submission (editing starts a new version)."
+              />
+            ) : (
+              <Link
+                href={`/w/${slug}/settings/channels`}
+                className="text-sm text-primary hover:underline"
+              >
+                Settings → Channels
+              </Link>
+            )}
+          </section>
         ) : null}
 
         <TemplateBuilder

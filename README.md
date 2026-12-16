@@ -15,24 +15,26 @@ apps/
   ingress/    Separate Next.js/Vercel project for provider webhooks (app_ingress DB role);
               POST /webhooks/shopify is live
   worker/     Background worker: runs @nudgely/jobs schedules and tasks (segment refresh,
-              nightly RFM) with the local runner; /health for the container platform
+              nightly RFM, campaign start/send) with the local runner; /health endpoint
 packages/
   core/       Domain constants, role permission matrix, provider ports. No framework imports.
+  adapters/   Provider implementations behind the core ports. Today: a sandbox WhatsApp
+              provider (sends nothing) for development and demos
   crypto/     KMS envelope encryption (AES-256-GCM), erasure HMAC, API keys, webhook signatures
   db/         withWorkspace()/withUser()/withRole() for RLS, credential vault, workspaces,
               invitations, member roles/removal, audit log, contacts, imports, templates,
-              segments, RFM, job sweeps
+              segments, RFM, channels, campaigns, job sweeps
   jobs/       Runtime-agnostic task + schedule definitions, cron, in-process LocalRunner
 db/
-  migrations/ 001–018 SQL (forced RLS on every tenant table; 013 = auth tables + app_auth role,
+  migrations/ 001–019 SQL (forced RLS on every tenant table; 013 = auth tables + app_auth role,
               014 = audit actor email, 015 imports, 016 template drafts, 017 segment names,
-              018 job sweeps + RFM snapshots)
+              018 job sweeps + RFM snapshots, 019 campaigns)
   seed/       Plans, playbooks, roles, feature flags
   tests/      run_validation.sh + rls_isolation_test.sql
 docs/plan/    Planning pack (docs 00–17, research)
 ```
 
-Not here yet, by design: `apps/admin`, a Trigger.dev adapter for `packages/jobs`, `packages/adapters`,
+Not here yet, by design: `apps/admin`, a Trigger.dev adapter for `packages/jobs`, the real Meta adapter,
 `packages/journey-engine`, `packages/api-contract`. They arrive with the sprints that need them (doc 16).
 
 ## Getting started
@@ -96,6 +98,12 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 | 15  | Job runtime (doc 04 §7: Trigger.dev)              | Trigger.dev needs an account and the India-residency decision (doc 12 §80) is open                                                          | Tasks are plain functions in `packages/jobs`; a local runner runs them now, Trigger.dev wraps them later |
 | 16  | RFM scoring details (FR-SEG-004)                  | Quintiles split identical values arbitrarily; a 5×5×5 grid is hard to name                                                                  | Percent-rank scores (ties share a score); F and M averaged; 5×5 grid in `RFM_GRID` (HYPOTHESIS)          |
 | 17  | What `total_orders` / `total_spent` count         | Shopify's own count includes cancelled orders                                                                                               | Cancelled orders excluded; the nightly run repairs drift                                                 |
+| 18  | "Suppressed" vs "skipped" (SBR-1)                 | Docs say a gated message is "suppressed"; `messages.status` has `skipped` + `skip_reason`                                                   | `skipped` with a reason; "suppressed" is one reason (opted out / blocked)                                |
+| 19  | Consent purpose for broadcasts                    | A utility template sent to a segment is still a broadcast                                                                                   | Every campaign needs WhatsApp **marketing** consent, whatever the template category                      |
+| 20  | Campaigns before a WhatsApp number exists         | 004 makes `campaigns.channel_account_id` required                                                                                           | Migration 019: drafts need none; scheduling requires one (DB check)                                      |
+| 21  | Approval step (FR-CMP-007)                        | Optional per workspace; not in the P1 slice of doc 16                                                                                       | Not built: anyone with `campaigns.send` sends                                                            |
+| 22  | What the frequency cap counts                     | "2 marketing messages / 24 h" could count attempts or deliveries                                                                            | Messages handed to WhatsApp (sent, delivered, read) in the last 24 h; failed ones don't count            |
+| 23  | `partially_sent` campaign status                  | Mentioned in doc 06, not in the `campaign_status` enum                                                                                      | Not used: a run with some failures is `completed`, failures shown per reason                             |
 
 ## Contacts and consent notes
 
@@ -140,6 +148,29 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
   campaign uses the segment; deleted segments are archived and renamed, so the name is free again.
 - Not built yet: segment export (FR-SEG-006), engagement/checkout/product rules (need message
   and Shopify data), event-driven refresh (needs the domain-event dispatcher).
+
+## Campaign notes
+
+- Campaigns → New: name and segment, then pick an approved WhatsApp template, send now or at an
+  India time, and (owner/admin only) allow sending during quiet hours. The review panel shows
+  who is excluded and why (no phone, no consent, opted out, frequency cap), an estimated
+  WhatsApp cost ("Estimate. Meta bills you directly."), and anything blocking the send. Above
+  10,000 people the count must be typed back to confirm (FR-CMP-008).
+- Quiet hours (default 21:00–09:00 IST) and the cap (default 2 marketing messages / 24 h) come
+  from `messaging_policies`. A send that lands in quiet hours is deferred to when they end.
+- `campaigns-due-sweep` (every minute) starts due campaigns and keeps active runs going.
+  `campaign-start` freezes the audience into `messages` (queued, or skipped with a reason).
+  `campaign-send` sends batches of 50 for up to 50 s, paced to the number's throughput, then the
+  next sweep continues. Every message is checked again just before sending: contact still live
+  with the same number, not suppressed, consent still granted, cap not reached, number active,
+  template still approved, outside quiet hours.
+- A message claimed but never recorded (the worker died mid-call) is marked failed with
+  `outcome_unknown` after 10 minutes rather than retried, so nobody gets it twice.
+- Pause, resume and cancel work while sending; cancel stops every message not yet handed over.
+  Receipts only move forward (queued → sending → sent → delivered → read; failed is final).
+- No real WhatsApp connection yet. With `ENABLE_SANDBOX_CHANNEL=1`, Settings → Channels offers a
+  **test number**: templates submitted to it are approved at once, sends return fake ids,
+  numbers ending in 0000 fail as invalid, and simulated delivered/read receipts are applied.
 
 ## Background jobs and RFM notes
 

@@ -1,0 +1,344 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { ArrowLeft } from 'lucide-react';
+import { can } from '@nudgely/core';
+import {
+  campaignOptions,
+  getCampaign,
+  reviewCampaign,
+  type CampaignReview,
+  type RunProgress,
+} from '@nudgely/db';
+import {
+  campaignStateAction,
+  deleteCampaignAction,
+  duplicateCampaignAction,
+  saveCampaignAction,
+  scheduleCampaignAction,
+} from '@/app/campaign-actions';
+import { AutoRefresh, CampaignEditor, ScheduleForm } from '@/components/campaign-forms';
+import { CampaignStatusBadge } from '@/components/campaign-status';
+import { ActionButton } from '@/components/forms';
+import { TopBar } from '@/components/top-bar';
+import { appPool } from '@/lib/db';
+import { isoToIstLocal } from '@/lib/ist';
+import { requireMembership } from '@/lib/session';
+
+export const metadata: Metadata = { title: 'Campaign' };
+
+const timeFmt = new Intl.DateTimeFormat('en-IN', {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+  timeZone: 'Asia/Kolkata',
+});
+const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' });
+const num = (n: number) => n.toLocaleString('en-IN');
+
+const SKIP_LABEL: Record<string, string> = {
+  no_consent: 'No WhatsApp consent',
+  suppressed: 'Opted out or blocked',
+  invalid_recipient: 'No valid phone number',
+  frequency_cap: 'Frequency cap reached',
+  quiet_hours: 'Quiet hours',
+  template_not_approved: 'Template no longer approved',
+  channel_paused: 'WhatsApp number paused',
+  insufficient_balance: 'Insufficient balance',
+  journey_inactive: 'Journey inactive',
+};
+const FAIL_LABEL: Record<string, string> = {
+  invalid_recipient: 'Not on WhatsApp or invalid number',
+  outcome_unknown: 'Interrupted — outcome unknown, not retried',
+};
+
+export default async function CampaignPage({
+  params,
+}: {
+  params: Promise<{ slug: string; id: string }>;
+}) {
+  const { slug, id } = await params;
+  const { user, membership } = await requireMembership(slug);
+  if (!can(membership.role, 'campaigns.read')) notFound();
+  const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
+  const c = await getCampaign(appPool(), actor, id);
+  if (!c) notFound();
+  const canWrite = can(membership.role, 'campaigns.write');
+  const canSend = can(membership.role, 'campaigns.send');
+  const isDraft = c.status === 'draft';
+  const [review, options] = await Promise.all([
+    isDraft || c.status === 'scheduled'
+      ? reviewCampaign(appPool(), actor, id)
+      : Promise.resolve(null),
+    isDraft && canWrite ? campaignOptions(appPool(), actor) : Promise.resolve(null),
+  ]);
+  const live = c.status === 'running' || c.status === 'scheduled';
+  const state = (a: 'unschedule' | 'pause' | 'resume' | 'cancel') =>
+    campaignStateAction.bind(null, slug, c.id, a);
+
+  return (
+    <>
+      <TopBar title={c.name} />
+      {live ? <AutoRefresh seconds={5} /> : null}
+      <main className="max-w-6xl space-y-6 p-4 lg:p-6">
+        <div className="flex flex-wrap items-center gap-3">
+          <Link
+            href={`/w/${slug}/campaigns`}
+            className="inline-flex items-center gap-1 text-sm text-primary hover:underline"
+          >
+            <ArrowLeft aria-hidden className="size-4" /> Campaigns
+          </Link>
+          <span className="flex-1" />
+          <CampaignStatusBadge status={c.status} />
+          {c.createdBy ? (
+            <span className="text-sm text-fg-muted">Created by {c.createdBy}</span>
+          ) : null}
+        </div>
+
+        {c.statusReason ? (
+          <p role="alert" className="rounded-md bg-warning-bg p-3 text-sm text-warning">
+            {c.statusReason}
+          </p>
+        ) : null}
+
+        {isDraft && options ? (
+          <div className="grid gap-6 lg:grid-cols-[3fr_2fr]">
+            <section
+              aria-labelledby="settings-title"
+              className="rounded-lg border border-border bg-surface p-5"
+            >
+              <h2 id="settings-title" className="mb-3 font-semibold">
+                Settings
+              </h2>
+              <CampaignEditor
+                action={saveCampaignAction.bind(null, slug, c.id)}
+                initial={{
+                  name: c.name,
+                  segmentId: c.segmentId ?? '',
+                  templateId: c.templateId ?? '',
+                  sendAt: c.scheduledAt ? 'later' : 'now',
+                  scheduledAt: isoToIstLocal(c.scheduledAt),
+                  quietHoursOverride: c.quietHoursOverride,
+                }}
+                segments={options.segments}
+                templates={options.templates}
+                canOverride={membership.role === 'owner' || membership.role === 'admin'}
+                editable
+                quietHours={review ? `${review.quietHours.start}–${review.quietHours.end}` : ''}
+              />
+            </section>
+            {review ? (
+              <ReviewPanel review={review}>
+                {canSend && review.problems.length === 0 ? (
+                  <ScheduleForm
+                    action={scheduleCampaignAction.bind(null, slug, c.id)}
+                    sendable={review.sendable}
+                    largeSend={review.largeSend}
+                    label={c.scheduledAt ? 'Schedule' : 'Send now'}
+                  />
+                ) : !canSend ? (
+                  <p className="text-sm text-fg-muted">
+                    Ask an owner, admin or marketer to send it.
+                  </p>
+                ) : null}
+              </ReviewPanel>
+            ) : null}
+          </div>
+        ) : (
+          <section
+            aria-labelledby="summary-title"
+            className="rounded-lg border border-border bg-surface p-5"
+          >
+            <h2 id="summary-title" className="font-semibold">
+              Summary
+            </h2>
+            <dl className="mt-3 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[auto_1fr]">
+              <dt className="text-fg-muted">Segment</dt>
+              <dd>{c.segmentName ?? '—'}</dd>
+              <dt className="text-fg-muted">Template</dt>
+              <dd>{c.templateName ?? '—'}</dd>
+              <dt className="text-fg-muted">{c.run?.startedAt ? 'Started' : 'Sends'}</dt>
+              <dd>
+                {c.run?.startedAt
+                  ? timeFmt.format(c.run.startedAt)
+                  : c.scheduledAt
+                    ? timeFmt.format(c.scheduledAt)
+                    : '—'}
+              </dd>
+              {c.run?.finishedAt ? (
+                <>
+                  <dt className="text-fg-muted">Finished</dt>
+                  <dd>{timeFmt.format(c.run.finishedAt)}</dd>
+                </>
+              ) : null}
+            </dl>
+            {c.status === 'scheduled' && review ? (
+              <p className="mt-3 text-sm text-fg-muted">
+                About {num(review.sendable)} people will get it. Everyone is checked again when it
+                starts.
+              </p>
+            ) : null}
+          </section>
+        )}
+
+        {c.run ? <Progress run={c.run} /> : null}
+
+        <div className="flex flex-wrap gap-2">
+          {canSend && c.status === 'scheduled' ? (
+            <ActionButton action={state('unschedule')} label="Unschedule (back to draft)" />
+          ) : null}
+          {canSend && c.status === 'running' ? (
+            <ActionButton action={state('pause')} label="Pause" />
+          ) : null}
+          {canSend && c.status === 'paused' ? (
+            <ActionButton action={state('resume')} label="Resume" />
+          ) : null}
+          {canSend && ['scheduled', 'running', 'paused'].includes(c.status) ? (
+            <ActionButton
+              action={state('cancel')}
+              label="Cancel campaign"
+              tone="danger"
+              confirmText="Cancel this campaign? Messages not yet sent will not be sent. This cannot be undone."
+            />
+          ) : null}
+          {canWrite ? (
+            <ActionButton
+              action={duplicateCampaignAction.bind(null, slug, c.id)}
+              label="Duplicate"
+            />
+          ) : null}
+          {canWrite && isDraft && !c.run ? (
+            <ActionButton
+              action={deleteCampaignAction.bind(null, slug, c.id)}
+              label="Delete draft"
+              tone="danger"
+              confirmText={`Delete ${c.name}? This cannot be undone.`}
+            />
+          ) : null}
+        </div>
+      </main>
+    </>
+  );
+}
+
+function ReviewPanel({ review, children }: { review: CampaignReview; children: React.ReactNode }) {
+  const ex = review.excluded;
+  return (
+    <section
+      aria-labelledby="review-title"
+      className="space-y-4 rounded-lg border border-border bg-surface p-5"
+    >
+      <h2 id="review-title" className="font-semibold">
+        Review
+      </h2>
+      <dl className="grid grid-cols-[1fr_auto] gap-y-1 text-sm">
+        <dt>In the segment</dt>
+        <dd className="text-right tabular-nums">{num(review.audience)}</dd>
+        <dt className="pl-3 text-fg-muted">No phone number</dt>
+        <dd className="text-right tabular-nums text-fg-muted">−{num(ex.noPhone)}</dd>
+        <dt className="pl-3 text-fg-muted">No WhatsApp consent</dt>
+        <dd className="text-right tabular-nums text-fg-muted">−{num(ex.noConsent)}</dd>
+        <dt className="pl-3 text-fg-muted">Opted out or blocked</dt>
+        <dd className="text-right tabular-nums text-fg-muted">−{num(ex.suppressed)}</dd>
+        <dt className="pl-3 text-fg-muted">
+          Frequency cap ({review.frequencyCap} marketing / 24 h)
+        </dt>
+        <dd className="text-right tabular-nums text-fg-muted">−{num(ex.frequencyCap)}</dd>
+        <dt className="font-semibold">Will receive it</dt>
+        <dd className="text-right font-semibold tabular-nums">{num(review.sendable)}</dd>
+      </dl>
+      {review.estimatedCost !== null ? (
+        <p className="text-sm">
+          About <strong>{inr.format(review.estimatedCost)}</strong> in WhatsApp charges
+          {review.category ? ` (${review.category})` : ''}.{' '}
+          <span className="text-fg-muted">Estimate. Meta bills you directly.</span>
+          {review.account?.sandbox ? (
+            <span className="text-fg-muted"> Test number: nothing is actually sent or billed.</span>
+          ) : null}
+        </p>
+      ) : null}
+      {review.deferredTo ? (
+        <p className="text-sm">Sending starts {timeFmt.format(review.deferredTo)}.</p>
+      ) : null}
+      {review.problems.length ? (
+        <div role="alert" className="rounded-md bg-danger-bg p-3 text-sm text-danger">
+          <p className="font-medium">Before you can send:</p>
+          <ul className="mt-1 list-disc pl-5">
+            {review.problems.map((p) => (
+              <li key={p}>{p}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {review.warnings.length ? (
+        <ul className="list-disc space-y-1 pl-5 text-sm text-warning">
+          {review.warnings.map((w) => (
+            <li key={w}>{w}</li>
+          ))}
+        </ul>
+      ) : null}
+      {children}
+    </section>
+  );
+}
+
+function Progress({ run }: { run: RunProgress }) {
+  const skipped = Object.values(run.skipped).reduce((a, b) => a + b, 0);
+  const pending = run.queued + run.sending;
+  const tiles = [
+    { label: 'Sent', value: run.sent },
+    { label: 'Delivered', value: run.delivered },
+    { label: 'Read', value: run.read },
+    { label: 'Failed', value: run.failed },
+    { label: 'Skipped', value: skipped },
+    { label: run.cancelled ? 'Cancelled' : 'Waiting', value: run.cancelled || pending },
+  ];
+  return (
+    <section
+      aria-labelledby="progress-title"
+      className="rounded-lg border border-border bg-surface p-5"
+    >
+      <h2 id="progress-title" className="font-semibold">
+        Delivery
+      </h2>
+      <p className="mt-1 text-sm text-fg-muted">
+        {num(run.audience)} people were in the segment when sending started.
+      </p>
+      <dl className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        {tiles.map((t) => (
+          <div key={t.label} className="rounded-md bg-surface-2 p-3">
+            <dt className="text-xs text-fg-muted">{t.label}</dt>
+            <dd className="text-h3 font-semibold tabular-nums">{num(t.value)}</dd>
+          </div>
+        ))}
+      </dl>
+      {skipped || run.failed ? (
+        <div className="mt-4 grid gap-4 text-sm sm:grid-cols-2">
+          {skipped ? (
+            <div>
+              <h3 className="font-medium">Not sent, and why</h3>
+              <ul className="mt-1 space-y-0.5 text-fg-muted">
+                {Object.entries(run.skipped).map(([k, n]) => (
+                  <li key={k}>
+                    {SKIP_LABEL[k] ?? k}: {num(n)}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {run.failed ? (
+            <div>
+              <h3 className="font-medium">Failed</h3>
+              <ul className="mt-1 space-y-0.5 text-fg-muted">
+                {Object.entries(run.failedBy).map(([k, n]) => (
+                  <li key={k}>
+                    {FAIL_LABEL[k] ?? k}: {num(n)}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}

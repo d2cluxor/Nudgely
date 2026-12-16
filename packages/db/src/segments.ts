@@ -100,6 +100,30 @@ export function compileSegment(g: SegmentGroup, params: unknown[]): string {
 }
 
 const BASE = 'c.deleted_at is null and c.pseudonymised_at is null';
+/** Live contacts only (not deleted or pseudonymised); for queries over `contacts c`. */
+export const LIVE_CONTACT = BASE;
+
+/**
+ * SQL condition over `contacts c` for a segment's audience, run inside the caller's
+ * withWorkspace transaction: dynamic segments use their rules live, static ones their stored
+ * members. Null if the segment is missing or archived.
+ */
+export async function segmentAudienceWhere(
+  db: Queryable,
+  segmentId: string,
+  params: unknown[],
+): Promise<{ where: string; kind: 'dynamic' | 'static' } | null> {
+  if (!isUuid(segmentId)) return null;
+  const r = await db.query<{ kind: 'dynamic' | 'static'; definition: SegmentGroup }>(
+    `select kind::text as kind, definition from segments where id = $1 and archived_at is null`,
+    [segmentId],
+  );
+  const s = r.rows[0];
+  if (!s) return null;
+  if (s.kind === 'dynamic') return { where: compileSegment(s.definition, params), kind: 'dynamic' };
+  params.push(segmentId);
+  return { where: `c.id in (select sm.contact_id from segment_members sm where sm.segment_id = $${params.length})`, kind: 'static' };
+}
 
 // ---------------------------------------------------------------------------
 // Counts (FR-SEG-003): total and sendable per channel with exclusion reasons

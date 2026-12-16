@@ -1,0 +1,182 @@
+import {
+  variablesIn,
+  type BindingSource,
+  type TemplateDraft,
+  type TemplateCategory,
+} from './templates';
+
+/**
+ * Broadcast campaign rules (FR-CMP-*, doc 03 F-09). Pure logic shared by the web app, the
+ * database layer and the worker.
+ */
+export const CAMPAIGN_LIMITS = {
+  nameMax: 100,
+  /** Sends above this need the audience size typed back (FR-CMP-008, HYPOTHESIS). */
+  largeSend: 10_000,
+} as const;
+
+export const CAMPAIGN_STATUSES = [
+  'draft',
+  'scheduled',
+  'running',
+  'paused',
+  'completed',
+  'cancelled',
+  'failed',
+] as const;
+export type CampaignStatus = (typeof CAMPAIGN_STATUSES)[number];
+
+/**
+ * Meta India per-message planning rates in INR (doc 00 §5, doc 13 §13). UNVERIFIED against
+ * Meta's rate card [EXT-VERIFY]; shown only as an estimate, and Meta bills the merchant directly
+ * in merchant_direct_meta mode.
+ */
+export const META_PLANNING_RATE_INR: Record<'marketing' | 'utility' | 'authentication', number> = {
+  marketing: 0.8631,
+  utility: 0.145,
+  authentication: 0.145,
+};
+
+export function estimateWhatsAppCost(category: TemplateCategory, messages: number): number | null {
+  const rate = META_PLANNING_RATE_INR[category as keyof typeof META_PLANNING_RATE_INR];
+  return rate === undefined ? null : Math.round(rate * messages * 100) / 100;
+}
+
+// ---------------------------------------------------------------------------
+// Quiet hours (FR-WS-010, SBR-1 e): marketing only, in the workspace's local time.
+// ---------------------------------------------------------------------------
+export interface QuietHours {
+  /** "HH:MM", local time. start > end means the window crosses midnight (21:00–09:00). */
+  start: string;
+  end: string;
+}
+export const DEFAULT_QUIET_HOURS: QuietHours = { start: '21:00', end: '09:00' };
+export const DEFAULT_FREQUENCY_CAP = 2; // marketing messages per contact per 24 h (HYPOTHESIS)
+export const IST_OFFSET_MINUTES = 330;
+
+const toMin = (hhmm: string) => {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)(?::\d\d)?$/.exec(hhmm);
+  if (!m) throw new Error(`bad time ${hhmm}`);
+  return Number(m[1]) * 60 + Number(m[2]);
+};
+
+function localMinute(at: Date, offset: number): number {
+  return Math.floor((((at.getTime() / 60_000 + offset) % 1440) + 1440) % 1440);
+}
+
+export function inQuietHours(at: Date, q: QuietHours, offset = IST_OFFSET_MINUTES): boolean {
+  const s = toMin(q.start);
+  const e = toMin(q.end);
+  if (s === e) return false;
+  const m = localMinute(at, offset);
+  return s < e ? m >= s && m < e : m >= s || m < e;
+}
+
+/** `at` itself when allowed, otherwise the end of the current quiet window. */
+export function nextSendableTime(at: Date, q: QuietHours, offset = IST_OFFSET_MINUTES): Date {
+  if (!inQuietHours(at, q, offset)) return at;
+  const e = toMin(q.end);
+  const m = localMinute(at, offset);
+  const wait = (e - m + 1440) % 1440;
+  const t = new Date(at.getTime() + wait * 60_000);
+  t.setUTCSeconds(0, 0);
+  return t;
+}
+
+// ---------------------------------------------------------------------------
+// Template variables at send time
+// ---------------------------------------------------------------------------
+/** Sources a broadcast can fill: there is no order or cart behind a campaign message. */
+export const BROADCAST_SOURCES: ReadonlySet<BindingSource> = new Set([
+  'contact.first_name',
+  'contact.full_name',
+  'shop.name',
+  'static',
+]);
+
+/**
+ * Slots that could be empty in a broadcast. A slot is safe when it has fallback text, or is
+ * bound to the store name (always known). Contact names need a fallback because many imported
+ * contacts have none; order and cart fields have no data behind a broadcast at all.
+ */
+export function broadcastBindingProblems(d: TemplateDraft): string[] {
+  const slots: string[] = [];
+  const check = (slot: string) => {
+    const v = d.variables[slot];
+    if (!(v?.fallback?.trim() || v?.binding === 'shop.name')) slots.push(slot);
+  };
+  if (d.header.type === 'text')
+    for (const n of new Set(variablesIn(d.header.text))) check(`header.${n}`);
+  for (const n of new Set(variablesIn(d.body))) check(`body.${n}`);
+  d.buttons.forEach((b, i) => {
+    if (b.type === 'url' && variablesIn(b.url).length) check(`button.${i}.1`);
+  });
+  return slots;
+}
+
+export interface SendValues {
+  firstName?: string | null;
+  fullName?: string | null;
+  shopName?: string | null;
+}
+
+function valueFor(d: TemplateDraft, slot: string, v: SendValues): string {
+  const spec = d.variables[slot];
+  const fallback = spec?.fallback?.trim() ?? '';
+  let value: string;
+  switch (spec?.binding) {
+    case 'contact.first_name':
+      value = v.firstName?.trim() ?? '';
+      break;
+    case 'contact.full_name':
+      value = v.fullName?.trim() ?? '';
+      break;
+    case 'shop.name':
+      value = v.shopName?.trim() ?? '';
+      break;
+    case 'static':
+      value = fallback;
+      break;
+    default:
+      value = '';
+  }
+  // Meta rejects empty parameters and newlines/tabs/4+ spaces in text params [EXT-VERIFY].
+  return (value || fallback)
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/ {4,}/g, '   ')
+    .slice(0, 1024);
+}
+
+/** Graph API `components` for sending this template to one contact. Empty values are reported. */
+export function buildSendComponents(
+  d: TemplateDraft,
+  v: SendValues,
+): { components: unknown[]; missing: string[] } {
+  const components: unknown[] = [];
+  const missing: string[] = [];
+  const params = (prefix: string, text: string) =>
+    [...new Set(variablesIn(text))]
+      .sort((a, b) => a - b)
+      .map((n) => {
+        const text = valueFor(d, `${prefix}.${n}`, v);
+        if (!text) missing.push(`${prefix}.${n}`);
+        return { type: 'text', text };
+      });
+  if (d.header.type === 'text' && variablesIn(d.header.text).length)
+    components.push({ type: 'header', parameters: params('header', d.header.text) });
+  const body = params('body', d.body);
+  if (body.length) components.push({ type: 'body', parameters: body });
+  d.buttons.forEach((b, i) => {
+    if (b.type === 'url' && variablesIn(b.url).length) {
+      const text = valueFor(d, `button.${i}.1`, v);
+      if (!text) missing.push(`button.${i}.1`);
+      components.push({
+        type: 'button',
+        sub_type: 'url',
+        index: String(i),
+        parameters: [{ type: 'text', text }],
+      });
+    }
+  });
+  return { components, missing };
+}

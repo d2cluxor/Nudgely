@@ -30,3 +30,19 @@ export async function claimScheduleSlot(pool: Pool, task: string, slot: Date): P
     return r.rows[0]!.ok;
   });
 }
+
+/** Scheduled campaigns whose time has come. */
+export async function dueCampaigns(pool: Pool, limit = 100): Promise<{ workspaceId: string; campaignId: string }[]> {
+  return withRole(pool, 'app_user', async (db) => {
+    const r = await db.query<{ out_workspace_id: string; out_campaign_id: string }>('select * from app.due_campaigns($1)', [limit]);
+    return r.rows.map((x) => ({ workspaceId: x.out_workspace_id, campaignId: x.out_campaign_id }));
+  });
+}
+
+/** Runs still sending for running campaigns (picked up again after a worker restart). */
+export async function activeCampaignRuns(pool: Pool, limit = 100): Promise<{ workspaceId: string; runId: string }[]> {
+  return withRole(pool, 'app_user', async (db) => {
+    const r = await db.query<{ out_workspace_id: string; out_run_id: string }>('select * from app.active_campaign_runs($1)', [limit]);
+    return r.rows.map((x) => ({ workspaceId: x.out_workspace_id, runId: x.out_run_id }));
+  });
+}

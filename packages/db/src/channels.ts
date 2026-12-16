@@ -1,0 +1,104 @@
+import { assertCan, type WorkspaceRole } from '@nudgely/core';
+import { withWorkspace, type Pool, type Queryable } from './with-workspace';
+
+/**
+ * Channel accounts (doc 03 F-05/F-06). Real WhatsApp numbers arrive through Embedded Signup
+ * (needs a Meta app, not built). The sandbox number is a simulated WhatsApp account for local
+ * runs and demos: the web app offers it only when ENABLE_SANDBOX_CHANNEL=1, and nothing sent
+ * through it leaves the platform.
+ */
+export class ChannelError extends Error {
+  constructor(
+    public readonly code: 'exists' | 'not_found',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ChannelError';
+  }
+}
+
+interface Actor {
+  workspaceId: string;
+  userId: string;
+  role: WorkspaceRole;
+}
+
+export interface ChannelAccount {
+  id: string;
+  channel: 'whatsapp' | 'email' | 'sms';
+  provider: string;
+  displayName: string;
+  status: 'pending' | 'active' | 'restricted' | 'disconnected' | 'error';
+  phone: string | null;
+  qualityRating: string | null;
+  messagingLimitTier: string | null;
+  throughputMps: number | null;
+  sandbox: boolean;
+  connectedAt: Date | null;
+}
+
+const SANDBOX_PHONE = '+910000000000';
+
+type Row = {
+  id: string;
+  channel: ChannelAccount['channel'];
+  provider: string;
+  display_name: string;
+  status: ChannelAccount['status'];
+  phone_e164: string | null;
+  quality_rating: string | null;
+  messaging_limit_tier: string | null;
+  throughput_mps: number | null;
+  connected_at: Date | null;
+};
+const COLS = `id, channel::text as channel, provider, display_name, status, phone_e164, quality_rating, messaging_limit_tier, throughput_mps, connected_at`;
+const toAccount = (r: Row): ChannelAccount => ({
+  id: r.id,
+  channel: r.channel,
+  provider: r.provider,
+  displayName: r.display_name,
+  status: r.status,
+  phone: r.phone_e164,
+  qualityRating: r.quality_rating,
+  messagingLimitTier: r.messaging_limit_tier,
+  throughputMps: r.throughput_mps,
+  sandbox: r.provider === 'sandbox',
+  connectedAt: r.connected_at,
+});
+
+export async function listChannelAccounts(pool: Pool, actor: Actor): Promise<ChannelAccount[]> {
+  assertCan(actor.role, 'channels.read');
+  return withWorkspace(pool, { workspaceId: actor.workspaceId, userId: actor.userId, actorType: 'user' }, async (db) => {
+    const r = await db.query<Row>(`select ${COLS} from channel_accounts order by created_at`);
+    return r.rows.map(toAccount);
+  });
+}
+
+/** Active WhatsApp accounts, for pickers. Usable inside another withWorkspace transaction. */
+export async function activeWhatsAppAccounts(db: Queryable): Promise<ChannelAccount[]> {
+  const r = await db.query<Row>(`select ${COLS} from channel_accounts where channel = 'whatsapp' and status = 'active' order by created_at`);
+  return r.rows.map(toAccount);
+}
+
+export async function addSandboxWhatsApp(pool: Pool, actor: Actor): Promise<ChannelAccount> {
+  assertCan(actor.role, 'channels.manage');
+  return withWorkspace(pool, { workspaceId: actor.workspaceId, userId: actor.userId, actorType: 'user' }, async (db) => {
+    const existing = await db.query(`select 1 from channel_accounts where provider = 'sandbox'`);
+    if (existing.rowCount) throw new ChannelError('exists', 'This workspace already has a sandbox number.');
+    const r = await db.query<Row>(
+      `insert into channel_accounts (workspace_id, channel, provider, display_name, status, whatsapp_billing_mode,
+                                     phone_e164, quality_rating, messaging_limit_tier, throughput_mps, connected_at, config)
+       values ($1, 'whatsapp', 'sandbox', 'Sandbox number (test only)', 'active', 'merchant_direct_meta',
+               $2, 'GREEN', 'TIER_1K', 20, now(), '{"sandbox": true}')
+       returning ${COLS}`,
+      [actor.workspaceId, SANDBOX_PHONE],
+    );
+    const account = toAccount(r.rows[0]!);
+    await db.query(
+      `insert into audit_logs (workspace_id, actor_type, actor_id, actor_label, action, target_type, target_id, after)
+       values ($1, 'user', $2, (select email::text from users where id = $2), 'channel.sandbox_added', 'channel_accounts', $3, '{}')`,
+      [actor.workspaceId, actor.userId, account.id],
+    );
+    return account;
+  });
+}

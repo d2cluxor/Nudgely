@@ -20,6 +20,8 @@ describe('audit summaries', () => {
   it('describes role changes and invitation events in plain English', () => {
     expect(summarise('workspace_members.update', { role: 'analyst' }, { role: 'marketer' })).toBe('Role changed from analyst to marketer');
     expect(summarise('invitations.update', { email: 'a@x.in' }, { email: 'a@x.in', revoked_at: 'now' })).toBe('Invitation for a@x.in revoked');
+    expect(summarise('campaign.cancelled', null, { name: 'Diwali', messages_cancelled: 3 })).toBe('Campaign “Diwali” cancelled; 3 messages not sent');
+    expect(summarise('campaign.scheduled', null, { name: 'Diwali', sendable: 4, scheduled_at: '2026-12-20T05:00:00.000Z', deferred: true })).toBe('Campaign “Diwali” scheduled for 20 Dec 2026, 10:30 am to about 4 people (after quiet hours)');
     expect(summarise('journeys.update', null, null)).toBe('journeys: update');
   });
 });

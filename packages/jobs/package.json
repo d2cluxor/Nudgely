@@ -12,7 +12,8 @@
   },
   "dependencies": {
     "@nudgely/core": "workspace:*",
-    "@nudgely/db": "workspace:*"
+    "@nudgely/db": "workspace:*",
+    "@nudgely/adapters": "workspace:*"
   },
   "devDependencies": {
     "vitest": "^5.1.2"

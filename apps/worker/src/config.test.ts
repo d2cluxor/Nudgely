@@ -5,10 +5,10 @@ describe('worker config', () => {
   it('prefers the worker URL and applies defaults', () => {
     expect(readConfig({ DATABASE_URL: 'a', DATABASE_URL_WORKER: 'w' })).toEqual({
       databaseUrl: 'w',
-      poolSize: 6,
+      poolSize: 10,
       healthPort: null,
       shutdownTimeoutMs: 30_000,
-      queues: { segments: 4 },
+      queues: { segments: 4, campaigns: 4 },
     });
   });
 
@@ -18,7 +18,7 @@ describe('worker config', () => {
       /between 1 and 32/,
     );
     expect(() =>
-      readConfig({ DATABASE_URL: 'a', WORKER_SEGMENT_CONCURRENCY: '8', WORKER_DB_POOL: '5' }),
+      readConfig({ DATABASE_URL: 'a', WORKER_SEGMENT_CONCURRENCY: '8', WORKER_DB_POOL: '12' }),
     ).toThrow(/must exceed/);
     expect(readConfig({ DATABASE_URL: 'a', WORKER_HEALTH_PORT: '3002' }).healthPort).toBe(3002);
   });

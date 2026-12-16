@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { escapeHtml, inviteEmail } from './emails';
 import { LogMailer, ResendMailer } from './mailer';
+import { isoToIstLocal, istLocalToIso } from './ist';
 import { safeNext } from './redirect';
 import { trialDaysLeft } from './trial';
 
@@ -79,5 +80,14 @@ describe('mailers', () => {
     await new LogMailer(false).send(mail);
     expect(info).toHaveBeenCalled();
     await expect(new LogMailer(true).send(mail)).rejects.toThrow(/not configured/);
+  });
+});
+
+describe('IST datetime-local', () => {
+  it('round-trips India time', () => {
+    expect(istLocalToIso('2026-12-20T10:30')).toBe('2026-12-20T05:00:00.000Z');
+    expect(isoToIstLocal(new Date('2026-12-20T05:00:00Z'))).toBe('2026-12-20T10:30');
+    expect(istLocalToIso('tomorrow')).toBeNull();
+    expect(isoToIstLocal(null)).toBe('');
   });
 });

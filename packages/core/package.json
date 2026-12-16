@@ -9,7 +9,8 @@
     "./csv": "./src/csv.ts",
     "./templates": "./src/templates.ts",
     "./segments": "./src/segments.ts",
-    "./rfm": "./src/rfm.ts"
+    "./rfm": "./src/rfm.ts",
+    "./campaigns": "./src/campaigns.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

@@ -13,7 +13,8 @@
   "dependencies": {
     "@nudgely/core": "workspace:*",
     "@nudgely/db": "workspace:*",
-    "@nudgely/jobs": "workspace:*"
+    "@nudgely/jobs": "workspace:*",
+    "@nudgely/adapters": "workspace:*"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",

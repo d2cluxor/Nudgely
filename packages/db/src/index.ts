@@ -9,3 +9,5 @@ export * from './templates';
 export * from './segments';
 export * from './rfm';
 export * from './jobs';
+export * from './channels';
+export * from './campaigns';

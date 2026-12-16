@@ -6,3 +6,4 @@ export * from './csv';
 export * from './templates';
 export * from './segments';
 export * from './rfm';
+export * from './campaigns';

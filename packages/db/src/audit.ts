@@ -67,6 +67,8 @@ export async function listAuditLogs(
   });
 }
 
+const istTime = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' });
+
 /** Plain-English one-liners for the common actions; anything else falls back to the action name. */
 export function summarise(action: string, before: Record<string, unknown> | null, after: Record<string, unknown> | null): string {
   const b = before ?? {};
@@ -100,6 +102,26 @@ export function summarise(action: string, before: Record<string, unknown> | null
       return `Template ${a.name} (${a.language}) created${a.copied ? ' as a translation' : ''}`;
     case 'template.deleted':
       return `Template ${a.name} (${a.language}) deleted`;
+    case 'template.submitted':
+      return `Template ${a.name} (${a.language}) submitted to WhatsApp as ${a.category}`;
+    case 'channel.sandbox_added':
+      return 'Test WhatsApp number added (sends nothing)';
+    case 'campaign.created':
+      return `Campaign “${a.name}” created${a.copied_from ? ' as a copy' : ''}`;
+    case 'campaign.scheduled': {
+      const when = typeof a.scheduled_at === 'string' ? istTime.format(new Date(a.scheduled_at)) : 'now';
+      return `Campaign “${a.name}” scheduled for ${when} to about ${a.sendable} people${a.deferred ? ' (after quiet hours)' : ''}${a.quiet_hours_override ? ', quiet hours overridden' : ''}`;
+    }
+    case 'campaign.unscheduled':
+      return `Campaign “${a.name}” unscheduled`;
+    case 'campaign.paused':
+      return `Campaign “${a.name}” paused`;
+    case 'campaign.resumed':
+      return `Campaign “${a.name}” resumed`;
+    case 'campaign.cancelled':
+      return `Campaign “${a.name}” cancelled; ${a.messages_cancelled ?? 0} messages not sent`;
+    case 'campaign.deleted':
+      return `Campaign “${a.name}” deleted`;
     case 'subscriptions.insert':
       return `Subscription started (${a.status})`;
     case 'provider_credentials.insert':

@@ -8,7 +8,16 @@ import {
   parseDraft,
   type TemplateCategory,
 } from '@nudgely/core/templates';
-import { TemplateError, createTemplate, deleteTemplate, saveTemplate } from '@nudgely/db';
+import { randomUUID } from 'node:crypto';
+import { whatsAppProviderFor } from '@nudgely/adapters';
+import {
+  TemplateError,
+  createTemplate,
+  deleteTemplate,
+  listChannelAccounts,
+  saveTemplate,
+  submitTemplate,
+} from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
 import { TEMPLATE_STARTERS } from '@/lib/template-starters';
@@ -117,4 +126,36 @@ export async function deleteTemplateAction(
   }
   revalidatePath(`/w/${slug}/templates`);
   redirect(`/w/${slug}/templates`);
+}
+
+/** Submit the current version to WhatsApp through the workspace's active number (FR-TPL-003). */
+export async function submitTemplateAction(
+  slug: string,
+  id: string,
+  _prev: FormState,
+): Promise<FormState> {
+  const actor = await actorFor(slug);
+  try {
+    const accounts = await listChannelAccounts(appPool(), actor);
+    const account = accounts.find((a) => a.channel === 'whatsapp' && a.status === 'active');
+    if (!account) return { error: 'Connect a WhatsApp number in Settings → Channels first.' };
+    await submitTemplate(appPool(), actor, id, account.id, (input) =>
+      whatsAppProviderFor(account.provider).submitTemplate(
+        {
+          workspaceId: actor.workspaceId,
+          channelAccountId: account.id,
+          requestId: randomUUID(),
+          credentials: { use: () => Promise.reject(new Error('no credentials configured')) },
+        },
+        input,
+      ),
+    );
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/templates`);
+  revalidatePath(`/w/${slug}/templates/${id}`);
+  return { ok: true };
 }
