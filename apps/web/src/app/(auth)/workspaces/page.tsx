@@ -1,0 +1,56 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { listMyWorkspaces } from '@nudgely/db';
+import { createWorkspaceAction } from '@/app/actions';
+import { CreateWorkspaceForm } from '@/components/forms';
+import { SignOutButton } from '@/components/sign-out-button';
+import { appPool } from '@/lib/db';
+import { requireUser } from '@/lib/session';
+
+export const metadata: Metadata = { title: 'Workspaces' };
+
+export default async function WorkspacesPage() {
+  const user = await requireUser('/workspaces');
+  const workspaces = await listMyWorkspaces(appPool(), user.id);
+
+  return (
+    <>
+      {workspaces.length > 0 ? (
+        <section aria-labelledby="ws-title" className="mb-8">
+          <h1 id="ws-title" className="text-h2 font-semibold">
+            Your workspaces
+          </h1>
+          <ul className="mt-4 space-y-2">
+            {workspaces.map((w) => (
+              <li key={w.workspaceId}>
+                <Link
+                  href={`/w/${w.slug}`}
+                  className="flex min-h-11 items-center justify-between rounded-md border border-border-input px-3 hover:bg-surface-2"
+                >
+                  <span className="font-medium">{w.name}</span>
+                  <span className="text-xs capitalize text-fg-muted">{w.role}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      <section aria-labelledby="create-title">
+        <h2
+          id="create-title"
+          className={workspaces.length ? 'text-h4 font-semibold' : 'text-h2 font-semibold'}
+        >
+          {workspaces.length ? 'Create another workspace' : 'Create your workspace'}
+        </h2>
+        <p className="mb-4 mt-1 text-fg-muted">
+          One workspace per brand. Your 14-day trial starts now — no card needed.
+        </p>
+        <CreateWorkspaceForm action={createWorkspaceAction} />
+      </section>
+      <div className="mt-6 border-t border-border pt-4">
+        <p className="mb-2 text-sm text-fg-subtle">Signed in as {user.email}</p>
+        <SignOutButton />
+      </div>
+    </>
+  );
+}

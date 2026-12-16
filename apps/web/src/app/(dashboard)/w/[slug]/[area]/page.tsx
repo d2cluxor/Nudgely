@@ -1,11 +1,7 @@
 import { notFound } from 'next/navigation';
 import { EmptyState } from '@/components/empty-state';
 import { TopBar } from '@/components/top-bar';
-import { NAV_AREAS, findArea } from '@/lib/nav';
-
-export function generateStaticParams() {
-  return NAV_AREAS.filter((a) => a.slug).map((a) => ({ area: a.slug }));
-}
+import { findArea } from '@/lib/nav';
 
 export default async function AreaPage({
   params,

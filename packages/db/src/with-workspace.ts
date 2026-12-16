@@ -57,6 +57,22 @@ export async function withRole<T>(pool: pg.Pool, role: AppDbRole, fn: (db: Query
   }
 }
 
+/**
+ * Signed-in user, no workspace chosen yet (workspace switcher, invitation acceptance).
+ * Runs as app_user with only app.user_id set: RLS shows the user's own row, their memberships
+ * and the workspaces they belong to — nothing tenant-scoped.
+ */
+export async function withUser<T>(pool: pg.Pool, userId: string, fn: (db: Queryable) => Promise<T>): Promise<T> {
+  if (!UUID_RE.test(userId)) throw new Error('withUser: userId must be a uuid');
+  return withRole(pool, 'app_user', async (db) => {
+    await db.query(
+      "select set_config('app.user_id', $1, true), set_config('app.actor_type', 'user', true)",
+      [userId],
+    );
+    return fn(db);
+  });
+}
+
 export async function withWorkspace<T>(
   pool: pg.Pool,
   ctx: WorkspaceContext,

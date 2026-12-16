@@ -10,15 +10,15 @@ WhatsApp + email engagement and marketing automation for Indian D2C brands (Shop
 
 ```text
 apps/
-  web/        Next.js App Router: dashboard UI (later: server actions, /v1 public API)
+  web/        Next.js App Router: sign-up/login (Better Auth), workspaces, invitations, team, app shell
   ingress/    Separate Next.js/Vercel project for provider webhooks (app_ingress DB role);
               POST /webhooks/shopify is live
 packages/
   core/       Domain constants, role permission matrix, provider ports. No framework imports.
   crypto/     KMS envelope encryption (AES-256-GCM), erasure HMAC, API keys, webhook signatures
-  db/         withWorkspace()/withRole() for RLS, encrypted provider-credential vault
+  db/         withWorkspace()/withUser()/withRole() for RLS, credential vault, workspaces + invitations
 db/
-  migrations/ 001–012 SQL (80 tables, forced RLS on every tenant table)
+  migrations/ 001–013 SQL (forced RLS on every tenant table; 013 = auth tables + app_auth role)
   seed/       Plans, playbooks, roles, feature flags
   tests/      run_validation.sh + rls_isolation_test.sql
 docs/plan/    Planning pack (docs 00–17, research)
@@ -33,6 +33,7 @@ Requires Node 22 and pnpm 10.
 
 ```bash
 pnpm install
+cp .env.example apps/web/.env.local   # fill DATABASE_URL, AUTH_DATABASE_URL, BETTER_AUTH_SECRET
 pnpm dev          # web on :3000, ingress on :3001
 pnpm lint && pnpm typecheck && pnpm test
 ```
@@ -75,3 +76,12 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 | 3   | Store payloads with bad signatures?               | `app.ingest_inbound_event` parks them in `inbound_events_unrouted`; doc 06 §7 says "payload not stored"                                     | Rejects with 401 before the DB call                                      |
 | 4   | Can a developer create keys with `contacts:read`? | PRD gives developers masked contact reads only                                                                                              | No: `contacts:read` needs unmasked access (owner/admin/marketer/support) |
 | 5   | `roles.permissions` in the seed                   | Seed strings differ from the PRD matrix                                                                                                     | TypeScript matrix is the source; seed column not used yet                |
+
+## Auth notes
+
+- Sign-up/login: email + password (12–128 chars, breached-password check, scrypt) and Google when
+  `GOOGLE_CLIENT_ID` is set. Better Auth rate-limits auth endpoints.
+- Email verification and password-reset links print to the server log in development. In
+  production they fail loudly until the email adapter exists (sign-up still works).
+- Invitations are single-use, expire in 7 days, store only a sha256 of the token, and must be
+  accepted by the invited email. Until email sending exists the inviter copies the link.

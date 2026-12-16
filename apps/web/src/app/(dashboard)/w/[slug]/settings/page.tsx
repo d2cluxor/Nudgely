@@ -1,0 +1,80 @@
+import Link from 'next/link';
+import { ChevronRight } from 'lucide-react';
+import { TopBar } from '@/components/top-bar';
+
+// Settings index (doc 09 §5.9). Only Team is live; the rest arrive with their sprints (doc 16).
+const SECTIONS = [
+  { href: 'team', label: 'Team', description: 'Members, roles and invitations.', live: true },
+  {
+    href: 'store',
+    label: 'Store',
+    description: 'Shopify connection and sync.',
+    live: false,
+    sprint: 'S1–S2',
+  },
+  {
+    href: 'channels',
+    label: 'Channels',
+    description: 'WhatsApp number and email domain.',
+    live: false,
+    sprint: 'S1–S2',
+  },
+  {
+    href: 'compliance',
+    label: 'Compliance',
+    description: 'Consent notices, opt-out keywords, erasure.',
+    live: false,
+    sprint: 'S2–S3',
+  },
+  {
+    href: 'billing',
+    label: 'Billing',
+    description: 'Plan, usage and invoices.',
+    live: false,
+    sprint: 'S4',
+  },
+  {
+    href: 'developer',
+    label: 'Developer',
+    description: 'API keys and webhooks.',
+    live: false,
+    sprint: 'S4–S5',
+  },
+];
+
+export default async function SettingsPage({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params;
+  return (
+    <>
+      <TopBar title="Settings" />
+      <main className="p-4 lg:p-6">
+        <ul className="max-w-2xl divide-y divide-border rounded-lg border border-border bg-surface">
+          {SECTIONS.map((s) => (
+            <li key={s.href}>
+              {s.live ? (
+                <Link
+                  href={`/w/${slug}/settings/${s.href}`}
+                  className="flex min-h-14 items-center gap-3 px-4 hover:bg-surface-2"
+                >
+                  <span className="flex-1">
+                    <span className="block font-medium">{s.label}</span>
+                    <span className="block text-sm text-fg-muted">{s.description}</span>
+                  </span>
+                  <ChevronRight aria-hidden className="size-4 text-fg-muted" />
+                </Link>
+              ) : (
+                <div className="flex min-h-14 items-center gap-3 px-4">
+                  <span className="flex-1">
+                    <span className="block font-medium text-fg-muted">{s.label}</span>
+                    <span className="block text-sm text-fg-subtle">{s.description}</span>
+                  </span>
+                  <span className="text-xs text-fg-subtle">Sprint {s.sprint}</span>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      </main>
+    </>
+  );
+}

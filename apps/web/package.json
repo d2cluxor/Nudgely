@@ -11,11 +11,14 @@
   },
   "dependencies": {
     "@nudgely/core": "workspace:*",
+    "@nudgely/db": "workspace:*",
+    "better-auth": "1.7.30",
     "clsx": "^2.1.1",
     "lucide-react": "^1.92.0",
     "next": "16.5.2",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "server-only": "^0.0.1"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",
