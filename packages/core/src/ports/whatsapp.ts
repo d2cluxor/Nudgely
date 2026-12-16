@@ -1,0 +1,87 @@
+import type { AdapterContext, NormalizedEvent, SendResult } from './common';
+
+export interface WhatsAppTemplateInput {
+  name: string;
+  language: string;
+  category: 'marketing' | 'utility' | 'authentication';
+  components: unknown[]; // header/body/footer/buttons (Graph API shape)
+}
+
+export type WhatsAppBillingMode = 'merchant_direct_meta' | 'platform_wallet';
+
+export interface WhatsAppProvider {
+  readonly id: 'meta_cloud' | `bsp_${string}`;
+  readonly billingModes: ReadonlyArray<WhatsAppBillingMode>;
+
+  // onboarding (Embedded Signup for meta_cloud) [EXT-VERIFY flow]
+  completeSignup(
+    code: string,
+    ctx: Omit<AdapterContext, 'channelAccountId' | 'credentials'>,
+  ): Promise<{
+    wabaId: string;
+    phoneNumberId: string;
+    phoneE164: string;
+    credentialSecret: string;
+  }>;
+  registerPhone(ctx: AdapterContext, pin: string): Promise<void>;
+  subscribeAppToWaba(ctx: AdapterContext): Promise<void>;
+  getPhoneHealth(ctx: AdapterContext): Promise<{
+    qualityRating?: string;
+    messagingLimitTier?: string;
+    throughputMps?: number;
+    status: string;
+  }>;
+
+  // templates
+  submitTemplate(
+    ctx: AdapterContext,
+    t: WhatsAppTemplateInput,
+  ): Promise<{ externalTemplateId: string; status: string }>;
+  listTemplates(
+    ctx: AdapterContext,
+    cursor?: string,
+  ): Promise<{
+    items: Array<{
+      externalTemplateId: string;
+      name: string;
+      language: string;
+      status: string;
+      category: string;
+    }>;
+    next?: string;
+  }>;
+  deleteTemplate(ctx: AdapterContext, name: string): Promise<void>;
+
+  // messaging
+  sendTemplate(
+    ctx: AdapterContext,
+    msg: {
+      to: string;
+      templateName: string;
+      language: string;
+      components: unknown[];
+      clientReference: string; // our message id
+    },
+  ): Promise<SendResult>;
+  /** Only inside the customer service window [EXT-VERIFY 24h]. */
+  sendSessionMessage(
+    ctx: AdapterContext,
+    msg: {
+      to: string;
+      body: { type: 'text' | 'interactive' | 'image' | 'document'; payload: unknown };
+      clientReference: string;
+    },
+  ): Promise<SendResult>;
+  uploadMedia(
+    ctx: AdapterContext,
+    file: { bytes: Uint8Array; mime: string },
+  ): Promise<{ mediaId: string }>;
+  markRead(ctx: AdapterContext, providerMessageId: string): Promise<void>;
+
+  // webhooks
+  verifyWebhook(rawBody: Uint8Array, headers: Headers, appSecret: string): boolean;
+  routeKeys(
+    payload: unknown,
+  ): Array<{ externalAccountId: string; dedupeKey: string; topic: string; slice: unknown }>;
+  parseWebhook(slice: unknown): NormalizedEvent[];
+}

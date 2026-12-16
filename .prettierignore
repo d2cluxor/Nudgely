@@ -1,0 +1,4 @@
+docs/plan/
+db/
+pnpm-lock.yaml
+.next/

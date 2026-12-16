@@ -1,0 +1,81 @@
+// Provider adapter ports (doc 04 §10). Implementations live in packages/adapters/* (not built yet).
+
+/** Lazily decrypted credential. `use` hands the secret to fn and zeroes the buffer afterwards. */
+export interface SecretHandle {
+  use<T>(fn: (secret: Buffer) => Promise<T>): Promise<T>;
+}
+
+export interface AdapterContext {
+  workspaceId: string;
+  channelAccountId: string;
+  credentials: SecretHandle;
+  requestId: string;
+  signal?: AbortSignal;
+}
+
+export type ProviderErrorKind =
+  | 'invalid_recipient'
+  | 'not_opted_in'
+  | 'template_not_approved'
+  | 'outside_service_window'
+  | 'rate_limited'
+  | 'tier_exceeded'
+  | 'quality_paused'
+  | 'auth_expired'
+  | 'provider_unavailable'
+  | 'bad_request'
+  | 'unknown';
+
+export class ProviderError extends Error {
+  constructor(
+    public readonly kind: ProviderErrorKind,
+    public readonly retryable: boolean,
+    public readonly providerCode?: string,
+    public readonly retryAfterMs?: number,
+  ) {
+    super(kind);
+    this.name = 'ProviderError';
+  }
+}
+
+export interface SendResult {
+  providerMessageId: string;
+  acceptedAt: Date;
+  pricingHint?: {
+    category: 'marketing' | 'utility' | 'authentication' | 'service';
+    billable: boolean;
+  };
+}
+
+export type NormalizedEvent =
+  | {
+      kind: 'message_status';
+      providerMessageId: string;
+      status: 'sent' | 'delivered' | 'read' | 'failed';
+      occurredAt: Date;
+      errorCode?: string;
+      pricing?: { category: string; billable: boolean };
+    }
+  | {
+      kind: 'inbound_message';
+      providerMessageId: string;
+      from: string;
+      occurredAt: Date;
+      type: 'text' | 'button' | 'interactive' | 'media' | 'other';
+      text?: string;
+      buttonPayload?: string;
+      contextProviderMessageId?: string;
+    }
+  | { kind: 'template_status'; externalTemplateId: string; status: string; reason?: string }
+  | {
+      kind: 'account_update';
+      field: 'quality_rating' | 'messaging_limit' | 'status';
+      value: string;
+    }
+  | {
+      kind: 'email_event';
+      providerMessageId: string;
+      type: 'delivered' | 'bounced' | 'complained' | 'opened' | 'clicked';
+      occurredAt: Date;
+      bounceType?: 'hard' | 'soft';
+    };
