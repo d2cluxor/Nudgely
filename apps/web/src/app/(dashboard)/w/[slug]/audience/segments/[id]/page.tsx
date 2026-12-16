@@ -153,7 +153,7 @@ export default async function SegmentPage({
                 {s.kind === 'static' ? 'Snapshot taken ' : 'Members last worked out '}
                 {s.lastComputedAt ? timeFmt.format(s.lastComputedAt) : 'never'}.
                 {s.kind === 'dynamic'
-                  ? ' Automatic refresh arrives with background jobs; use Refresh now meanwhile.'
+                  ? ` Refreshed automatically about every ${s.refreshMinutes} minutes.`
                   : ''}
               </p>
             </section>

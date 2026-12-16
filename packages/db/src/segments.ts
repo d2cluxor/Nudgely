@@ -15,8 +15,8 @@ import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 /**
  * Segments (FR-SEG-001/002/003/007). Rule trees compile to a parameterised WHERE clause over
  * `contacts c`; values are always bound parameters and field names come from a fixed map.
- * Dynamic segments are recomputed on save and on "Refresh" (the nightly + event-driven refresh
- * job arrives with the job runner, FR-SEG-005); static segments are a snapshot taken at creation.
+ * Dynamic segments are recomputed on save, on "Refresh now" and by the worker every
+ * `refresh_minutes` (refreshSegmentAsSystem); static segments are a snapshot taken at creation.
  */
 export class SegmentError extends Error {
   constructor(
@@ -316,6 +316,30 @@ export async function refreshSegment(pool: Pool, actor: Actor, id: string): Prom
   });
 }
 
+/**
+ * Worker refresh: actor_type 'system', no user. Returns null (and does nothing) when the segment
+ * is gone, archived, static, or being refreshed by someone else right now (row lock skipped).
+ */
+export async function refreshSegmentAsSystem(pool: Pool, workspaceId: string, segmentId: string): Promise<number | null> {
+  if (!isUuid(segmentId)) return null;
+  return withWorkspace(pool, { workspaceId, actorType: 'system' }, async (db) => {
+    const r = await db.query<{ definition: SegmentGroup }>(
+      `select definition from segments where id = $1 and kind = 'dynamic' and archived_at is null for update skip locked`,
+      [segmentId],
+    );
+    const s = r.rows[0];
+    return s ? recompute(db, workspaceId, segmentId, s.definition) : null;
+  });
+}
+
+/** Live dynamic segments in the current workspace with an RFM rule (refreshed after an RFM run). */
+export async function rfmSegmentIds(db: Queryable): Promise<string[]> {
+  const r = await db.query<{ id: string }>(
+    `select id from segments where kind = 'dynamic' and archived_at is null and jsonb_path_exists(definition, '$.** ? (@.field == "rfm_segment")')`,
+  );
+  return r.rows.map((x) => x.id);
+}
+
 export interface SegmentListItem {
   id: string;
   name: string;
@@ -342,6 +366,7 @@ export async function listSegments(pool: Pool, actor: Actor): Promise<SegmentLis
 
 export interface SegmentDetail extends SegmentListItem {
   definition: SegmentGroup;
+  refreshMinutes: number;
   counts: SegmentCounts;
   members: SegmentSampleRow[];
   usedBy: Array<{ id: string; name: string; status: string }>;
@@ -352,8 +377,8 @@ export async function getSegment(pool: Pool, actor: Actor, id: string, opts: { p
   assertCan(actor.role, 'segments.read');
   if (!isUuid(id)) return null;
   return withWorkspace(pool, ctx(actor), async (db) => {
-    const r = await db.query<{ id: string; name: string; description: string | null; kind: SegmentListItem['kind']; member_count: number; last_computed_at: Date | null; definition: SegmentGroup }>(
-      `select id, name, description, kind::text as kind, member_count, last_computed_at, definition from segments where id = $1 and archived_at is null`,
+    const r = await db.query<{ id: string; name: string; description: string | null; kind: SegmentListItem['kind']; member_count: number; last_computed_at: Date | null; definition: SegmentGroup; refresh_minutes: number }>(
+      `select id, name, description, kind::text as kind, member_count, last_computed_at, definition, refresh_minutes from segments where id = $1 and archived_at is null`,
       [id],
     );
     const s = r.rows[0];
@@ -366,7 +391,7 @@ export async function getSegment(pool: Pool, actor: Actor, id: string, opts: { p
       db.query<{ id: string; name: string; status: string }>('select id, name, status from campaigns where segment_id = $1 order by created_at desc', [id]),
     ]);
     return {
-      id: s.id, name: s.name, description: s.description, kind: s.kind, memberCount: s.member_count, lastComputedAt: s.last_computed_at,
+      id: s.id, name: s.name, description: s.description, kind: s.kind, memberCount: s.member_count, lastComputedAt: s.last_computed_at, refreshMinutes: s.refresh_minutes,
       campaigns: used.rows.length, definition: s.definition, counts, members, usedBy: used.rows,
     };
   });

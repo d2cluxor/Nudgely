@@ -1,0 +1,23 @@
+{
+  "name": "@nudgely/worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "node dist/main.cjs",
+    "build": "esbuild src/main.ts --bundle --platform=node --target=node22 --format=cjs --sourcemap --external:pg-native --outfile=dist/main.cjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@nudgely/core": "workspace:*",
+    "@nudgely/db": "workspace:*",
+    "@nudgely/jobs": "workspace:*"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "tsx": "^4.20.0",
+    "vitest": "^5.1.2"
+  }
+}

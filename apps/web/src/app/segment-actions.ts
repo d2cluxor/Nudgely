@@ -3,10 +3,12 @@
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import {
+  RfmError,
   SegmentError,
   archiveSegment,
   createSegment,
   previewSegment,
+  recalculateRfm,
   refreshSegment,
   updateSegment,
   type SegmentCounts,
@@ -115,4 +117,19 @@ export async function archiveSegmentAction(
   }
   revalidatePath(`/w/${slug}/audience/segments`);
   redirect(`/w/${slug}/audience/segments`);
+}
+
+export async function recalculateRfmAction(slug: string, _prev: FormState): Promise<FormState> {
+  const actor = await actorFor(slug);
+  try {
+    await recalculateRfm(appPool(), actor);
+  } catch (err) {
+    if (err instanceof RfmError) return { error: err.message };
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/audience/rfm`);
+  revalidatePath(`/w/${slug}/audience/segments`);
+  return { ok: true };
 }

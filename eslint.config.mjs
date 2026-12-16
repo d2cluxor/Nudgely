@@ -30,7 +30,12 @@ export default tseslint.config(
   {
     // "no-raw-db-client" (doc 04 §17): only packages/db talks to Postgres directly, so every
     // query goes through withWorkspace() and its tenant GUCs.
-    files: ['apps/**/*.{ts,tsx}', 'packages/core/**/*.ts', 'packages/crypto/**/*.ts'],
+    files: [
+      'apps/**/*.{ts,tsx}',
+      'packages/core/**/*.ts',
+      'packages/crypto/**/*.ts',
+      'packages/jobs/**/*.ts',
+    ],
     rules: {
       'no-restricted-imports': [
         'error',

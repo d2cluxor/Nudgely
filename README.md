@@ -14,20 +14,25 @@ apps/
               audit log, system email (Resend), app shell
   ingress/    Separate Next.js/Vercel project for provider webhooks (app_ingress DB role);
               POST /webhooks/shopify is live
+  worker/     Background worker: runs @nudgely/jobs schedules and tasks (segment refresh,
+              nightly RFM) with the local runner; /health for the container platform
 packages/
   core/       Domain constants, role permission matrix, provider ports. No framework imports.
   crypto/     KMS envelope encryption (AES-256-GCM), erasure HMAC, API keys, webhook signatures
   db/         withWorkspace()/withUser()/withRole() for RLS, credential vault, workspaces,
-              invitations, member roles/removal, audit log reader
+              invitations, member roles/removal, audit log, contacts, imports, templates,
+              segments, RFM, job sweeps
+  jobs/       Runtime-agnostic task + schedule definitions, cron, in-process LocalRunner
 db/
-  migrations/ 001–014 SQL (forced RLS on every tenant table; 013 = auth tables + app_auth role,
-              014 = audit entries keep the actor's email)
+  migrations/ 001–018 SQL (forced RLS on every tenant table; 013 = auth tables + app_auth role,
+              014 = audit actor email, 015 imports, 016 template drafts, 017 segment names,
+              018 job sweeps + RFM snapshots)
   seed/       Plans, playbooks, roles, feature flags
   tests/      run_validation.sh + rls_isolation_test.sql
 docs/plan/    Planning pack (docs 00–17, research)
 ```
 
-Not here yet, by design: `apps/admin`, `apps/jobs` (Trigger.dev), `packages/adapters`,
+Not here yet, by design: `apps/admin`, a Trigger.dev adapter for `packages/jobs`, `packages/adapters`,
 `packages/journey-engine`, `packages/api-contract`. They arrive with the sprints that need them (doc 16).
 
 ## Getting started
@@ -37,7 +42,7 @@ Requires Node 22 and pnpm 10.
 ```bash
 pnpm install
 cp .env.example apps/web/.env.local   # fill DATABASE_URL, AUTH_DATABASE_URL, BETTER_AUTH_SECRET
-pnpm dev          # web on :3000, ingress on :3001
+pnpm dev          # web on :3000, ingress on :3001, worker (needs DATABASE_URL_WORKER)
 pnpm lint && pnpm typecheck && pnpm test
 ```
 
@@ -72,22 +77,25 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 
 ## Open decisions found while building
 
-| #   | Question                                          | Where it conflicts                                                                                                                          | What the code does now                                                                |
-| --- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| 1   | Which roles exist?                                | PRD §2.1 has 7 (incl. `billing`, `support_agent`); the `workspace_role` enum has 6 (`support`, no `billing`); doc 16 S1-3 mentions `viewer` | The 6 enum roles, permissions from the PRD matrix                                     |
-| 2   | API key format                                    | doc 10 §10 `plt_live_…`; SQL + doc 06 `pk_live_<8>.<secret>`                                                                                | Follows the SQL                                                                       |
-| 3   | Store payloads with bad signatures?               | `app.ingest_inbound_event` parks them in `inbound_events_unrouted`; doc 06 §7 says "payload not stored"                                     | Rejects with 401 before the DB call                                                   |
-| 4   | Can a developer create keys with `contacts:read`? | PRD gives developers masked contact reads only                                                                                              | No: `contacts:read` needs unmasked access (owner/admin/marketer/support)              |
-| 5   | `roles.permissions` in the seed                   | Seed strings differ from the PRD matrix                                                                                                     | TypeScript matrix is the source; seed column not used yet                             |
-| 6   | What a hand-recorded opt-in stores                | doc 07 §8.5 wants the notice text the customer saw; a member recording consent has none                                                     | `notice_version = 'manual'`, source `manual_by_member`, note of 10+ chars as evidence |
-| 7   | Who may record consent by hand                    | PRD §2.2: support may opt people out but not in                                                                                             | Opt-in: owner/admin/marketer. Opt-out: those plus support                             |
-| 8   | Consent source name for imports                   | PRD FR-CNS-004 `csv_import_declared`; doc 07 §8.5 `import_attested`                                                                         | `csv_import_declared`; method, wording, date and attester in `evidence`               |
-| 9   | Import size and where it runs                     | PRD says up to 1,00,000 rows (hypothesis); doc 04 plans an async job + Storage                                                              | Runs in the request, up to 25,000 rows (~35 s locally); file not kept                 |
-| 10  | Template drafts before WhatsApp is connected      | 004 makes `templates.channel_account_id` required; onboarding writes templates before Embedded Signup ends                                  | Migration 016 allows drafts without an account; submission requires one (DB check)    |
-| 11  | "Each edit creates a version" (FR-TPL-002)        | A row per keystroke-save would bury the history                                                                                             | Unsubmitted drafts save in place; editing a submitted version starts a new one        |
-| 12  | When dynamic segments refresh (FR-SEG-001)        | Doc 06 wants refresh on change or every 15 min; there is no job runner yet                                                                  | Recomputed on save and with "Refresh now"; the live count is always computed fresh    |
-| 13  | "Last N days" and the workspace timezone          | Rolling windows could count calendar days in IST or exact hours back from now                                                               | Exact rolling window from now (stated under the builder)                              |
-| 14  | Segment names and case                            | 003's unique constraint is case-sensitive, so "VIP" and "vip" could sit side by side in a campaign picker                                   | Migration 017: unique per workspace ignoring case                                     |
+| #   | Question                                          | Where it conflicts                                                                                                                          | What the code does now                                                                                   |
+| --- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| 1   | Which roles exist?                                | PRD §2.1 has 7 (incl. `billing`, `support_agent`); the `workspace_role` enum has 6 (`support`, no `billing`); doc 16 S1-3 mentions `viewer` | The 6 enum roles, permissions from the PRD matrix                                                        |
+| 2   | API key format                                    | doc 10 §10 `plt_live_…`; SQL + doc 06 `pk_live_<8>.<secret>`                                                                                | Follows the SQL                                                                                          |
+| 3   | Store payloads with bad signatures?               | `app.ingest_inbound_event` parks them in `inbound_events_unrouted`; doc 06 §7 says "payload not stored"                                     | Rejects with 401 before the DB call                                                                      |
+| 4   | Can a developer create keys with `contacts:read`? | PRD gives developers masked contact reads only                                                                                              | No: `contacts:read` needs unmasked access (owner/admin/marketer/support)                                 |
+| 5   | `roles.permissions` in the seed                   | Seed strings differ from the PRD matrix                                                                                                     | TypeScript matrix is the source; seed column not used yet                                                |
+| 6   | What a hand-recorded opt-in stores                | doc 07 §8.5 wants the notice text the customer saw; a member recording consent has none                                                     | `notice_version = 'manual'`, source `manual_by_member`, note of 10+ chars as evidence                    |
+| 7   | Who may record consent by hand                    | PRD §2.2: support may opt people out but not in                                                                                             | Opt-in: owner/admin/marketer. Opt-out: those plus support                                                |
+| 8   | Consent source name for imports                   | PRD FR-CNS-004 `csv_import_declared`; doc 07 §8.5 `import_attested`                                                                         | `csv_import_declared`; method, wording, date and attester in `evidence`                                  |
+| 9   | Import size and where it runs                     | PRD says up to 1,00,000 rows (hypothesis); doc 04 plans an async job + Storage                                                              | Runs in the request, up to 25,000 rows (~35 s locally); file not kept                                    |
+| 10  | Template drafts before WhatsApp is connected      | 004 makes `templates.channel_account_id` required; onboarding writes templates before Embedded Signup ends                                  | Migration 016 allows drafts without an account; submission requires one (DB check)                       |
+| 11  | "Each edit creates a version" (FR-TPL-002)        | A row per keystroke-save would bury the history                                                                                             | Unsubmitted drafts save in place; editing a submitted version starts a new one                           |
+| 12  | When dynamic segments refresh (FR-SEG-001)        | Doc 06 wants refresh on change or every 15 min; there is no job runner yet                                                                  | Recomputed on save and with "Refresh now"; the live count is always computed fresh                       |
+| 13  | "Last N days" and the workspace timezone          | Rolling windows could count calendar days in IST or exact hours back from now                                                               | Exact rolling window from now (stated under the builder)                                                 |
+| 14  | Segment names and case                            | 003's unique constraint is case-sensitive, so "VIP" and "vip" could sit side by side in a campaign picker                                   | Migration 017: unique per workspace ignoring case                                                        |
+| 15  | Job runtime (doc 04 §7: Trigger.dev)              | Trigger.dev needs an account and the India-residency decision (doc 12 §80) is open                                                          | Tasks are plain functions in `packages/jobs`; a local runner runs them now, Trigger.dev wraps them later |
+| 16  | RFM scoring details (FR-SEG-004)                  | Quintiles split identical values arbitrarily; a 5×5×5 grid is hard to name                                                                  | Percent-rank scores (ties share a score); F and M averaged; 5×5 grid in `RFM_GRID` (HYPOTHESIS)          |
+| 17  | What `total_orders` / `total_spent` count         | Shopify's own count includes cancelled orders                                                                                               | Cancelled orders excluded; the nightly run repairs drift                                                 |
 
 ## Contacts and consent notes
 
@@ -130,9 +138,30 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 - Dynamic segments store members and recompute on save or "Refresh now"; static segments are
   snapshots whose rules are locked. Deleting is blocked while a draft, scheduled, running or paused
   campaign uses the segment; deleted segments are archived and renamed, so the name is free again.
-- Not built yet: the RFM nightly job (the RFM rule matches nothing until it runs), automatic
-  refresh (needs the job runner), segment export (FR-SEG-006), engagement/checkout/product rules
-  (need message and Shopify data).
+- Not built yet: segment export (FR-SEG-006), engagement/checkout/product rules (need message
+  and Shopify data), event-driven refresh (needs the domain-event dispatcher).
+
+## Background jobs and RFM notes
+
+- `packages/jobs` defines each task with the queue, concurrency key and retries from doc 04 §7,
+  plus cron schedules. Payloads are ids only and re-validated on receipt. `apps/worker` runs them
+  in-process (`LocalRunner`): per-queue limits, one run per key at a time, duplicate enqueues
+  dropped, exponential-backoff retries. Queued work is in memory; every task today is a
+  recompute that the next sweep finds again.
+- Schedules: `segments-due-sweep` every 5 min (dynamic segments past `refresh_minutes`, default 60) and `rfm-nightly` at 02:30 IST. Each slot is claimed in `job_schedule_claims`, so several
+  worker instances never double-run it, and a slot missed during downtime still runs once
+  (within 10 min / 12 h).
+- Cross-tenant discovery uses SECURITY DEFINER sweeps that return ids only
+  (`app.due_segments`, `app.workspaces_with_orders`, migration 018); each task then works inside
+  `withWorkspace()` as actor `system`.
+- RFM (Audience → RFM): scores 1–5 over the last 365 days, ten named groups with counts and
+  revenue share, a low-confidence notice under 200 customers, "Create segment" per group and a
+  "Work it out now" button (once per 5 min). The same run reconciles each contact's order totals.
+  On 200,000 contacts / 480,000 orders locally: ~14.6 s for the first run, ~3 s when little
+  changed. Nested-loop joins are switched off for that transaction: with stale statistics right
+  after bulk inserts, one plan took over 5 minutes.
+- Run the worker locally:
+  `DATABASE_URL_WORKER=postgres://nudgely_app:…@localhost:5432/nudgely WORKER_HEALTH_PORT=3002 pnpm --filter @nudgely/worker dev`
 
 ## Auth notes
 

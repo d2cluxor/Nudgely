@@ -1,0 +1,67 @@
+import { createServer } from 'node:http';
+import { createPool } from '@nudgely/db';
+import {
+  ALL_SCHEDULES,
+  ALL_TASKS,
+  DEFAULT_QUEUES,
+  LocalRunner,
+  consoleLogger,
+} from '@nudgely/jobs';
+import { readConfig } from './config';
+
+/**
+ * Background worker: runs the scheduled sweeps and recompute tasks in @nudgely/jobs with the
+ * in-process LocalRunner. One container is enough in P1; more can run side by side because each
+ * schedule slot is claimed in Postgres by exactly one instance.
+ *
+ * Connects as a login role granted app_user (doc 05 §7); every query still goes through
+ * withWorkspace()/withRole(), so RLS applies exactly as in the web app.
+ */
+const config = readConfig(process.env);
+const log = consoleLogger;
+const pool = createPool(config.databaseUrl, config.poolSize);
+pool.on('error', (err) =>
+  log('error', 'idle db client error', { error: err.message.slice(0, 200) }),
+);
+
+const runner = new LocalRunner({
+  pool,
+  tasks: ALL_TASKS,
+  schedules: ALL_SCHEDULES,
+  queues: { ...DEFAULT_QUEUES, ...config.queues },
+  log,
+});
+runner.start();
+
+// Liveness/readiness for the container platform: 200 while the schedule loop is ticking.
+const health = config.healthPort
+  ? createServer((req, res) => {
+      if (req.url !== '/health') {
+        res.writeHead(404).end();
+        return;
+      }
+      const s = runner.stats();
+      const stale = !s.lastTickAt || Date.now() - Date.parse(s.lastTickAt) > 120_000;
+      res
+        .writeHead(stale ? 503 : 200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ status: stale ? 'stale' : 'ok', service: 'worker', ...s }));
+    }).listen(config.healthPort, '0.0.0.0', () =>
+      log('info', 'health endpoint listening', { port: config.healthPort }),
+    )
+  : null;
+
+let shuttingDown = false;
+async function shutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  log('info', 'shutting down', { signal });
+  health?.close();
+  await runner.stop(config.shutdownTimeoutMs);
+  await pool.end();
+  process.exit(0);
+}
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));
+process.on('unhandledRejection', (err) =>
+  log('error', 'unhandled rejection', { error: String(err).slice(0, 300) }),
+);

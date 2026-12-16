@@ -1,3 +1,5 @@
+import { RFM_INFO, type RfmCohort } from './rfm';
+
 /**
  * Segment rules (FR-SEG-001): nested AND/OR groups of predicates over contacts, consent, orders
  * and COD history. Framework-free: the builder edits these in the browser, the server validates
@@ -250,7 +252,7 @@ export function describeRule(r: SegmentRule): string {
     case 'source':
     case 'city':
     case 'rfm_segment':
-      return `${f.label} ${r.op === 'is' ? 'is' : 'is not'} ${r.field === 'rfm_segment' ? r.value.replace(/_/g, ' ') : `“${r.value}”`}`;
+      return `${f.label} ${r.op === 'is' ? 'is' : 'is not'} ${r.field === 'rfm_segment' ? (RFM_INFO[r.value as RfmCohort]?.label ?? r.value) : `“${r.value}”`}`;
     case 'has_phone':
     case 'has_email':
       return r.value

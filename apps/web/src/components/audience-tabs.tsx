@@ -7,13 +7,14 @@ export function AudienceTabs({
   canImport,
 }: {
   slug: string;
-  current: 'contacts' | 'segments' | 'import';
+  current: 'contacts' | 'segments' | 'rfm' | 'import';
   canImport: boolean;
 }) {
   const base = `/w/${slug}/audience`;
   const tabs = [
     { key: 'contacts', label: 'Contacts', href: base },
     { key: 'segments', label: 'Segments', href: `${base}/segments` },
+    { key: 'rfm', label: 'RFM', href: `${base}/rfm` },
     ...(canImport ? [{ key: 'import', label: 'Import CSV', href: `${base}/import` }] : []),
   ];
   return (

@@ -14,6 +14,7 @@ import {
   type SegmentGroup,
   type SegmentRule,
 } from '@nudgely/core/segments';
+import { RFM_INFO } from '@nudgely/core/rfm';
 import type { SegmentCounts, SegmentSampleRow } from '@nudgely/db';
 import type { SegmentInput, previewSegmentAction } from '@/app/segment-actions';
 import { ReachPanel } from './reach-panel';
@@ -129,7 +130,7 @@ function RuleEditor({
             >
               {RFM_COHORTS.map((c) => (
                 <option key={c} value={c}>
-                  {c.replace(/_/g, ' ')}
+                  {RFM_INFO[c].label}
                 </option>
               ))}
             </select>

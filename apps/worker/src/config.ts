@@ -1,0 +1,47 @@
+export interface WorkerConfig {
+  databaseUrl: string;
+  poolSize: number;
+  healthPort: number | null;
+  shutdownTimeoutMs: number;
+  queues: Record<string, number>;
+}
+
+const int = (
+  v: string | undefined,
+  name: string,
+  min: number,
+  max: number,
+  fallback: number,
+): number => {
+  if (v === undefined || v === '') return fallback;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < min || n > max)
+    throw new Error(`${name} must be an integer between ${min} and ${max}`);
+  return n;
+};
+
+/** Reads and validates worker settings. Fails fast at start rather than mid-job. */
+export function readConfig(env: Record<string, string | undefined>): WorkerConfig {
+  const databaseUrl = env.DATABASE_URL_WORKER || env.DATABASE_URL;
+  if (!databaseUrl) throw new Error('DATABASE_URL_WORKER (or DATABASE_URL) is required');
+  const segments = int(env.WORKER_SEGMENT_CONCURRENCY, 'WORKER_SEGMENT_CONCURRENCY', 1, 32, 4);
+  const poolSize = int(env.WORKER_DB_POOL, 'WORKER_DB_POOL', 2, 50, Math.max(4, segments + 2));
+  if (poolSize < segments + 1)
+    throw new Error(
+      'WORKER_DB_POOL must exceed WORKER_SEGMENT_CONCURRENCY (sweeps need a connection too)',
+    );
+  const port = int(env.WORKER_HEALTH_PORT, 'WORKER_HEALTH_PORT', 0, 65535, 0);
+  return {
+    databaseUrl,
+    poolSize,
+    healthPort: port || null,
+    shutdownTimeoutMs: int(
+      env.WORKER_SHUTDOWN_TIMEOUT_MS,
+      'WORKER_SHUTDOWN_TIMEOUT_MS',
+      1000,
+      600_000,
+      30_000,
+    ),
+    queues: { segments: segments },
+  };
+}

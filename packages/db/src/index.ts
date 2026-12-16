@@ -7,3 +7,5 @@ export * from './contacts';
 export * from './imports';
 export * from './templates';
 export * from './segments';
+export * from './rfm';
+export * from './jobs';
