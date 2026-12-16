@@ -83,6 +83,8 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 | 7   | Who may record consent by hand                    | PRD §2.2: support may opt people out but not in                                                                                             | Opt-in: owner/admin/marketer. Opt-out: those plus support                             |
 | 8   | Consent source name for imports                   | PRD FR-CNS-004 `csv_import_declared`; doc 07 §8.5 `import_attested`                                                                         | `csv_import_declared`; method, wording, date and attester in `evidence`               |
 | 9   | Import size and where it runs                     | PRD says up to 1,00,000 rows (hypothesis); doc 04 plans an async job + Storage                                                              | Runs in the request, up to 25,000 rows (~35 s locally); file not kept                 |
+| 10  | Template drafts before WhatsApp is connected      | 004 makes `templates.channel_account_id` required; onboarding writes templates before Embedded Signup ends                                  | Migration 016 allows drafts without an account; submission requires one (DB check)    |
+| 11  | "Each edit creates a version" (FR-TPL-002)        | A row per keystroke-save would bury the history                                                                                             | Unsubmitted drafts save in place; editing a submitted version starts a new one        |
 
 ## Contacts and consent notes
 
@@ -99,6 +101,18 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
   overrides an opt-out or re-grants. The row report holds row numbers and reasons, no customer data.
 - Not built yet: segments, bulk opt-out, Shopify customer sync, async imports above 25,000 rows,
   per-row consent columns in a CSV, and the welcome-journey toggle for imports (journeys come later).
+
+## Template notes
+
+- Templates → write WhatsApp templates from scratch or from three starters (COD confirmation, cart
+  reminder, order shipped), with a live chat preview, character counters, the doc 09 §9.5 checks
+  and variable samples + "filled from" mapping. Stored as Meta-format components, so submission can
+  send them as they are. Limits live in `WA_LIMITS` (`packages/core/src/templates.ts`), all
+  [EXT-VERIFY] against Meta's docs before submission ships.
+- Fixed in migration 016: 004's template name check used `{1,512}`, which Postgres rejects (regex
+  repeat limit 255), so no template could ever be inserted.
+- Not built yet: submission and status sync (needs the WhatsApp account), media upload (needs
+  storage), WABA import, email templates (T4).
 
 ## Auth notes
 

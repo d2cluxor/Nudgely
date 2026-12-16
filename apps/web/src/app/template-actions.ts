@@ -1,0 +1,120 @@
+'use server';
+
+import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+import {
+  TEMPLATE_CATEGORIES,
+  TEMPLATE_LANGUAGES,
+  parseDraft,
+  type TemplateCategory,
+} from '@nudgely/core/templates';
+import { TemplateError, createTemplate, deleteTemplate, saveTemplate } from '@nudgely/db';
+import { appPool } from '@/lib/db';
+import { requireMembership } from '@/lib/session';
+import { TEMPLATE_STARTERS } from '@/lib/template-starters';
+import type { FormState } from './actions';
+
+function friendly(err: unknown): string | null {
+  if (err instanceof TemplateError) return err.message;
+  if (err instanceof Error && err.name === 'ForbiddenError')
+    return 'Your role cannot change templates.';
+  return null;
+}
+
+async function actorFor(slug: string) {
+  const { user, membership } = await requireMembership(slug);
+  return { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
+}
+
+export async function createTemplateAction(
+  slug: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const actor = await actorFor(slug);
+  const starter = TEMPLATE_STARTERS.find((s) => s.key === form.get('starter'));
+  const name = String(form.get('name') ?? '').trim() || starter?.draft.name || '';
+  const category = (starter?.draft.category ??
+    String(form.get('category') ?? '')) as TemplateCategory;
+  const language = starter?.draft.language ?? String(form.get('language') ?? 'en');
+  if (!TEMPLATE_CATEGORIES.includes(category)) return { error: 'Choose a category.' };
+  if (!TEMPLATE_LANGUAGES.some((l) => l.code === language)) return { error: 'Choose a language.' };
+  let id: string;
+  try {
+    ({ id } = await createTemplate(appPool(), actor, { name, category, language }));
+    if (starter)
+      await saveTemplate(appPool(), actor, id, { ...starter.draft, name: starter.draft.name });
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/templates`);
+  redirect(`/w/${slug}/templates/${id}`);
+}
+
+export async function addLanguageAction(
+  slug: string,
+  sourceId: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const actor = await actorFor(slug);
+  const language = String(form.get('language') ?? '');
+  const name = String(form.get('name') ?? '');
+  const category = String(form.get('category') ?? '') as TemplateCategory;
+  if (!TEMPLATE_LANGUAGES.some((l) => l.code === language)) return { error: 'Choose a language.' };
+  if (!TEMPLATE_CATEGORIES.includes(category)) return { error: 'Choose a category.' };
+  let id: string;
+  try {
+    ({ id } = await createTemplate(appPool(), actor, {
+      name,
+      category,
+      language,
+      copyFromId: sourceId,
+    }));
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/templates`);
+  redirect(`/w/${slug}/templates/${id}`);
+}
+
+export async function saveTemplateAction(
+  slug: string,
+  id: string,
+  input: unknown,
+): Promise<{ error?: string; version?: number; newVersion?: boolean; name?: string }> {
+  const actor = await actorFor(slug);
+  const draft = parseDraft(input);
+  if (!draft) return { error: 'Some fields are not valid. Reload the page and try again.' };
+  try {
+    const r = await saveTemplate(appPool(), actor, id, draft);
+    revalidatePath(`/w/${slug}/templates`);
+    revalidatePath(`/w/${slug}/templates/${id}`);
+    return { version: r.version, newVersion: r.newVersion };
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
+}
+
+export async function deleteTemplateAction(
+  slug: string,
+  id: string,
+  _prev: FormState,
+): Promise<FormState> {
+  const actor = await actorFor(slug);
+  try {
+    await deleteTemplate(appPool(), actor, id);
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/templates`);
+  redirect(`/w/${slug}/templates`);
+}

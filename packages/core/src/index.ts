@@ -3,3 +3,4 @@ export * from './api-scopes';
 export * from './rbac';
 export * from './contacts';
 export * from './csv';
+export * from './templates';

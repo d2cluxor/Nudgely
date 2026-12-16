@@ -1,0 +1,728 @@
+/**
+ * WhatsApp template drafts: shape, limits, lint (doc 09 §9.3/§9.5), Meta component conversion
+ * and WhatsApp-formatting tokens for the live preview. Framework-free; the builder runs the same
+ * lint in the browser that the server runs before saving.
+ *
+ * Every limit is [EXT-VERIFY] against current Meta docs before submission ships (doc 09 §9.3).
+ */
+export const WA_LIMITS = {
+  nameMax: 512,
+  headerTextMax: 60,
+  headerVarsMax: 1,
+  bodyMax: 1024,
+  footerMax: 60,
+  buttonsMax: 10,
+  urlButtonsMax: 2,
+  phoneButtonsMax: 1,
+  copyCodeButtonsMax: 1,
+  buttonTextMax: 25,
+  urlMax: 2000,
+  sampleMax: 200,
+} as const;
+
+export const TEMPLATE_CATEGORIES = ['marketing', 'utility', 'authentication'] as const;
+export type TemplateCategory = (typeof TEMPLATE_CATEGORIES)[number];
+
+/** P1 languages (FR-TPL-005 hypothesis: English and Hindi), codes as Meta uses them. */
+export const TEMPLATE_LANGUAGES = [
+  { code: 'en', label: 'English' },
+  { code: 'en_US', label: 'English (US)' },
+  { code: 'hi', label: 'Hindi' },
+] as const;
+
+export type TemplateHeader =
+  { type: 'none' } | { type: 'text'; text: string } | { type: 'image' | 'video' | 'document' };
+
+export type TemplateButton =
+  | { type: 'quick_reply'; text: string }
+  | { type: 'url'; text: string; url: string }
+  | { type: 'phone'; text: string; phone: string }
+  | { type: 'copy_code'; example: string };
+
+/** What fills a variable at send time (FR-TPL-004). */
+export const BINDING_SOURCES = [
+  { value: 'contact.first_name', label: 'Contact first name', group: 'Contact' },
+  { value: 'contact.full_name', label: 'Contact full name', group: 'Contact' },
+  { value: 'order.name', label: 'Order number', group: 'Order' },
+  { value: 'order.total', label: 'Order total', group: 'Order' },
+  { value: 'order.payment_method', label: 'Payment method', group: 'Order' },
+  { value: 'order.tracking_url', label: 'Tracking link', group: 'Order' },
+  { value: 'checkout.recovery_url', label: 'Cart recovery link', group: 'Cart' },
+  { value: 'checkout.total', label: 'Cart total', group: 'Cart' },
+  { value: 'checkout.first_item', label: 'First item in cart', group: 'Cart' },
+  { value: 'shop.name', label: 'Store name', group: 'Store' },
+  { value: 'static', label: 'Fixed text', group: 'Other' },
+] as const;
+export type BindingSource = (typeof BINDING_SOURCES)[number]['value'];
+
+export interface VariableSpec {
+  /** Example value Meta reviews; also used in the preview. */
+  sample: string;
+  binding?: BindingSource;
+  /** Used when the bound field is empty at send time (or the text for `static`). */
+  fallback?: string;
+}
+
+export interface TemplateDraft {
+  name: string;
+  category: TemplateCategory;
+  language: string;
+  header: TemplateHeader;
+  body: string;
+  footer: string;
+  buttons: TemplateButton[];
+  /** Keyed by slot: "header.1", "body.1".."body.n", "button.<index>.1". */
+  variables: Record<string, VariableSpec>;
+}
+
+export function emptyDraft(
+  name = '',
+  category: TemplateCategory = 'marketing',
+  language = 'en',
+): TemplateDraft {
+  return {
+    name,
+    category,
+    language,
+    header: { type: 'none' },
+    body: '',
+    footer: '',
+    buttons: [],
+    variables: {},
+  };
+}
+
+/** Lowercase letters, digits and underscores, as Meta requires for template names. */
+export function slugTemplateName(input: string): string {
+  return input
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, WA_LIMITS.nameMax);
+}
+
+const VAR_RE = /\{\{\s*(\d+)\s*\}\}/g;
+
+/** Variable numbers in order of appearance, e.g. "Hi {{1}}, {{2}}" → [1, 2]. */
+export function variablesIn(text: string): number[] {
+  return [...text.matchAll(VAR_RE)].map((m) => Number(m[1]));
+}
+
+/** Every variable slot the draft uses, in display order. */
+export function variableSlots(d: TemplateDraft): Array<{ slot: string; label: string }> {
+  const slots: Array<{ slot: string; label: string }> = [];
+  if (d.header.type === 'text') {
+    for (const n of new Set(variablesIn(d.header.text)))
+      slots.push({ slot: `header.${n}`, label: `Header {{${n}}}` });
+  }
+  for (const n of [...new Set(variablesIn(d.body))].sort((a, b) => a - b))
+    slots.push({ slot: `body.${n}`, label: `Body {{${n}}}` });
+  d.buttons.forEach((b, i) => {
+    if (b.type === 'url' && variablesIn(b.url).length)
+      slots.push({ slot: `button.${i}.1`, label: `Button “${b.text || i + 1}” link {{1}}` });
+  });
+  return slots;
+}
+
+// ---------------------------------------------------------------------------
+// Lint
+// ---------------------------------------------------------------------------
+export type LintSeverity = 'error' | 'warning' | 'info';
+export interface LintIssue {
+  code: string;
+  severity: LintSeverity;
+  /** Form field the issue points at: name, header, body, footer, buttons, button.<i>, variable.<slot>. */
+  field: string;
+  message: string;
+}
+
+const PROMO_RE =
+  /\b(sale|offer|discount|deal|off|coupon|cashback|free|hurry|limited time|buy now|shop now)\b|%\s*off|\d+\s*%/i;
+const OPT_OUT_RE = /\b(stop|unsubscribe|opt[\s-]?out)\b/i;
+const SHORTENERS = [
+  'bit.ly',
+  'tinyurl.com',
+  't.co',
+  'goo.gl',
+  'cutt.ly',
+  'rb.gy',
+  'is.gd',
+  'ow.ly',
+  'shorturl.at',
+];
+
+function checkVariables(
+  text: string,
+  field: string,
+  issues: LintIssue[],
+  opts: { maxVars?: number; label: string; edges?: boolean },
+) {
+  const vars = variablesIn(text);
+  if (!vars.length) return;
+  const unique = [...new Set(vars)].sort((a, b) => a - b);
+  if (unique.some((n, i) => n !== i + 1)) {
+    issues.push({
+      code: 'vars_not_sequential',
+      severity: 'error',
+      field,
+      message: `${opts.label}: number variables {{1}}, {{2}}, {{3}} in order with no gaps.`,
+    });
+  }
+  if (opts.maxVars !== undefined && unique.length > opts.maxVars) {
+    issues.push({
+      code: 'too_many_vars',
+      severity: 'error',
+      field,
+      message: `${opts.label} can have at most ${opts.maxVars} variable.`,
+    });
+  }
+  if (/\}\}\s*\{\{/.test(text)) {
+    issues.push({
+      code: 'vars_adjacent',
+      severity: 'error',
+      field,
+      message: `${opts.label}: put words between variables, not just a space.`,
+    });
+  }
+  const trimmed = text.trim();
+  if (
+    opts.edges &&
+    (/^\{\{\s*\d+\s*\}\}/.test(trimmed) || /\{\{\s*\d+\s*\}\}[.!?]?$/.test(trimmed))
+  ) {
+    issues.push({
+      code: 'vars_at_edge',
+      severity: 'error',
+      field,
+      message: `${opts.label} cannot start or end with a variable. Add text around it.`,
+    });
+  }
+}
+
+function len(s: string): number {
+  return [...s].length;
+}
+
+export function lintTemplate(d: TemplateDraft): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const L = WA_LIMITS;
+
+  if (!d.name)
+    issues.push({
+      code: 'name_required',
+      severity: 'error',
+      field: 'name',
+      message: 'Give the template a name.',
+    });
+  else if (!/^[a-z0-9_]+$/.test(d.name) || len(d.name) > L.nameMax) {
+    issues.push({
+      code: 'name_format',
+      severity: 'error',
+      field: 'name',
+      message: 'Names use lowercase letters, numbers and underscores only.',
+    });
+  }
+
+  if (d.header.type === 'text') {
+    if (!d.header.text.trim())
+      issues.push({
+        code: 'header_empty',
+        severity: 'error',
+        field: 'header',
+        message: 'Write the header text or choose no header.',
+      });
+    if (len(d.header.text) > L.headerTextMax)
+      issues.push({
+        code: 'header_long',
+        severity: 'error',
+        field: 'header',
+        message: `Header is over ${L.headerTextMax} characters.`,
+      });
+    checkVariables(d.header.text, 'header', issues, { maxVars: L.headerVarsMax, label: 'Header' });
+  }
+
+  if (!d.body.trim())
+    issues.push({
+      code: 'body_required',
+      severity: 'error',
+      field: 'body',
+      message: 'Write the message body.',
+    });
+  if (len(d.body) > L.bodyMax)
+    issues.push({
+      code: 'body_long',
+      severity: 'error',
+      field: 'body',
+      message: `Body is over ${L.bodyMax.toLocaleString('en-IN')} characters.`,
+    });
+  checkVariables(d.body, 'body', issues, { label: 'Body', edges: true });
+
+  if (len(d.footer) > L.footerMax)
+    issues.push({
+      code: 'footer_long',
+      severity: 'error',
+      field: 'footer',
+      message: `Footer is over ${L.footerMax} characters.`,
+    });
+  if (variablesIn(d.footer).length)
+    issues.push({
+      code: 'footer_vars',
+      severity: 'error',
+      field: 'footer',
+      message: 'The footer cannot have variables.',
+    });
+
+  // Buttons
+  const count = (t: TemplateButton['type']) => d.buttons.filter((b) => b.type === t).length;
+  if (d.buttons.length > L.buttonsMax)
+    issues.push({
+      code: 'buttons_many',
+      severity: 'error',
+      field: 'buttons',
+      message: `Use at most ${L.buttonsMax} buttons.`,
+    });
+  if (count('url') > L.urlButtonsMax)
+    issues.push({
+      code: 'url_buttons_many',
+      severity: 'error',
+      field: 'buttons',
+      message: `Use at most ${L.urlButtonsMax} website buttons.`,
+    });
+  if (count('phone') > L.phoneButtonsMax)
+    issues.push({
+      code: 'phone_buttons_many',
+      severity: 'error',
+      field: 'buttons',
+      message: 'Use at most one call button.',
+    });
+  if (count('copy_code') > L.copyCodeButtonsMax)
+    issues.push({
+      code: 'copy_buttons_many',
+      severity: 'error',
+      field: 'buttons',
+      message: 'Use at most one copy-code button.',
+    });
+  // Quick replies must sit together (all before or all after the call-to-action buttons).
+  const kinds = d.buttons.map((b) => (b.type === 'quick_reply' ? 'q' : 'c')).join('');
+  if (/q+c+q|c+q+c/.test(kinds)) {
+    issues.push({
+      code: 'buttons_mixed',
+      severity: 'error',
+      field: 'buttons',
+      message: 'Keep quick replies together, before or after the other buttons.',
+    });
+  }
+  d.buttons.forEach((b, i) => {
+    const field = `button.${i}`;
+    if (b.type === 'copy_code') {
+      if (!b.example.trim())
+        issues.push({
+          code: 'code_example',
+          severity: 'error',
+          field,
+          message: 'Add an example offer code.',
+        });
+      else if (len(b.example) > 15)
+        issues.push({
+          code: 'code_long',
+          severity: 'error',
+          field,
+          message: 'Offer codes can be up to 15 characters.',
+        });
+      return;
+    }
+    if (!b.text.trim())
+      issues.push({
+        code: 'button_text',
+        severity: 'error',
+        field,
+        message: `Button ${i + 1} needs a label.`,
+      });
+    if (len(b.text) > L.buttonTextMax)
+      issues.push({
+        code: 'button_long',
+        severity: 'error',
+        field,
+        message: `Button ${i + 1} label is over ${L.buttonTextMax} characters.`,
+      });
+    if (b.type === 'url') {
+      const vars = variablesIn(b.url);
+      let host = '';
+      try {
+        const u = new URL(b.url.replace(VAR_RE, 'x'));
+        if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error();
+        host = u.hostname.toLowerCase();
+      } catch {
+        issues.push({
+          code: 'url_invalid',
+          severity: 'error',
+          field,
+          message: `Button ${i + 1}: enter a full web address starting with https://.`,
+        });
+      }
+      if (vars.length > 1 || (vars.length === 1 && !/\{\{\s*1\s*\}\}$/.test(b.url))) {
+        issues.push({
+          code: 'url_var',
+          severity: 'error',
+          field,
+          message: `Button ${i + 1}: a link can have one variable, {{1}}, at the very end.`,
+        });
+      }
+      if (SHORTENERS.includes(host)) {
+        issues.push({
+          code: 'url_shortener',
+          severity: 'warning',
+          field,
+          message: `Button ${i + 1}: link shorteners are often rejected and hide where the link goes. Use your own domain.`,
+        });
+      }
+    }
+    if (b.type === 'phone' && !/^\+[1-9]\d{7,14}$/.test(b.phone.replace(/[\s-]/g, ''))) {
+      issues.push({
+        code: 'phone_invalid',
+        severity: 'error',
+        field,
+        message: `Button ${i + 1}: enter the number with country code, e.g. +91 98765 43210.`,
+      });
+    }
+  });
+
+  // Variables: samples and mapping
+  for (const { slot, label } of variableSlots(d)) {
+    const v = d.variables[slot];
+    if (!v?.sample.trim())
+      issues.push({
+        code: 'sample_missing',
+        severity: 'error',
+        field: `variable.${slot}`,
+        message: `${label}: add a sample value. Meta reviews the template with it.`,
+      });
+    else if (len(v.sample) > L.sampleMax)
+      issues.push({
+        code: 'sample_long',
+        severity: 'error',
+        field: `variable.${slot}`,
+        message: `${label}: sample is too long.`,
+      });
+    if (!v?.binding)
+      issues.push({
+        code: 'binding_missing',
+        severity: 'warning',
+        field: `variable.${slot}`,
+        message: `${label}: choose what fills it when the message is sent.`,
+      });
+    else if (v.binding === 'static' && !v.fallback?.trim()) {
+      issues.push({
+        code: 'static_empty',
+        severity: 'error',
+        field: `variable.${slot}`,
+        message: `${label}: write the fixed text.`,
+      });
+    }
+  }
+
+  // Content guidance
+  const allText = [d.header.type === 'text' ? d.header.text : '', d.body, d.footer].join('\n');
+  if (d.category === 'utility' && PROMO_RE.test(allText)) {
+    issues.push({
+      code: 'utility_promo',
+      severity: 'warning',
+      field: 'body',
+      message:
+        'This reads like a promotion. Meta may change the category to Marketing, which costs more and needs marketing consent.',
+    });
+  }
+  const optOut =
+    OPT_OUT_RE.test(d.footer) ||
+    d.buttons.some((b) => b.type === 'quick_reply' && OPT_OUT_RE.test(b.text));
+  if (d.category === 'marketing' && !optOut) {
+    issues.push({
+      code: 'no_opt_out',
+      severity: 'warning',
+      field: 'footer',
+      message:
+        'Marketing messages should say how to stop, e.g. footer “Reply STOP to unsubscribe”.',
+    });
+  }
+  const letters = allText.replace(VAR_RE, '').replace(/[^A-Za-z]/g, '');
+  if (letters.length >= 20 && letters.replace(/[^A-Z]/g, '').length / letters.length > 0.3) {
+    issues.push({
+      code: 'caps',
+      severity: 'info',
+      field: 'body',
+      message: 'Lots of capital letters can read as shouting.',
+    });
+  }
+  return issues;
+}
+
+export function hasErrors(issues: LintIssue[]): boolean {
+  return issues.some((i) => i.severity === 'error');
+}
+
+// ---------------------------------------------------------------------------
+// Meta components (stored in template_versions.components; submission sends these as-is)
+// Shapes follow the WhatsApp Cloud API message_templates endpoint [EXT-VERIFY].
+// ---------------------------------------------------------------------------
+type Component = Record<string, unknown>;
+
+function samplesFor(d: TemplateDraft, prefix: string, text: string): string[] {
+  return [...new Set(variablesIn(text))]
+    .sort((a, b) => a - b)
+    .map((n) => d.variables[`${prefix}.${n}`]?.sample ?? '');
+}
+
+export function toMetaComponents(d: TemplateDraft): Component[] {
+  const out: Component[] = [];
+  if (d.header.type === 'text') {
+    const ex = samplesFor(d, 'header', d.header.text);
+    out.push({
+      type: 'HEADER',
+      format: 'TEXT',
+      text: d.header.text,
+      ...(ex.length ? { example: { header_text: ex } } : {}),
+    });
+  } else if (d.header.type !== 'none') {
+    out.push({ type: 'HEADER', format: d.header.type.toUpperCase() });
+  }
+  const bodyEx = samplesFor(d, 'body', d.body);
+  out.push({
+    type: 'BODY',
+    text: d.body,
+    ...(bodyEx.length ? { example: { body_text: [bodyEx] } } : {}),
+  });
+  if (d.footer.trim()) out.push({ type: 'FOOTER', text: d.footer });
+  if (d.buttons.length) {
+    out.push({
+      type: 'BUTTONS',
+      buttons: d.buttons.map((b, i) => {
+        switch (b.type) {
+          case 'quick_reply':
+            return { type: 'QUICK_REPLY', text: b.text };
+          case 'phone':
+            return {
+              type: 'PHONE_NUMBER',
+              text: b.text,
+              phone_number: b.phone.replace(/[\s-]/g, ''),
+            };
+          case 'copy_code':
+            return { type: 'COPY_CODE', example: b.example };
+          case 'url': {
+            const sample = d.variables[`button.${i}.1`]?.sample;
+            return {
+              type: 'URL',
+              text: b.text,
+              url: b.url,
+              ...(variablesIn(b.url).length
+                ? { example: [b.url.replace(VAR_RE, sample ?? '')] }
+                : {}),
+            };
+          }
+        }
+      }),
+    });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Preview: WhatsApp formatting → tokens (rendered by React, never as HTML)
+// ---------------------------------------------------------------------------
+export interface TextToken {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  strike?: boolean;
+  mono?: boolean;
+  variable?: boolean;
+}
+
+/** Replaces {{n}} with sample values (or keeps names) and marks variables for highlighting. */
+export function fillVariables(
+  text: string,
+  prefix: string,
+  d: TemplateDraft,
+  mode: 'samples' | 'names',
+): Array<{ text: string; variable: boolean }> {
+  const parts: Array<{ text: string; variable: boolean }> = [];
+  let last = 0;
+  for (const m of text.matchAll(VAR_RE)) {
+    if (m.index! > last) parts.push({ text: text.slice(last, m.index), variable: false });
+    const sample = d.variables[`${prefix}.${m[1]}`]?.sample;
+    parts.push({ text: mode === 'samples' && sample ? sample : `{{${m[1]}}}`, variable: true });
+    last = m.index! + m[0].length;
+  }
+  if (last < text.length) parts.push({ text: text.slice(last), variable: false });
+  return parts;
+}
+
+const MARKS: Array<[string, keyof TextToken]> = [
+  ['```', 'mono'],
+  ['*', 'bold'],
+  ['_', 'italic'],
+  ['~', 'strike'],
+];
+
+/** WhatsApp formatting: *bold*, _italic_, ~strike~, ```mono```. Unclosed markers stay literal. */
+export function formatWhatsApp(parts: Array<{ text: string; variable: boolean }>): TextToken[] {
+  // Work on a flat character stream so markers can span variables.
+  const chars: Array<{ ch: string; variable: boolean }> = parts.flatMap((p) =>
+    [...p.text].map((ch) => ({ ch, variable: p.variable })),
+  );
+  const state: Partial<Record<keyof TextToken, boolean>> = {};
+  const out: TextToken[] = [];
+  const push = (ch: string, variable: boolean) => {
+    const prev = out.at(-1);
+    const style = {
+      bold: !!state.bold,
+      italic: !!state.italic,
+      strike: !!state.strike,
+      mono: !!state.mono,
+      variable,
+    };
+    if (
+      prev &&
+      prev.bold === style.bold &&
+      prev.italic === style.italic &&
+      prev.strike === style.strike &&
+      prev.mono === style.mono &&
+      !!prev.variable === variable
+    ) {
+      prev.text += ch;
+    } else out.push({ text: ch, ...style });
+  };
+  const str = chars.map((c) => c.ch).join('');
+  let i = 0;
+  while (i < chars.length) {
+    let matched = false;
+    for (const [mark, key] of MARKS) {
+      if (chars[i]!.variable || !str.startsWith(mark, i)) continue;
+      if (state[key]) {
+        state[key] = false;
+        i += mark.length;
+        matched = true;
+        break;
+      }
+      // Opening marker needs a closing one later on the same line, with text between.
+      const close = str.indexOf(mark, i + mark.length);
+      const newline = str.indexOf('\n', i);
+      if (close > i + mark.length && (newline === -1 || close < newline || key === 'mono')) {
+        state[key] = true;
+        i += mark.length;
+        matched = true;
+        break;
+      }
+    }
+    if (matched) continue;
+    push(chars[i]!.ch, chars[i]!.variable);
+    i++;
+  }
+  return out;
+}
+
+/** Rebuilds an editable draft from stored Meta components + variable specs (also for WABA import). */
+export function fromMetaComponents(
+  components: Component[],
+  variables: Record<string, VariableSpec>,
+  meta: { name: string; category: TemplateCategory; language: string },
+): TemplateDraft {
+  const d = emptyDraft(meta.name, meta.category, meta.language);
+  d.variables = { ...variables };
+  for (const c of components) {
+    const type = String(c.type ?? '').toUpperCase();
+    if (type === 'HEADER') {
+      const format = String(c.format ?? '').toUpperCase();
+      if (format === 'TEXT') d.header = { type: 'text', text: String(c.text ?? '') };
+      else if (format === 'IMAGE' || format === 'VIDEO' || format === 'DOCUMENT')
+        d.header = { type: format.toLowerCase() as 'image' };
+    } else if (type === 'BODY') d.body = String(c.text ?? '');
+    else if (type === 'FOOTER') d.footer = String(c.text ?? '');
+    else if (type === 'BUTTONS' && Array.isArray(c.buttons)) {
+      d.buttons = (c.buttons as Component[]).flatMap((b): TemplateButton[] => {
+        const t = String(b.type ?? '').toUpperCase();
+        if (t === 'QUICK_REPLY') return [{ type: 'quick_reply', text: String(b.text ?? '') }];
+        if (t === 'URL')
+          return [{ type: 'url', text: String(b.text ?? ''), url: String(b.url ?? '') }];
+        if (t === 'PHONE_NUMBER')
+          return [
+            { type: 'phone', text: String(b.text ?? ''), phone: String(b.phone_number ?? '') },
+          ];
+        if (t === 'COPY_CODE') return [{ type: 'copy_code', example: String(b.example ?? '') }];
+        return [];
+      });
+    }
+  }
+  return d;
+}
+
+/**
+ * Shape check for untrusted input (server actions accept any serialisable value). Returns null
+ * when the structure is wrong; content rules are lint's job. Hard caps stop oversized payloads.
+ */
+export function parseDraft(input: unknown): TemplateDraft | null {
+  if (!input || typeof input !== 'object') return null;
+  const o = input as Record<string, unknown>;
+  const str = (v: unknown, max: number) =>
+    typeof v === 'string' && [...v].length <= max ? v : null;
+  const name = str(o.name, WA_LIMITS.nameMax);
+  const body = str(o.body, 4096);
+  const footer = str(o.footer ?? '', 500);
+  const language = str(o.language, 10);
+  const category = TEMPLATE_CATEGORIES.find((c) => c === o.category);
+  if (
+    name === null ||
+    body === null ||
+    footer === null ||
+    !language ||
+    !/^[a-z]{2}(_[A-Z]{2})?$/.test(language) ||
+    !category
+  )
+    return null;
+
+  const h = (o.header ?? { type: 'none' }) as Record<string, unknown>;
+  let header: TemplateHeader;
+  if (h.type === 'none') header = { type: 'none' };
+  else if (h.type === 'text') {
+    const text = str(h.text, 500);
+    if (text === null) return null;
+    header = { type: 'text', text };
+  } else if (h.type === 'image' || h.type === 'video' || h.type === 'document')
+    header = { type: h.type };
+  else return null;
+
+  if (!Array.isArray(o.buttons) || o.buttons.length > 20) return null;
+  const buttons: TemplateButton[] = [];
+  for (const raw of o.buttons as Array<Record<string, unknown>>) {
+    const text = str(raw?.text ?? '', 100);
+    if (text === null) return null;
+    if (raw.type === 'quick_reply') buttons.push({ type: 'quick_reply', text });
+    else if (raw.type === 'url' && str(raw.url, WA_LIMITS.urlMax) !== null)
+      buttons.push({ type: 'url', text, url: raw.url as string });
+    else if (raw.type === 'phone' && str(raw.phone, 30) !== null)
+      buttons.push({ type: 'phone', text, phone: raw.phone as string });
+    else if (raw.type === 'copy_code' && str(raw.example, 50) !== null)
+      buttons.push({ type: 'copy_code', example: raw.example as string });
+    else return null;
+  }
+
+  const variables: Record<string, VariableSpec> = {};
+  const vars =
+    o.variables && typeof o.variables === 'object'
+      ? (o.variables as Record<string, Record<string, unknown>>)
+      : {};
+  if (Object.keys(vars).length > 50) return null;
+  for (const [slot, v] of Object.entries(vars)) {
+    if (!/^(header\.1|body\.\d{1,2}|button\.\d{1,2}\.1)$/.test(slot)) return null;
+    const sample = str(v?.sample ?? '', 500);
+    const fallback = str(v?.fallback ?? '', 500);
+    const binding = BINDING_SOURCES.find((b) => b.value === v?.binding)?.value;
+    if (sample === null || fallback === null) return null;
+    variables[slot] = {
+      sample,
+      ...(binding ? { binding } : {}),
+      ...(fallback ? { fallback } : {}),
+    };
+  }
+  return { name, category, language, header, body, footer, buttons, variables };
+}

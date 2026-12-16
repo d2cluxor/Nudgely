@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./ports": "./src/ports/index.ts",
-    "./csv": "./src/csv.ts"
+    "./csv": "./src/csv.ts",
+    "./templates": "./src/templates.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
