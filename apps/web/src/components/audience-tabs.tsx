@@ -1,0 +1,33 @@
+import Link from 'next/link';
+
+/** Sub-navigation for the Audience area. */
+export function AudienceTabs({
+  slug,
+  current,
+  canImport,
+}: {
+  slug: string;
+  current: 'contacts' | 'segments' | 'import';
+  canImport: boolean;
+}) {
+  const base = `/w/${slug}/audience`;
+  const tabs = [
+    { key: 'contacts', label: 'Contacts', href: base },
+    { key: 'segments', label: 'Segments', href: `${base}/segments` },
+    ...(canImport ? [{ key: 'import', label: 'Import CSV', href: `${base}/import` }] : []),
+  ];
+  return (
+    <nav aria-label="Audience" className="flex gap-1 border-b border-border">
+      {tabs.map((t) => (
+        <Link
+          key={t.key}
+          href={t.href}
+          aria-current={current === t.key ? 'page' : undefined}
+          className={`-mb-px inline-flex min-h-11 items-center border-b-2 px-3 text-sm font-medium ${current === t.key ? 'border-primary text-primary' : 'border-transparent text-fg-muted hover:text-fg'}`}
+        >
+          {t.label}
+        </Link>
+      ))}
+    </nav>
+  );
+}

@@ -90,6 +90,12 @@ export function summarise(action: string, before: Record<string, unknown> | null
       const ch = Array.isArray(a.channels) && a.channels.length ? `; marketing consent declared for ${a.channels.join(' and ')}` : '';
       return `Imported ${a.file_name}: ${a.created} new, ${a.updated} updated, ${a.skipped} skipped${ch}`;
     }
+    case 'segment.created':
+      return `Segment “${a.name}” created (${a.kind}, ${a.members} contacts)`;
+    case 'segment.updated':
+      return `Segment “${a.name}” ${a.previous_name ? `(was “${a.previous_name}”) ` : ''}${a.rules_changed ? `rules changed, now ${a.members} contacts` : 'details edited'}`;
+    case 'segment.archived':
+      return `Segment “${a.name}” deleted`;
     case 'template.created':
       return `Template ${a.name} (${a.language}) created${a.copied ? ' as a translation' : ''}`;
     case 'template.deleted':

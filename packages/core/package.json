@@ -7,7 +7,8 @@
     ".": "./src/index.ts",
     "./ports": "./src/ports/index.ts",
     "./csv": "./src/csv.ts",
-    "./templates": "./src/templates.ts"
+    "./templates": "./src/templates.ts",
+    "./segments": "./src/segments.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

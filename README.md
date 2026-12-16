@@ -85,6 +85,9 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 | 9   | Import size and where it runs                     | PRD says up to 1,00,000 rows (hypothesis); doc 04 plans an async job + Storage                                                              | Runs in the request, up to 25,000 rows (~35 s locally); file not kept                 |
 | 10  | Template drafts before WhatsApp is connected      | 004 makes `templates.channel_account_id` required; onboarding writes templates before Embedded Signup ends                                  | Migration 016 allows drafts without an account; submission requires one (DB check)    |
 | 11  | "Each edit creates a version" (FR-TPL-002)        | A row per keystroke-save would bury the history                                                                                             | Unsubmitted drafts save in place; editing a submitted version starts a new one        |
+| 12  | When dynamic segments refresh (FR-SEG-001)        | Doc 06 wants refresh on change or every 15 min; there is no job runner yet                                                                  | Recomputed on save and with "Refresh now"; the live count is always computed fresh    |
+| 13  | "Last N days" and the workspace timezone          | Rolling windows could count calendar days in IST or exact hours back from now                                                               | Exact rolling window from now (stated under the builder)                              |
+| 14  | Segment names and case                            | 003's unique constraint is case-sensitive, so "VIP" and "vip" could sit side by side in a campaign picker                                   | Migration 017: unique per workspace ignoring case                                     |
 
 ## Contacts and consent notes
 
@@ -113,6 +116,23 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
   repeat limit 255), so no template could ever be inserted.
 - Not built yet: submission and status sync (needs the WhatsApp account), media upload (needs
   storage), WABA import, email templates (T4).
+
+## Segment notes
+
+- Audience → Segments → rules on consent, tags, source, city, phone/email present, signup date,
+  order count/value/dates, prepaid vs COD history and RFM cohort, with AND/OR and one level of
+  nested groups (30 rules max). Rules are whitelisted in `parseSegmentDefinition`
+  (`packages/core/src/segments.ts`) and compiled to parameterised SQL in
+  `packages/db/src/segments.ts`; no user text reaches SQL.
+- The reach panel shows the total and, per channel, who can be messaged, with the reasons the rest
+  cannot (not opted in, no address, suppressed), as FR-SEG-003 asks. It is computed on every edit
+  (400 ms debounce) and on the saved page. On 200,000 local contacts the full count took ~0.5 s.
+- Dynamic segments store members and recompute on save or "Refresh now"; static segments are
+  snapshots whose rules are locked. Deleting is blocked while a draft, scheduled, running or paused
+  campaign uses the segment; deleted segments are archived and renamed, so the name is free again.
+- Not built yet: the RFM nightly job (the RFM rule matches nothing until it runs), automatic
+  refresh (needs the job runner), segment export (FR-SEG-006), engagement/checkout/product rules
+  (need message and Shopify data).
 
 ## Auth notes
 

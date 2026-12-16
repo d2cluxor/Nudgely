@@ -5,6 +5,7 @@ import { can } from '@nudgely/core';
 import { listContacts } from '@nudgely/db';
 import { addContactAction } from '@/app/contact-actions';
 import { AddContactForm } from '@/components/contact-forms';
+import { AudienceTabs } from '@/components/audience-tabs';
 import { EmptyState } from '@/components/empty-state';
 import { ConsentBadge } from '@/components/status-badge';
 import { TopBar } from '@/components/top-bar';
@@ -51,6 +52,7 @@ export default async function AudiencePage({
     <>
       <TopBar title="Audience" />
       <main className="max-w-6xl space-y-6 p-4 lg:p-6">
+        <AudienceTabs slug={slug} current="contacts" canImport={canAdd} />
         <div className="flex flex-wrap items-center gap-3">
           <form role="search" action={base} className="flex flex-1 items-center gap-2">
             <label htmlFor="q" className="sr-only">
@@ -77,14 +79,6 @@ export default async function AudiencePage({
               Search
             </button>
           </form>
-          {canAdd ? (
-            <Link
-              href={`${base}/import`}
-              className="inline-flex min-h-11 items-center rounded-md border border-border-input px-4 font-medium hover:bg-surface-2"
-            >
-              Import CSV
-            </Link>
-          ) : null}
           {canAdd ? (
             <Link
               href={showAdd ? base : `${base}?add=1`}

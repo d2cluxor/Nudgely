@@ -1,10 +1,9 @@
 import type { Metadata } from 'next';
-import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { ArrowLeft } from 'lucide-react';
 import { can } from '@nudgely/core';
 import { listImports } from '@nudgely/db';
 import { previewImportAction, runImportAction } from '@/app/import-actions';
+import { AudienceTabs } from '@/components/audience-tabs';
 import { ImportWizard } from '@/components/import-wizard';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
@@ -30,14 +29,9 @@ export default async function ImportPage({ params }: { params: Promise<{ slug: s
 
   return (
     <>
-      <TopBar title="Import contacts" />
+      <TopBar title="Audience" />
       <main className="max-w-4xl space-y-8 p-4 lg:p-6">
-        <Link
-          href={`/w/${slug}/audience`}
-          className="inline-flex items-center gap-1 text-sm text-primary hover:underline"
-        >
-          <ArrowLeft aria-hidden className="size-4" /> Audience
-        </Link>
+        <AudienceTabs slug={slug} current="import" canImport />
         <ImportWizard
           slug={slug}
           canDeclareConsent={can(membership.role, 'consents.opt_in')}
