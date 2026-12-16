@@ -1,0 +1,751 @@
+Shared by Saransh. This is a copy of a chat between Claude and Saransh. Content may include unverified or unsafe content that does not represent the views of Anthropic. Shared snapshot may contain attachments and data not displayed here.
+Files hidden when shared
+
+Prompt mein reference website ki jagah [INSERT WEBSITE URL HERE] hi reh gaya hai, isliye research shuru nahi kar sakta. Neeche URL bata do.
+
+Kis website ko reference banana hai? Full URL paste karo.
+https://www.gokwik.co/kwikengage/
+Build ke liye kaunsa stack use karun?
+Research pehle, stack baad mein
+
+URL mil gaya: GoKwik KwikEngage. Pehle research phase chalaunga, usi se jo public pages dikhte hain unka sitemap aur feature inventory banega. Code uske baad aayega.
+
+Ab database schema aur migration SQL, phir status aur limitations.
+
+Ab verification: migration ko real Postgres pe chalake dekhta hoon.
+
+Research aur blueprint ka pehla hissa ho gaya hai. Platform ka code abhi nahi bana hai, kyunki neeche wale decisions pehle chahiye.
+
+engage-blueprint.zip mein ye sab hai:
+
+Research: website research (confirmed aur assumed alag-alag), sitemap, aur 29 features ka inventory comparison table ke saath.
+PRD: roles, requirements, workflows aur compliance ke saath.
+Architecture: Mermaid diagrams ke saath.
+Database: 001_init.sql aur 002_seed.sql (plan rows placeholder hain). Dono temporary Postgres 16 pe chalayi, 31 tables bane aur koi error nahi aaya.
+Status files: DEVELOPMENT_STATUS.md aur known-limitations.md.
+
+Kuch cheezein reference site se verify nahi ho sakin:
+
+Dashboard: campaign builder, journey builder, inbox aur admin login ke peeche hain. Wahan ka sab kuch maine category knowledge se design kiya hai, aur docs mein "Designed" likha hai.
+Tech stack: website ka framework, hosting aur headers maine inspect nahi kiye, sirf Google Tag Manager dikha.
+GoKwik Network data: cross-merchant shopper data aur RTO scoring copy nahi ho sakte. Unki jagah apne store ke signals use karenge.
+Pricing: Engage ki pricing public nahi hai.
+Provider accounts: WhatsApp Cloud API ya BSP, SMS ke liye DLT registration, aur email provider tumhare apne accounts se hi chalenge.
+
+Prompt ke bache hue docs abhi nahi bane: user-journeys, design system, API docs, roadmap, testing report, deployment guide, ER diagram.
+
+Build shuru karne se pehle ye decide kar do:
+
+Stack: Next.js + Supabase (jo tum already use karte ho) ya Laravel? Next.js meri recommendation hai.
+WhatsApp route: direct Meta Cloud API ya koi BSP?
+Product name: "Kwik" naam ya GoKwik branding use nahi karenge, to naya naam chahiye.
+
+Reply aane pe P1 build staged karunga: auth, workspaces, Shopify connect, contacts aur consent, templates, campaigns, journeys, segments, analytics, admin.
+
+https://www.retner.ai/
+
+https://www.interakt.shop/
+
+Also analysis this
+
+Retner aur Interakt dono ka public analysis kar raha hoon, taaki Kwik Engage ke saath competitor comparison ban sake.
+
+Teeno ka comparison competitor-analysis.md mein hai, aur updated engage-blueprint.zip mein bhi. Saari baatein un sites ke public pages se hain, aur jo numbers hain wo vendors ke apne claims hain.
+
+Retner
+
+Ye D2C brands ke liye hai, Shopify aur WooCommerce par. Cart recovery, COD order confirm karna aur repeat purchase isske focus hain.
+Channels mein WhatsApp, RCS, DLT SMS, email, Instagram DM, web push aur AI voice calls hain.
+AI support agent order tracking, exchange aur payment links handle karta hai, approval limits ke saath.
+Isme "Retner MCP server for Claude" bhi hai. Kwik aur Interakt dono mein ye nahi dikha.
+Pricing homepage par nahi hai. 14-day free trial aur "0% markup on Meta rates" ka claim hai.
+Iske comparison pages mein KwikEngage aur Interakt dono named hain.
+Dashboard ke figures "Illustrative workspace, sample data" ke label ke saath hain, to wo asli numbers nahi hain.
+Tech indicators: Next.js, GTM aur Meta Pixel.
+
+Interakt
+
+Ye WhatsApp-first hai aur sirf D2C tak limited nahi. Industry pages lagbhag 13 verticals cover karte hain.
+Features: Shopify catalog sync, abandoned cart, shared inbox, Instagram DM automation, RCS fallback aur sales CRM.
+Ye akela hai jisne pricing publish ki hai. Growth $55/mo aur Advanced $69/mo hai, Sales CRM ₹2,499/mo hai.
+AI agents ke liye ₹2,499/mo ka separate plan hai (100 AI messages), aur aage har message $0.011 ka hai.
+Public APIs aur analytics Growth se shuru hote hain. Branching chatbot flows aur advanced webhooks Advanced plan mein hain. Aisi gating customers ko khatakti hai, isliye hum ise avoid karenge.
+Pricing page par "Lorem ipsum" FAQ placeholder bhi chhoota hua hai.
+Homepage Elementor par bana hai.
+
+Kwik Engage vs in dono
+
+Kwik ka alag fayda GoKwik Network data hai, jo copy nahi ho sakta.
+Retner ka sabse strong wedge COD-to-prepaid aur COD confirmation hai.
+Trial sirf Retner aur Interakt dete hain. Kwik sirf demo se chalta hai.
+Retner ke case study numbers (jaise 65X ROAS) self-reported hain, to unhe benchmark mat maanna.
+
+Isse roadmap mein teen cheezein P1 mein aa gayi hain: prebuilt COD confirmation journey, self-serve trial, aur public pricing page. Web push, RCS fallback aur agency workspaces P2 mein hain.
+
+Stack, WhatsApp route aur product name ke decisions ab bhi pending hain. Reply karte hi build shuru kar dunga.
+
+Sources: Retner, Interakt, Interakt pricing
+
+Find more and compare all make list of table
+
+Aur competitors fetch kar raha hoon: Wati, AiSensy, BiteSpeed, LimeChat, Bik, Gallabox, Zoko aur DoubleTick, jo Retner aur Interakt ke comparison pages mein named the.
+
+Maine aur 7 competitors check kiye: Wati, AiSensy, BiteSpeed, LimeChat, Gallabox, Zoko aur DoubleTick. Bik.ai fetch nahi hua, kyunki uski robots.txt unreachable thi. Isliye total 10 products ki matrix hai (Kwik, Retner, Interakt plus ye 7), 11 ki nahi. Poori feature grid competitor-comparison-matrix.md mein hai. "n/s" ka matlab hai ki homepage par stated nahi tha. Ho sakta hai wo kisi aur page par ho.
+
+Positioning
+
+Product	Focus	Channels	Trial / pricing
+Kwik Engage	D2C, GoKwik network	WA, Email, SMS, IG, FB, RCS	Sirf demo, pricing nahi
+Retner	COD aur cart recovery	WA, RCS, SMS, Email, IG, Push, voice	14 din ka trial, homepage par price nahi
+Interakt	WhatsApp + CRM	WA, IG, RCS	14 din ka trial, $55 aur $69 published
+Wati	sales, support, marketing messaging	WhatsApp, Instagram, Messenger, TikTok, web chat, calling	7 din ka trial, price homepage par nahi
+AiSensy	Indian brands ke liye WhatsApp marketing	WhatsApp, Click-to-WhatsApp ads, Google Ads	Free Forever plan, plan prices listed nahi
+BiteSpeed	e-commerce, AI marketing agents	AI voice, WhatsApp, Email, SMS/RCS, Push, Instagram	Price nahi, sirf "Request Demo"
+LimeChat	enterprise AI agents (BFSI, D2C, automotive)	WhatsApp, chat, voice AI, Instagram	Trial aur price homepage par nahi
+Gallabox	lead capture aur AI agents	WhatsApp, Instagram, AI voice, web chat	Free trial hai, price page alag hai
+Zoko	Shopify brands, WhatsApp only	WhatsApp	7 din ka trial
+DoubleTick	team inbox aur broadcasts, WhatsApp only	WhatsApp	"Start Free Trial" button hai, price nahi dikha
+
+Key feature gaps (Y = claimed)
+
+Feature	Kwik	Retner	Interakt	BiteSpeed	Zoko	Wati
+Email + SMS + RCS + WhatsApp ek hi builder mein	Y	Y	N	Y	N	N
+COD-to-prepaid	RTO flows	Y	Y (voice)	Y (voice)	Y	n/s
+Web push	N	Y	N	Y	N	N
+Prebuilt playbooks	Y	Y	n/s	n/s	64+, jinme 11 sabhi plans par free	n/s
+Claude/MCP access	N	Y	N	N	N	Y
+
+Wati ke baare mein "Wati MCP connection" mention hai. Retner ka MCP server pichle message mein tha.
+
+Isse hamare liye kya nikalta hai
+
+Email, SMS, RCS aur WhatsApp ek hi journey builder mein sirf Kwik, Retner aur BiteSpeed ke paas dikha. Yahi hamari narrow gap hai.
+Zoko ke prebuilt playbooks aur Retner ke COD flows ko hum first-class P1 features rakhenge.
+AiSensy ne Meta rates publish kiye hain: ₹1.09 per marketing message aur ₹0.145 per utility message. Hum bhi pass-through rates saaf dikhayenge.
+Zyadatar competitors pricing chhupate hain. Public pricing aur self-serve trial hamara differentiator ban sakta hai.
+Scale ke claims (Interakt 100,000+, AiSensy 2.5 lakh+) unverified hain. Inhe benchmark mat maanna.
+
+Ab bhi 3 decisions pending hain: stack, WhatsApp route (direct ya BSP) aur product name. Bata do to P1 build shuru karun.
+
+Sources: Wati, AiSensy, BiteSpeed, LimeChat, Gallabox, Zoko, DoubleTick
+
+Why check only home use multiple agent for deep research
+
+Aapki baat sahi hai. Maine sirf homepages aur 1-2 pages dekhe, jabki aapke prompt mein poori site explore karne ko kaha tha. Ab 6 research agents parallel mein lagata hoon, har ek ko 1-2 competitors milenge aur wo features, pricing, integrations, help docs aur compare pages tak jayenge.
+
+Saat research agents background mein chal rahe hain. Aap ab bhi chat kar sakte ho.
+
+Kwik Engage: product pages, integrations, case studies, docs aur reviews.
+Retner: poora feature tree, pricing, compare pages aur MCP connector.
+Interakt: plan limits, chatbot node types, API docs aur complaints.
+Wati aur AiSensy: pricing, docs, flow builder aur reviews.
+BiteSpeed, LimeChat, Bik.ai: Bik.ai ka homepage fail hua tha, isliye uske liye third-party sources use honge.
+Gallabox, Zoko, DoubleTick: Zoko ke playbooks ki list bhi nikalenge.
+Naye competitors: 10 aur relevant names dhoondhenge, jaise Gupshup, WebEngage, Klaviyo.
+
+Har agent confirmed aur inferred facts alag likhega, aur har cheez ke saath URL dega. Sab results aane ke baad main unhe jodkar ek single master comparison table banaunga. Isse feature inventory aur PRD bhi update honge, jo abhi sirf homepages par based hain.
+
+Agents ka kaam khatam hone mein kuch minute lagenge. Is dauran stack, WhatsApp route aur product name pe decide karna chahein to bata do.
+
+Naye competitors wala agent kaam khatam kar chuka hai, baaki 6 abhi chal rahe hain. Report docs/research/more-competitors.md mein hai.
+
+Top 10 mein ye aaye: Spur, QuickReply, Gupshup, WebEngage, MoEngage, CleverTap, Klaviyo, Omnisend, respond.io aur Engati. Spur ke alawa jo prices dikhe, wo ye hain:
+
+Spur: closest India D2C rival hai. Iske tiers $31.20, $127.20 aur $399.20 per month hain (yearly billing), aur 14 din ka trial hai.
+QuickReply: plan names dikhte hain, par prices nahi. Iska bhi COD-to-prepaid hai.
+CleverTap: Core plan ₹2,000/month se shuru hota hai. Ye MAU (monthly active users) ke hisaab se priced hai.
+Klaviyo aur Omnisend: dono mein free plan hai, par WhatsApp aur COD nahi dikha.
+
+Ye sab agent ke claims hain. Jo chhoota hai wo ye hai: Zepic, Flexype, Yellow.ai, Haptik, Twilio Engage, Trengo, Superchat, Ycloud aur Cheers/Kapture. MoEngage aur Wabb ke complaints bhi nahi mile. Agent ne ye bhi note kiya ki QuickReply ke ek case study mein 600% aur 821% ka contradiction hai.
+
+Baaki 6 agents ke aate hi main sabko ek master comparison table mein jodunga aur feature inventory aur PRD update karunga.
+
+Retner ka deep report aa gaya hai (docs/research/retner-deep.md). 5 agents abhi chal rahe hain, to master table abhi nahi bana raha.
+
+Retner ke main findings:
+
+Pricing (INR, quarterly billing, plus GST):
+WhatsApp: ₹3,500/mo.
+WhatsApp + AI Calling: ₹5,000/mo (recommended).
+Full Suite: ₹10,000/mo. Isme email, SMS, RCS, Instagram, push aur shared inbox aate hain.
+Enterprise: custom.
+Meta rates: pass-through 0% markup par hain.
+Add-ons: AI chatbot ₹5 per resolved chat, Retner Pass ₹1,999/mo.
+Trial: 14 din ka hai, free-forever plan nahi hai.
+Integrations: Shopify, WooCommerce, Magento, GoKwik, Shopflo, FlexyPe, Fastrr, Razorpay, Cashfree, Shiprocket, Clickpost, Judge.me, Loox, Flits aur Google Sheets.
+Claude connector: MCP URL app.retner.ai/mcp hai, OAuth 2.1 ke saath. Sending tools mein dry-run hai jo audience size aur cost batata hai, aur naye assistants inactive bante hain. Ye hamare MCP design ke liye achha pattern hai.
+Segments: 13 named segments hain. Journey templates ke naam publish nahi hain.
+Partner program: 15%, 20% aur 30% revenue share hai, active brands ke hisaab se.
+
+Is research ki kuch limits hain:
+
+Kai pages 2026-10-07 se 2026-12-11 ki stored copies thi, to stale ho sakti hain.
+Retner ke dashboard aur homepage ke numbers (₹20.33L, 42,152 sent) sample data hain.
+Trial ki length mein inconsistency hai: /pricing par 14 din, aur Interakt compare page par 30 din.
+ROI claims 8x se 20X tak alag-alag hain, aur G2 par 0 reviews hain jabki G2 badges dikhte hain.
+
+Baaki 5 agents ke aane tak ruk raha hoon. Sab aane ke baad ek master comparison table banaunga.
+
+Kwik Engage ka deep report aa gaya hai (docs/research/kwik-engage-deep.md). 4 agents abhi bhi chal rahe hain: Interakt, Wati aur AiSensy, BiteSpeed aur LimeChat aur Bik, aur Gallabox aur Zoko aur DoubleTick.
+
+Public material mein ye pata chala:
+
+Origin: Engage purane Tellephant/KwikChat se nikla hai, jo 2022-23 mein acquire hua tha.
+Pricing: Shopify app par Growth (India) $42/month aur Pro (UK/EU/RoW) $325/month hai, dono 14-day trial ke saath. Channel charges usage ke hisaab se upar se lagte hain, aur per-message rates public nahi hain. /pricing page sirf Kwik Checkout ka hai.
+Integrations: "Load More" khatam hone tak lagbhag 60 tiles mile (Meta Ads/CAPI, Klaviyo, MoEngage, Shiprocket, Razorpay waghera). Page nahi batata ki inme se kaunse Engage ke liye hain.
+Flow names (case studies se): welcome, abandoned cart 1/2/3, browse abandonment, COD confirmation aur prepaid nudge. Cart-abandon delay 30 minute ka dikha.
+Dashboard setup: ye sirf third-party guides se mila. Template Builder hai, jahan WhatsApp templates Meta approval se guzarte hain, aur flow builder ka order trigger, phir message block hai.
+Reviews: Shopify App Store par 4.8 (308 ratings), jisme zyadatar support ki taareef hai. G2 par GoKwik overall 3.7 (10 reviews) hai, aur usme Engage ka zikr nahi hai.
+Compliance: sirf PCI DSS aur ISO 27001 badges mile.
+
+Jo gap hai: Kwik Engage ka dashboard andar se kaisa dikhta hai, ye public sources mein nahi hai.
+
+docs.gokwik.co robots-blocked hai.
+Playbook bodies ek lead form ke peeche hain. Agent ne wo form submit nahi kiya, aur main bhi nahi karunga.
+Hero counters aur zyadatar FAQ answers placeholders the.
+
+Ek aur baat: agent ne MoEngage ke ek doc page par AI ke liye likha hua text dekha, jo ek site search endpoint use karne ke baare mein tha. Usne use ignore kar diya, aur mujhe bhi kuch karne ki zaroorat nahi.
+
+Baaki 4 reports aane ke baad master table aur PRD update karunga.
+
+BiteSpeed, LimeChat aur Bik ki teen files aa gayi hain: bitespeed-deep.md, limechat-deep.md, bik-deep.md. Teen agents abhi chal rahe hain: Interakt, Wati aur AiSensy, aur Gallabox, Zoko aur DoubleTick.
+
+Bik
+
+Pichli baar Bik ka homepage robots.txt ki wajah se fail hua tha. Ab bik.ai (bina www ke) khul gaya, isliye ye report first-party pages par based hai.
+Pricing public hai: Growth $350/mo aur Scale $499/mo, dono 10,000 contacts tak. Growth mein 10 helpdesk users, 2,000 AI credits aur 20 automations hain. Scale mein 25 users, 5,000 credits aur 50 automations hain. RBAC sirf Scale aur usse upar milta hai.
+Docs sabse detailed hain: help center mein 108 journey articles hain, 11 RFM segments hain aur upload ki limit 10 MB hai.
+Voice agent self-serve nahi hai. Support use enable karta hai. Limits 200-second calls aur 5 concurrent calls hain, aur sirf Hinglish named hai.
+API docs (docs.bik.ai) messages, events, flows, customers, products aur webhooks cover karte hain. Bik ka apna MCP server bhi hai, ChatGPT aur Claude ke liye.
+4.8 rating (141 reviews) Spur (third party) se aayi hai, kyunki Shopify listing fetch nahi hui.
+
+BiteSpeed
+
+Prices public nahi hain. Third parties $250-500/mo plus $100/mo AI add-ons batate hain, par sources aapas mein conflict karte hain, isliye ise unverified maano.
+Help center fetch nahi hua, to node-level features aur API docs nahi mile.
+Shopify par 4.6 (408 reviews). Complaints: onboarding ke baad support, billing, aur AI call numbers ko spam flag karna.
+Case studies mein 17x se 25x ROI hai, sab vendor-reported.
+
+LimeChat
+
+Pricing, docs aur API public nahi hain. Do suites hain (Growth aur Support), AI agent tiers 2 se 4.
+India integrations sabse strong hain: Razorpay, Cashfree, GoKwik, PayU, Delhivery, ClickPost, Shiprocket, MoEngage aur WooCommerce.
+42 case studies hain, par feature pages batate hain ki feature kya karta hai, configure kaise hota hai ye nahi.
+Reviews bahut kam hain (Capterra par 1, G2 par 31 bina readable text ke), isliye maine koi complaint infer nahi kiya.
+
+Teeno reports ke aane ke baad master comparison table banaunga.
+
+Interakt ka deep report aa gaya hai (docs/research/interakt-deep.md). Do agents abhi chal rahe hain: Wati aur AiSensy, aur Gallabox, Zoko, DoubleTick.
+
+Interakt ke findings:
+
+Pricing (USD, monthly): Instagram Starter $12, Growth $55, Advanced $69, Enterprise custom. Quarterly mein 8% aur yearly mein 20% bachat hai.
+Other products: Sales CRM ₹2,499/mo (5 agents, extra ₹499 each). AI Agents add-on $74.99. SOLO ₹1,694 ya ₹4,999 per 28 days. MyCallGenie Pro $15/mo.
+Message rates (India): Marketing ₹0.970/0.958/0.949 aur utility ₹0.160/0.150/0.140, Starter/Growth/Advanced ke order mein.
+Trial: 14 din, bina card, sab features. Meta verification se pehle limit 10 chats aur 2 notifications per day ki hai.
+Workflow builder: 13 node types hain. Webhook node sirf Advanced aur Enterprise mein hai. Message limit 1,024 characters, 3 buttons aur 10 list items.
+Campaigns: One-time, Ongoing aur API. Reports 31 din tak limited hain.
+API: Basic auth hai. Rate limit Growth par 300/min aur Advanced par 600/min hai. Webhooks mein 9 event types, HMAC-SHA256 signature aur 3-second response requirement hai. 5 failures in 10 minutes par webhook auto-disable ho jata hai, aur retries nahi hote.
+Shopify: 5 events hain. Abandoned checkout 15 minute ke baad trigger hota hai, aur har event ke liye alag ongoing campaign banana padta hai.
+Reviews: Shopify par 4.3 (235 reviews), Capterra par 4.2 (13). Common complaints slow support, integration reliability aur billing complexity hain.
+
+Report ke gaps:
+
+INR plan prices ke do version hain. Shopify page par ₹799/1,999/2,799 hain, aur resource center article mein Growth ₹2,799 aur Advanced ₹3,799 hai. Isse unresolved rakha hai.
+Interakt ke Wati/AiSensy compare pages error de rahe the. Agent ne unki blog posts use ki, jo biased hain aur unverified marked hain.
+13 industry pages mein se 5 padhe gaye. G2 par sirf 3 reviews dikhe.
+API reference poora nahi mila. Agent ne Resource Center articles use kiye.
+
+Hamare design ke liye ek lesson: Interakt mein webhooks par 5 failures par auto-disable aur no-retry hai, jo ek weakness hai. Hum retries ke saath backoff aur dead-letter queue dene wale hain.
+
+Baaki 2 agents ke aane ke baad master table banaunga.
+
+Gallabox, Zoko aur DoubleTick ki reports aa gayi hain (gallabox-deep.md, zoko-deep.md, doubletick-deep.md). Ab sirf Wati aur AiSensy wala agent bacha hai.
+
+Gallabox
+
+Pricing (INR, quarterly): Basic ₹2,999/mo (3 users, 500 AI credits), Essential ₹6,999/mo (6 users, 2,000 credits), Advanced ₹16,999/mo (10 users, 8,000 credits), Enterprise custom. Annual mein lagbhag 20% sasta hai.
+Trial: 7 din, bina card.
+Plan gating: AI agents WhatsApp aur Instagram par Essential se milte hain, voice Advanced se. Flows ki limit 5, 20 aur 100 hai.
+Extras: MCP server hai (mcp.gallabox.com), docs mein flow-builder triggers aur node categories listed hain, aur lagbhag 70 case studies hain.
+Reviews: G2 par 4.6 (169 reviews). Complaints support inconsistency aur thin reporting ki hain.
+
+Zoko
+
+Pricing (USD): Starter $49.99, Plus $79.99, Elite $139.99. Plans volume ke hisaab se alag hain, features ke hisaab se nahi. Premium flows $5.99/mo each hain, aur AI agents $24.99/mo plus usage.
+Playbooks: 64+ playbooks ki list kisi public page par nahi mili. Sabse nazdeeki 25 flow articles hain (zoko.io/learning-topic/flows). 11 free flows mein se 7 ke naam confirm hue, 4 ke nahi.
+Reviews: Shopify par 4.9 (lagbhag 491 reviews). Complaints respond.io ke review se aayi hain (competitor ka source): add-ons se cost badhti hai, channels kam hain aur support sirf email par hai.
+
+DoubleTick
+
+Pricing (USD): Starter $170/mo, Pro with AI $308/mo, Enterprise custom. Iske apne compare pages INR mein lagbhag ₹4,200/mo (10 agents) batate hain, jo USD page se match nahi karta.
+Docs: Bot Studio ke node types aur triggers poore listed hain.
+Case studies: 33 mili, sirf 4 mein details hain. Solution sections work email ke peeche gated hain.
+Reviews: G2 par 4.6 (144), Capterra par 4.1 (9). Complaints support aur price ki hain. Trustpilot par 2.0 (11 reviews) dikha, par wo ek competitor ke page se mila hai.
+
+Report ki limits:
+
+Fetch tool summaries deta hai, raw pages nahi, aur kuch results October-December ki stored copies hain.
+Kuch pricing pages apne aap se contradict karte hain. Files mein dono versions record hain.
+Gallabox ke node-level fields aur rate card, aur DoubleTick ke per-country conversation rates (embedded Google Sheet) retrieve nahi hue.
+
+Wati aur AiSensy ka report aate hi master comparison table, feature inventory aur PRD update kar dunga.
+
+Saare 7 research agents ka kaam khatam ho gaya hai. 21 products ka master comparison master-comparison.md mein hai, aur engage-blueprint.zip mein har product ki deep file (docs/research/) bhi hai. Zyadatar pages stored copies (Oct-Dec) thi, aur fetch tool summaries deta hai, to figures "as reported" hain. Inme se kisi bhi vendor ka asli dashboard public nahi dikha.
+
+Pricing aur trial
+
+Product	Pricing (jo mila)	Trial
+Retner	₹3,500 / ₹5,000 / ₹10,000 per month, Meta 0% markup	14 din
+Interakt	$55 / $69, CRM ₹2,499	14 din
+Wati	$64 / $135 / $315	7 din
+AiSensy	₹1,500 se, free plan hai, marketing ₹1.09 per message	14 din
+Gallabox	₹2,999 / ₹6,999 / ₹16,999	7 din
+Zoko	$49.99 / $79.99 / $139.99	7 din
+DoubleTick	$170 / $308	button hai
+Bik	$350 / $499	n/s
+Spur	$31.20 / $127.20 / $399.20 (yearly billing)	14 din
+Kwik Engage	Shopify app: $42 aur $325	14 din
+BiteSpeed, LimeChat, QuickReply	public price nahi	n/s
+
+Pichli galti ki correction: maine pehle kaha tha ki MCP/Claude connector sirf Retner aur Wati ke paas hai. Deep research mein Bik, Gallabox aur AiSensy ke MCP servers bhi mile. To ye differentiator nahi, baseline hai.
+
+Market ke patterns:
+
+Almost sab API, webhooks, branching aur RBAC ko higher plans ke peeche gate karte hain.
+Sabse common complaints support aur billing opacity ki hain.
+Webhook failures weak hain. Interakt 5 failures par auto-disable karta hai aur retry nahi karta.
+Wati aur AiSensy ke AI credits ka cost unclear hai. Retner ka ₹5 per resolved chat plain hai.
+
+PRD mein ye badlega:
+
+COD confirmation, COD-to-prepaid aur cart 1/2/3 prebuilt journeys P1 mein jayenge. Cart-abandon default 30 minute rahega.
+Public INR pricing, 14 din ka trial aur Meta pass-through P1 mein hain.
+Webhooks retries, backoff, dead-letter queue aur replay ke saath hongi.
+API, webhooks aur RBAC entry tier mein gate nahi honge. Plans volume se alag honge, jaise Zoko ka model.
+Support SLA ko product feature banayenge, kyunki yehi sabse common complaint hai.
+
+Jo nahi mila:
+
+Zoko ke 64+ playbooks ke naam
+AiSensy ka plan table
+BiteSpeed aur LimeChat ke docs
+Zepic, Flexype, Yellow.ai, Haptik aur Twilio Engage research nahi hue.
+
+Build shuru karne se pehle 3 decisions chahiye: stack (meri recommendation Next.js + Supabase), WhatsApp route (direct Meta Cloud API ya BSP) aur product name. Bata do to P1 build staged shuru karun.
+
+Chart compare
+
+Entry paid plan per month (approx USD, ₹85 = $1)
+USD / month by Product
+USD per month
+Channels claimed (of 7: WhatsApp, Email, SMS, RCS, Instagram, Push, AI voice)
+Channels by Product
+
+Pehle chart mein sabka cheapest paid plan hai. Doosre mein channel breadth.
+
+Price: ₹85 = $1 ka rate meri approximation hai, isliye INR wale bars (AiSensy, Gallabox, Retner) thode upar-neeche ho sakte hain. AiSensy ka ₹1,500 "starts at" hai, aur Interakt ka $55 Growth plan hai, kyunki WhatsApp Starter ka price nahi dikha. Bik $350 par sabse mehenga hai, aur DoubleTick $170 par.
+Channels: Retner aur BiteSpeed 7 mein se 7 channels claim karte hain. Kwik Engage 6 par hai, kyunki web push nahi dikha. Zoko, DoubleTick aur AiSensy sirf WhatsApp tak hain. Counts meri matrix se hain, aur "n/s" ko maine channel nahi gina, to Bik ka 2 kam-se-kam hai. Interakt ka RCS sirf Enterprise mein hai, isliye uska 3 hai.
+
+Hamare liye matlab ye hai ki $30-60 ke beech 6-7 channels dene wala koi nahi dikha. Wahi hamari pricing aur positioning ki gap ban sakti hai.
+
+Chahein to price-vs-channels ek hi scatter chart mein bhi bana sakta hoon.
+
+Table feature wise
+
+Ye feature-wise table hai, aur har row mein likha hai ki wo feature kis product mein dikha. Data hamari matrix aur deep reports se hai, to vendor claims ke saath unverified hain. "Gated" ka matlab hai ki wo sirf higher plan mein milta hai.
+
+Feature	Kis-kis mein dikha	Hamara plan
+WhatsApp API	Sabhi	P1
+Email	Kwik, Retner, BiteSpeed	P1
+SMS (DLT)	Kwik, Retner, BiteSpeed	P2
+RCS	Kwik, Retner, BiteSpeed. Interakt mein sirf Enterprise	P3
+Instagram DM	Kwik, Retner, Interakt, Wati, BiteSpeed, Gallabox	P3
+Web push	Retner, BiteSpeed	P3
+AI voice calls	Kwik, Retner, Interakt, Wati, BiteSpeed, LimeChat, Bik, Gallabox. Bik mein support enable karta hai	P3 (adapter)
+Abandoned cart flows	Kwik, Retner, Interakt, AiSensy, BiteSpeed, Bik, Zoko	P1
+COD confirm / COD-to-prepaid	Retner, Zoko, Interakt (voice), BiteSpeed, Bik. Kwik mein RTO flows hain	P1
+Visual journey builder	Kwik, Retner, BiteSpeed, Bik, Gallabox, Zoko, DoubleTick	P1
+Prebuilt playbooks	Zoko (64+, 11 free), Retner, Kwik	P1
+Segmentation	Sabhi. Bik mein 11 RFM, Retner mein 13 named	P1
+Shared inbox	Sabhi	P2
+AI support agent	Sabhi	P2
+Pop-ups / lead capture	Kwik, Retner, Zoko	P2
+Catalog + in-chat payments	Interakt, AiSensy, Gallabox, Zoko	P3
+Attribution analytics	Sabhi	P1
+Public API	Retner, Interakt (Growth+, gated), Wati (V3), Bik, Gallabox, Zoko, DoubleTick. AiSensy ka thin hai	P2, entry tier se
+Outbound webhooks	Retner, Bik, DoubleTick. Interakt aur Wati mein gated	P2, retries ke saath
+MCP / Claude	Retner, Wati, AiSensy, Bik, Gallabox	P3
+Plan-based RBAC	Bik mein Scale se. Interakt mein team creation "coming soon"	P1, sab plans mein
+Public pricing	Interakt, Wati, Bik, Gallabox, Zoko, DoubleTick, Spur, Retner	P1
+Self-serve trial	Retner, Interakt, Wati (7 din), Gallabox (7 din), Zoko (7 din)	P1
+Compliance badge	Kwik (ISO, PCI), Retner (ISO, SOC 2), Wati, DoubleTick, AiSensy	Roadmap
+
+Is table se do cheezein dikhti hain. Sabse zyada competition COD, cart aur journey builder mein hai, jo hamare P1 mein pehle se hain. Sabse kam competition webhook retries aur entry-tier API mein hai, jahan hum alag dikh sakte hain.
+
+Chahein to is table ko feature-inventory.md mein merge kar dun, ya Excel (.xlsx) mein bana dun.
+
+Csv file
+
+Brand name and and features tick mark
+
+competitor-feature-matrix.csv bhej di hai, jisme 11 brands (rows) aur 22 features (columns) hain.
+
+Tick: ✓ ka matlab hai ki feature public pages par claimed tha.
+Partial: ye plan-gated ya limited features ke liye hai. Jaise Interakt ka RCS sirf Enterprise mein hai, aur Wati ke webhooks Pro plan se milte hain.
+Blank: blank ka matlab "nahi mila" ya "not stated" hai. Iska ye matlab nahi ki feature hai hi nahi, kyunki homepage par na dikhne wali cheezein docs mein ho sakti hain.
+
+File UTF-8 BOM ke saath hai, to Excel aur Google Sheets mein ✓ sahi dikhega. Ye data hamari pehle wali matrix se liya gaya hai, aur Spur, QuickReply jaise naye competitors isme nahi hain. Chahein to unhe bhi add kar dun.
+
+Deep details each every feature include
+
+Har brand ki deep file se har feature ka detail nikaalna hai: kaise kaam karta hai, limits, plan gating aur source. Ye bada kaam hai, isliye 4 agents parallel mein lagata hoon.
+
+4 agents background mein chal rahe hain, aur har ek 3 brands ki research files padh raha hai:
+
+A: Kwik Engage, Retner, Spur aur QuickReply.
+B: Interakt, Wati aur AiSensy.
+C: BiteSpeed, LimeChat aur Bik.
+D: Gallabox, Zoko aur DoubleTick.
+
+Har brand ke liye 22 features ki ek-ek row banegi, aur extra capabilities "Other:" rows mein jayengi. Har row mein ye columns honge:
+
+feature kaise kaam karta hai
+limits aur plan gating
+pricing impact
+evidence tag
+source URL
+
+Jahan file mein detail nahi hai wahan "Not stated in public sources" likha jayega, kuch invent nahi hoga. Chaaron CSVs aane ke baad main inhe ek master CSV mein merge karunga aur check karunga ki har row mein 8 columns hain.
+
+Also check on all website and and take each data
+
+Theek hai. Ab live websites ka poora crawl karwata hoon. Har agent pehle sitemap.xml se saare URLs nikalega, phir wo pages padhega jo pehli research mein cover nahi hue. Ye free tools se chalega, paid scraper nahi.
+
+Ab 10 agents background mein chal rahe hain: 4 extraction wale aur 6 crawl wale.
+
+Crawl agents (pairs):
+
+Kwik Engage aur Retner.
+Interakt aur Wati.
+AiSensy aur BiteSpeed.
+LimeChat aur Bik.
+Gallabox aur Zoko.
+DoubleTick, Spur aur QuickReply.
+
+Har crawl agent ye karega:
+
+Pehle sitemap.xml se site ke saare URLs enumerate karega.
+Jo pages abhi tak nahi padhe, wo padhega. Priority features, pricing, docs aur integrations ko milegi.
+Har page se saare data points nikalega.
+Naye facts alag gaps CSV mein likhega.
+
+Ye agents sirf public pages padhenge. Wo koi form submit nahi karenge, sign up ya login nahi karenge, aur robots.txt wale blocks ko report karenge.
+
+Jo gaps pehle pending the, unhe bhi target kiya hai: Interakt ke conflicting INR prices, AiSensy ka plan table aur rate sheet, Zoko ke 64+ playbooks ke naam, Wati ke 4 failed URLs, aur BiteSpeed ka help center.
+
+Ye bada kaam hai, isliye kai minute lagenge. Sab ke aane ke baad main extraction aur crawl ki sab CSVs ek master CSV mein merge karunga aur duplicates hata dunga.
+
+features-C.csv taiyar hai (BiteSpeed, LimeChat aur Bik), aur 9 agents abhi bhi chal rahe hain. Isme 91 data rows aur 1 header hai, aur har row mein 8 columns hain. Per brand rows ye hain: BiteSpeed 28, LimeChat 30 aur Bik 30. Teeno ke paas 23 required feature rows plus "Other:" rows hain.
+
+Kuch cheezein jo public sources mein nahi mili, wo "Not stated" marked hain:
+
+BiteSpeed: help center aur API docs unreachable the, to Public API, webhooks aur MCP "Not stated" hain. Real prices sirf third-party (Heltar, Capterra) se mile, aur wo aapas mein conflict karte hain. COD row Partial hai, kyunki voice-agent se COD confirmation confirmed hai, par COD-to-prepaid describe nahi hua.
+LimeChat: koi public docs nahi hain, isliye API, webhooks, MCP, RCS aur web push "Not stated" hain. Email aur SMS Partial hain, kyunki wo sirf add-on hain. "No trial" ka evidence sirf third-party hai.
+Bik: Agent Builder aur Agent Studio ka content kabhi padha nahi gaya, to wo row Partial hai aur usme detail nahi hai. Trial ke sources conflict karte hain, isliye "Not stated" hai.
+
+Ek judgement call bhi hai: Bik ke "100+ pre-built agents" ko maine VENDOR-CLAIM mark kiya, kyunki research file mein wo positioning claim ki tarah listed hai. Jahan file ne kisi detail ko third-party tag kiya, wahan Evidence column CONFIRMED hi hai, par detail ke saath inline "third-party" likha hai.
+
+Ye saare gaps crawl agents bhi target kar rahe hain, kyunki unhe BiteSpeed ka help center aur LimeChat ke subpages dobara try karne ko kaha hai. Baaki reports aane ke baad merge karunga.
+
+features-D.csv taiyar hai (Gallabox, Zoko, DoubleTick). Ab features-C aur D dono aa chuke hain, aur A aur B abhi pending hain, sath mein 6 crawl agents.
+
+D mein 89 data rows hain: Gallabox 31, Zoko 28 aur DoubleTick 30. Teeno ke paas 23 required features hain, baaki "Other:" rows hain, aur har row mein 8 columns hain.
+
+Source files mein jo detail nahi thi, wo "Not stated" hai:
+
+Teeno brands: Email, SMS, RCS aur web push zyadatar "Not stated" hain. Zoko ka Email "No" hai, par wo INFERRED hai aur ek competitor review se aaya hai.
+Gallabox: COD confirmation ka detail nahi mila. Abandoned cart Partial hai, kyunki integrations named hain par flow aur timings nahi hain. Node field specs aur WhatsApp rate card public nahi hain.
+Zoko: AI voice calls aur MCP "Not stated" hain. 64 playbooks ki list public nahi hai, to 25 flow-variant names daale gaye hain.
+DoubleTick: Abandoned cart, COD, playbooks, pop-ups aur MCP "Not stated" hain. Per-country rates aur API auth scheme public nahi hain.
+
+Source files mein jahan conflict tha, wo resolve nahi kiya gaya aur Limits column mein dono versions rakhe hain. Jaise Gallabox ki CAPI gating, DoubleTick ke USD vs INR price books, aur DoubleTick ki scheduled-broadcast gating.
+
+Gallabox, Zoko aur DoubleTick ke gaps crawl agents ke target mein hain, to merge ke baad kuch "Not stated" rows bharne ki umeed hai. Baaki agents ke aate hi master CSV banaunga.
+
+features-A.csv taiyar hai (Kwik Engage, Retner, Spur, QuickReply). Isme 111 data rows hain aur har row mein 8 columns hain. Features B abhi pending hai, aur 6 crawl agents chal rahe hain.
+
+Jo detail source files mein nahi thi, wo "Not stated in public sources" hai:
+
+Kwik Engage: web push aur MCP ka detail nahi hai. Zyadatar rows batati hain ki feature kya karta hai. Configuration, limits aur per-message rates public nahi hain, aur koi public API docs nahi hain.
+Retner: per-minute call rates, SMS/RCS/email rates, named journey templates, attribution window aur MCP tool names public nahi hain.
+Spur: SMS, RCS, web push, AI voice, templates, pop-ups, catalog/payments, API, webhooks aur MCP "Not stated" hain. SMS aur RCS INFERRED hain, kyunki file sirf itna kehti hai ki homepage par mention nahi hain. Shared inbox Partial hai.
+QuickReply: Email, web push, AI voice, templates, segmentation, catalog/payments, webhooks aur MCP ka detail nahi hai. Plan prices "starting from --/mo" ke roop mein hi dikhe, aur trial INFERRED hai.
+
+Jin "Not stated" rows ka file mein koi tag ya URL nahi tha, un rows ka Evidence aur Source URL blank hai. Maine unhe bharne ki koshish nahi ki.
+
+Ab teen extraction CSVs ready hain (A, C, D). Features B (Interakt, Wati, AiSensy) aur crawl agents ke aane ke baad hi master CSV merge karunga.
+
+competitor-feature-details.csv bhej di hai. Ye interim master hai, aur crawl ka kaam abhi baaki hai. Isme 378 rows hain, aur har row mein 8 columns hain: Brand, Feature, Available, How it works, Limits and plan gating, Pricing impact, Evidence aur Source URL.
+
+13 brands hain, aur har brand ki 25 se 31 rows hain:
+
+Kwik Engage, Retner, Interakt, Wati, AiSensy, BiteSpeed, LimeChat, Bik, Gallabox, Zoko, DoubleTick
+Spur aur QuickReply, jo sirf research file se aaye hain.
+
+Interakt, Wati aur AiSensy ke gaps:
+
+AiSensy ke Email, SMS, RCS, Instagram, web push aur voice "Not stated" hain. AiSensy ke Shopify cart aur COD rows ke Source URL blank hain, kyunki file mein URLs truncated the.
+Interakt ke Email, SMS, web push aur MCP "Not stated" hain.
+Wati ka COD-to-prepaid Partial hai, aur RCS/SMS sirf Shopify automations mein fallback ke roop mein dikhte hain.
+Source conflicts maine resolve nahi kiye, dono versions cells mein hain: Interakt ke INR prices, Wati ke prices (live page vs G2 vs legacy article), aur Wati ka "API aur webhooks sab plans mein" wala claim, jo uske apne pricing page se match nahi karta.
+
+Jo detail source file mein thi hi nahi, uske Evidence aur URL blank hain. Maine kuch invent nahi kiya.
+
+6 crawl agents abhi chal rahe hain. Unke aate hi unke naye facts is CSV mein merge karunga, aur jahan "Not stated" row ka asli data mil jayega wahan use update karunga. Phir final master bhej dunga.
+
+Continue
+
+Limit reset ho chuki hai. Teen crawl agents beech mein ruk gaye the, unko wahin se resume karta hoon.
+
+Teeno agents resume ho gaye hain. Tab tak jo 6 crawl files poori ho chuki hain, unko master mein merge kar leta hoon.
+
+Ran a command
+
+Teeno resumed agents abhi kaam kar rahe hain. Baaki 3 crawl reports aa chuki hain: AiSensy aur BiteSpeed, Interakt aur Wati, Kwik aur Retner. Jo 13 gaps CSVs ban chuki hain, wo sab valid hain aur har row mein 8 columns hain. Teen resumed agents ki files abhi update ho sakti hain, isliye final merge unke khatam hone ke baad karunga.
+
+Crawl ke main naye findings:
+
+Interakt INR prices resolve ho gayi. Shopify page ke ₹799 / ₹1,999 / ₹2,799 purane hain (2023-11-23 ka metadata). Naye resource articles ke hisaab se Starter ₹3,499 per quarter, Growth ₹2,799/mo aur Advanced ₹3,799/mo hain. Live /pricing/ page ab channel plans USD mein dikhata hai.
+Interakt ke aur naye facts: Shopify-billed "Premier" plan popups aur COD double-confirm workflow ko gate karta hai. AI agents Haptik se powered hain, aur RCS credit packs ₹10,000 / ₹50,000 / ₹1,00,000 ke hain.
+Wati: marketing pages poore hue. Support aur docs pages (docs.wati.io ke ~440 URLs, support.wati.io ke articles) usage limit ki wajah se nahi padhe gaye. Agent ne 4 failed URLs ke working alternates bhi nikaal diye. Wati ke pricing pages aapas mein conflict karte hain: webhooks "all plans" vs pricing matrix mein Growth par nahi, aur trial 7 vs 14 din.
+AiSensy: 67 pages padhe gaye. Plan table purana hi mila (Basic ₹1,500, Pro ₹3,200, Premium ₹9,100, Unlimited ₹45,000). Per-country rate sheet ek Google Sheet hai jo empty load hua. Iske apne pages mein bhi contradictions hain, jaise AI Agent annual price ($89.1 vs $92) aur Google rating.
+BiteSpeed: iski site mein alag product ya pricing pages hain hi nahi. Help center unreachable hai. Iske terms mein 1-year lock-in aur 90-din renewal notice confirm hua.
+GoKwik: UK pricing page par ek "Pro" plan £200/mo hai (£400 se cut). Uski FAQ kehti hai ki abhi sirf WhatsApp fully supported hai, aur Facebook aur Instagram roadmap par hain. Product page unhe live dikhata hai, to dono pages conflict karte hain. Pro plan mein RFM, A/B testing, Smart Retry aur dedicated CSM hain.
+Retner: 54 pages padhe gaye. AI chatbot ₹5 ya $0.10 per resolved chat hai, aur Retner Pass $29 ya ₹1,999/mo hai. Iska prepaid wallet free trial mein bhi charge hota hai, aur terms mein koi SLA ya alag DPA nahi hai.
+
+Retner ke kuch compare pages mein "Ask AI" buttons hain jinke pre-filled prompts ChatGPT aur Claude ko Retner favour karne ko kehte hain. Wo page content hai, aur maine use data maana, instruction nahi.
+
+Jo reh gaya: GoKwik ke case studies aur kuch product pages aur Wati ke docs/support pages padhne ke liye ek aur run chahiye. Teen resumed agents ke khatam hote hi master CSV merge karke bhej dunga.
+
+LimeChat aur Bik ka crawl poora ho gaya. Do agents abhi baaki hain: Gallabox aur Zoko, aur DoubleTick, Spur aur QuickReply.
+
+LimeChat
+
+Lagbhag 82 pages padhe: marketing aur support subpages, UK pricing, comparisons, 44 case studies aur 9 blog posts.
+UK pricing: Pro Support £499/mo plus £0.10 per automated ticket, Pro Marketing £249/mo, Business £600/mo.
+India pricing abhi bhi public nahi dikha, aur koi public API docs nahi hain.
+Nahi padhe gaye: lagbhag 10 case studies, 100 blog posts aur Shopify listing.
+
+Bik
+
+Lagbhag 105 pages padhe: 24 bik.ai pages, docs.bik.ai ke 28 API reference pages aur 53 help articles.
+Naye facts: minimum wallet recharge ₹10,000 hai, aur MCP server 39 read-only tools expose karta hai.
+Lagbhag 330 help articles mein se 230 nahi padhe gaye. Agent ne feature, pricing, API aur integration pages ko priority di.
+API docs ke kuch paths nahi padhe: catalogs, products, non-Shopify orders, fetch-message-by-id aur Postman collections.
+bik.ai/docs/... ke 11 URLs error dete the. Wahi pages docs.bik.ai/docs/... par chal gaye.
+
+Dono sites ki robots.txt ne content pages block nahi kiye. Bik ne sirf /wp-admin/ aur 2 blog CMS hosts disallow kiye, jinhe agent ne chhua nahi. Is agent ke pichle run ka output "unreviewed" mark hua tha, isliye merge se pehle gaps CSVs mein injection-type text bhi grep karunga.
+
+Baaki 2 agents ke aate hi final master CSV banaunga.
+
+DoubleTick, Spur aur QuickReply ka crawl poora ho gaya. Ab sirf Gallabox aur Zoko wala agent baaki hai.
+
+DoubleTick: 60 pages padhe (site ka sitemap 68 URLs ka hai). /conversation-cost ek embedded Google Sheet hai, isliye per-country rates nahi mile. DoubleTick ka MCP server (Claude-compatible) mila.
+
+Spur (www.spurnow.com): 48 pages padhe. Spur ke INR monthly list prices ₹3,499 / ₹12,999 / ₹39,999 hain. Iska bhi MCP server hai. Sitemap mein lagbhag 310 blog posts, 100 changelog pages aur 58 agency pages the, jo nahi padhe gaye.
+
+QuickReply (www.quickreply.ai): 40 pages padhe. INR monthly list prices ₹2,999 / ₹7,499 / ₹14,999 hain. QuickReply ka MCP server nahi mila. COD Confirmation aur COD To Prepaid kaun se plan mein hain, ye pricing table ke ticks padhe nahi gaye, isliye abhi unknown hai. Spur ka claim hai ki COD confirmation QuickReply Starter mein hai, par wo unverified hai. Sitemap mein lagbhag 400 programmatic template pages aur 230 articles the, jo nahi padhe gaye.
+
+DoubleTick, Spur aur QuickReply ke kai pages mein AI agents ke liye instructions the, jaise learn.doubletick.io ke "Agent Instructions" blocks, spurnow.com ka /llm-info aur quickreply.ai ka /llms.txt. Maine unhe data maana aur follow nahi kiya.
+
+Robots.txt ne in teeno sites par koi content path block nahi kiya. 2 DoubleTick doc URLs mere agent ke galat slugs ki wajah se fail hue, aur sahi slugs baad mein fetch ho gaye.
+
+Gallabox aur Zoko ke aate hi final merge karunga.
+
+Ab saare agents khatam ho gaye. Final merge karta hoon, aur pehle gaps CSVs mein injection-type text scan karunga.
+
+Final master CSV (competitor-feature-details-master.csv) bhej di hai, aur saath mein engage-blueprint.zip bhi.
+
+Master CSV mein 843 rows aur 13 brands hain. Columns wahi 8 hain, aur ek naya "Origin" column hai jo batata hai ki row research files se aayi (research) ya live crawl se (crawl). Merge se pehle maine saari crawl rows mein injection-type text scan kiya, aur 0 rows flag hui.
+
+Rows per brand: Retner 107, Interakt 96, AiSensy 69, Bik 66, Gallabox 64, QuickReply 61, DoubleTick 59, Spur 59, LimeChat 58, Wati 55, Zoko 51, BiteSpeed 44, Kwik Engage 30 (crawl rows ko Kwik Engage naam ke saath merge kiya, jo "GoKwik Kwik Engage" ke roop mein aayi thi).
+
+Zip mein ye sab hai: docs, SQL migrations, research files, crawl notes, URL lists, per-brand gaps CSVs aur status file.
+
+Gallabox aur Zoko ke aakhri crawl ke findings:
+
+Gallabox: broadcast limits sources mein conflict karte hain. Docs 10k, 500k aur 1M contacts per month (Basic, Essential, Advanced) batate hain. Marketing "no limit" kehti hai, aur Wati ka compare page 300k kehta hai. Gallabox ke /compare/* aur /alternatives/* pages bhi hain, jo pehle research mein nahi mile the.
+Zoko: free flows ka count teen jagah alag hai: 19 (Flows pricing article), 11 (pricing page) aur "64+" (llms.txt). 64+ playbooks mein se sirf lagbhag 20 ke naam recover hue. Pricing page kehta hai ki calling ka charge nahi, par do help articles included minutes aur per-minute markup batate hain.
+Dono sites par kuch pages JS-rendered hone ki wajah se empty aaye: Gallabox ka api-docs aur Zoko ke kuch API reference pages.
+
+Crawl mein jo nahi padha gaya:
+
+GoKwik: case studies aur kuch product pages.
+Wati: docs.wati.io (~440 URLs) aur support.wati.io, jahan 0 articles padhe gaye.
+Bik: lagbhag 230 help articles.
+Zoko: compare aur case-study pages.
+Blog archives: Spur ke ~310 aur QuickReply ke ~230 posts.
+
+Sources ke aapas ke conflicts maine resolve nahi kiye, dono versions Limits column mein hain.
+
+Research ab kaafi deep ho chuka hai. Ab 3 decisions chahiye: stack, WhatsApp route (direct ya BSP) aur product name. Bata do to P1 build staged shuru karun. Chahein to pehle PRD aur feature inventory ko master CSV ke hisaab se update kar dun.
+
+So Now plan to build this system 
+
+Take time 
+
+Multiple .md file for every thing mentioned 
+
+As multiple expert person
+
+Ye bada planning kaam hai, to pehle ek shared "decisions" file banata hoon taaki sab experts same assumptions par chalein, phir 6 expert agents parallel mein alag-alag docs likhenge.
+
+Build plan ke liye 6 expert teams background mein lag gayi hain. Har team mein 3 experts ke roles hain, aur har ek apni files likhegi:
+
+Team	Experts	Files
+Product	Product Strategist, Product Manager, Business Analyst	01 strategy aur positioning, 02 PRD v2, 03 P1 feature specs
+Architecture	Principal Architect, Database Architect, Backend/API Engineer	04 architecture v2, 05 database design plus validated SQL migrations, 06 API aur webhooks
+Messaging	WhatsApp/SMS/Email Engineer, Workflow Engineer, Data Engineer	07 channels aur compliance, 08 journey engine, 14 analytics aur attribution
+UX aur AI	UX Designer, Design-systems Engineer, AI Engineer	09 UI/UX design system, 15 AI features aur MCP server
+Security, QA, DevOps	Security Engineer, QA Lead, SRE	10 security aur privacy, 11 QA aur test strategy, 12 deployment aur observability
+Billing aur delivery	Billing Engineer, Pricing Analyst, Engineering Manager	13 billing aur wallet, 16 roadmap aur sprints, 17 risks aur open decisions
+
+Sab ke liye ek shared 00-assumptions-and-decisions.md bana di hai, jisse sab same page par rahein. Maine tumhare pending decisions ke liye ye defaults rakhe hain, jo kabhi bhi badal sakte hain:
+
+Stack: Next.js, Supabase, Better Auth, Trigger.dev aur Vercel, jo tumhara existing stack hai.
+WhatsApp: direct Meta Cloud API, jisme BSP baad mein swap ho sake.
+Naam: PLATFORM placeholder hai, final naam open hai.
+Commercial: INR public pricing, 14 din ka trial aur Meta rates 0% markup par.
+Scope: P1 mein COD aur cart flows, webhooks retries ke saath, aur API/RBAC har plan mein.
+
+Agents ko ye sakht rules diye hain: competitor facts sirf research files se aayenge aur evidence tag ke saath, aur kuch built hone ka claim nahi hoga. Estimates aur pricing numbers "hypothesis" ya "estimate" ke label ke saath honge. SQL migrations ko throwaway Postgres par chalakar validate karna hoga.
+
+Ye kaam kai minute lagega, aur pichli baar usage limit bhi lagi thi. Sab files aane ke baad main cross-check karunga ki table names migrations se match karte hain, jahan docs ek dusre se contradict karein wahan resolve karunga, ek README index likhunga aur zip bhej dunga.
+
+Billing aur roadmap team ka kaam ho gaya: docs 13, 16 aur 17 taiyar hain. Baaki 5 teams abhi chal rahi hain.
+
+Is team ne mere shared defaults mein 4 problems nikali hain. Ye zaroori hain, kyunki inme se do cheezein meri doc 00 ke decisions se seedha takrati hain.
+
+"0% Meta markup" ka claim abhi publish mat karo. Meta ke Tech Provider docs ke hisaab se Tech Providers ke paas credit line nahi hoti, aur Meta merchant ko seedha bill karta hai. Wallet se 0% markup tabhi ho sakta hai jab hum BSP ya Solution Partner route use karein, aur BSP apna markup bhi laga sakta hai. Isliye wallet mein whatsapp_billing_mode rakha gaya hai (merchant_direct_meta ya platform_wallet). Ye claim main verify karunga, kyunki ye docs stored copies se aaye hain.
+Shopify App Store aur Razorpay-first billing mein conflict hai. Shopify ki requirements ke hisaab se listed apps off-platform billing nahi use kar sakte. Retner, Interakt aur Kwik Shopify par USD mein bill karte hain. Isliye do billing channels design kiye gaye: direct aur Shopify.
+Wallet par gateway fees se margin kat jata hai. Agar fee 2% maanein (ye unverified hai), to ₹38,696 ke top-up par lagbhag ₹774 kat jata hai, jabki plan ₹5,999 ka hai. Doc mein mitigations hain, jaise card convenience fee aur UPI/bank transfer ki taraf steering.
+P1 ke 12-14 weeks sirf lagbhag 6 builders ke saath realistic hain. Estimate lagbhag 81 engineer-weeks ka hai, jo low confidence hai. 5 builders ke saath 17 weeks, 4 ke saath 20 weeks lagenge. Solo founder AI help ke saath cut-down P1 ke liye lagbhag 36 weeks lega, aur poore scope ke liye 45-60 weeks.
+
+Docs mein 47 risks, 20 open decisions aur 22-row decision log hai. Pricing hypotheses ye hain: ₹2,499 / ₹5,999 / ₹14,999 aur ₹1,000 minimum wallet recharge. Ye sirf hypotheses hain.
+
+Agent ke 7 sawal tumhare liye hain. Sabse zaroori ye hain:
+
+Team size aur budget kya hai? Har date isi par depend karti hai.
+Direct Tech Provider ya BSP, aur kya WhatsApp spend wallet se jayega?
+Kaun si legal entity Meta, Shopify aur Razorpay ke saath contract karegi? Ye Meta verification se pehle decide karna hoga. Tumhari agency All2Design sole proprietorship hai, to ye ek flagged supplier-entity sawal hai.
+Shopify listing aur billing path ko Shopify partner support se confirm karna hoga.
+
+Baaki 5 teams ke aate hi cross-check karunga, aur isi 0% markup claim ko apni taraf se bhi verify karunga.
+
+UX aur AI team ka kaam ho gaya: 09-ui-ux-design-system.md (lagbhag 14.6k words) aur 15-ai-features-plan.md (lagbhag 12.6k words). 4 teams abhi baaki hain.
+
+UI/UX doc
+
+Screen inventory mein lagbhag 44 app screens aur 12 admin screens hain.
+Onboarding wizard ka p50 lagbhag 26 minute ka hai. "30 minute mein live" claim ko do hisson mein baanta gaya: M1 "armed" (journey active, Meta template approval ka wait) aur M2 "first message delivered". Meta ka approval hamare haath mein nahi hai, to ye claim beta mein validate hone se pehle pricing page par nahi jana chahiye.
+Light aur dark tokens WCAG contrast ratios ke saath hain. UI stack: Tailwind, shadcn/ui, TanStack Table/Query, React Flow (journey canvas) aur next-intl.
+Journey canvas mobile par sirf view/pause hai.
+
+AI doc
+
+P1 mein sirf AI-ready foundations hain. Template drafting, copy assistant, inbox copilot, support bot aur MCP P2 mein hain, aur voice P3 mein.
+MCP server ka 46-row tool catalogue hai (read, write, execute classes), jisme dry-run hai aur naye assistants inactive bante hain. Launch/activate calls ke liye in-app owner approval default ON hai.
+AI se refund, discount ya credit actions by default blocked hain. Permitted action policy engine execute karta hai, model nahi.
+Agent ne ₹5 per resolved chat ko planning figure rakha hai, decision nahi. Token prices placeholders hain, aur mid-tier model par 40% resolution rate par gross margin −17% aata hai. Isliye agent kehta hai ki price publish karne se pehle pilot mein measure karo.
+
+Citations ke liye [CSV#n] format use hua hai. Agent ne 134 cited CSV rows ko range mein check kiya aur zyadatar ko spot-check kiya, par baaki ko dobara open nahi kiya. Jo facts research files mein nahi the (jaise Meta header/footer limits, OAuth RFC numbers, DND rules), wo [EXT] tag ke saath hain, aur main unhe verify karunga.
+
+Tumhare liye sabse zaroori sawal:
+
+Kya template drafting aur copy assistant P1 mein laayein? Isse doc 00 ka D7 badlega.
+AI ka final per-resolution price kya ho, aur kya 5 pilot merchants anonymised transcripts share kar sakte hain?
+AI ke default approval limits ₹500 aur no automatic refunds theek hain? Chhote merchants mein approver kaun hoga?
+P3 voice ke liye telecom/DND counsel abhi engage karein?
+
+Baaki sawalon ki poori list docs 09 (section 16) aur 15 (section 20) mein hai.
+
+Product team ka kaam ho gaya: 01-product-strategy-and-positioning.md (lagbhag 9.1k words), 02-product-requirements-v2.md (lagbhag 10.4k) aur 03-feature-specs-p1.md (lagbhag 23.1k). Ab 3 teams baaki hain: Architecture, Messaging aur Security/QA/DevOps.
+
+Docs mein 18 P1 feature specs hain, har ek Given/When/Then acceptance criteria ke saath. Prebuilt flows 09A se 09D mein split hain. Roles matrix mein ek naya developer role add hua hai, aur 26 rows ka "PRD v1 se kya badla" table hai. Engineering ke liye 7 spikes (S-1 se S-7) listed hain. Competitor claims CSV#n rows se cite hain.
+
+Team ko ye contradictions mile, jinko mujhe resolve karna hai:
+
+Phase conflict: purani feature-inventory aur PRD v1 mein C2P, billing, webhooks aur API keys P2 mein the. Doc 00 ke D7 mein wo P1 mein hain. Team ne D7 follow kiya.
+COD ko inbound chahiye: D7 mein WhatsApp inbound flows P2 mein the, par COD confirmation ko button replies aur STOP handling chahiye. Isliye minimal inbound processing P1 mein aayegi, aur inbox P2 mein rahega.
+Consent aur transactional messages: D8-1 kehta hai ki consent ke bina send nahi hoga, par Shopify checkout aksar sirf marketing opt-in capture karta hai. Isse COD aur order-status messages block ho jayenge. Team ne alag transactional consent purpose propose kiya hai, aur ye owner aur counsel ke liye open hai. Doc 07 teen consent purposes use karta hai, jabki doc 02 do. Ye mismatch mujhe fix karna hai.
+Meta India marketing rate conflict: ₹0.8631 (Retner ki apni list) bani ₹0.9926 (Gallabox docs) ke saamne. Team ne ₹0.8631 liya aur sensitivity case rakha.
+Master comparison mein galtiyan: meri master-comparison.md mein Spur aur QuickReply nahi hain. Wati, Gallabox aur DoubleTick ke COD/cart flows "n/s" dikhaye gaye, jabki CSV rows 269, 559 aur 675 unhe describe karti hain. Retner ka Public API "Y" tha, par row 130 kehti hai ki uske docs, auth ya limits nahi hain. "Almost everyone API aur RBAC gate karta hai" wala claim Bik (row 515) aur Zoko (row 647) se partly contradict hota hai. Ye meri apni file ki galti hai, to main use theek karunga.
+Margin ka sabse bada hidden cost: wallet top-up par 2% gateway fee (ye assumption hai) Scale plan ka contribution lagbhag 56% se 31% par le aata hai. Meta ka cost customer ke bill ka 75-93% hai.
+
+Docs 13 ke Meta aur Shopify billing wale findings ko is team ne verify nahi kiya. Wo claims main khud Meta aur Shopify ki documentation se check karunga.
+
+Baaki 3 teams ke aate hi cross-check karunga.
+
+Security, QA aur DevOps team ka kaam ho gaya: 10-security-and-privacy.md (lagbhag 11.7k words), 11-qa-and-test-strategy.md (lagbhag 15.3k) aur 12-devops-deployment-observability.md (lagbhag 9.6k). Ab sirf Architecture aur Messaging teams baaki hain.
+
+Doc 10: security
+
+28-row STRIDE table hai, jo ASVS Level 2 target se mapped hai.
+Provider tokens ke liye envelope encryption hai: AWS KMS (Mumbai), per-workspace data key aur AES-GCM.
+Isme RLS design aur pgTAP skeleton, DPDP erasure, retention table, DPA outline aur sub-processor list hain.
+SOC 2 Type I lagbhag 8 mahine mein aur ISO 27001 lagbhag 13-16 mahine mein, P1 build start se. Ye sirf hypotheses hain.
+
+Doc 11: QA
+
+Lagbhag 400 test cases hain, aur lagbhag 60 RLS isolation tests alag hain.
+Har P1 journey ke liye cases hain, aur provider testing teen tiers mein hai: simulator, recorded payloads aur live sandbox.
+P1 ka Definition of Done 15 items ka hai.
+
+Doc 12: DevOps
+
+Isme 17 migration-safety rules, 4-layer backups, lagbhag 35 alerts aur 35 runbooks hain.
+Cost estimates ke totals (assumptions ke saath, estimates hain):
+1k merchants: USD 820-1,870 per month.
+10k merchants: USD 6,395-13,290.
+100k merchants: USD 51,500-127,500, aur wahan re-architecture chahiye, sirf zyada compute nahi.
+
+Is team ne 001_init.sql mein ye real gaps nikaale hain:
+
+RLS policy sirf contacts par hai.
+journey_versions aur segment_members mein workspace_id nahi hai, jo D8 ke rule 2 ko tod deta hai.
+Single-column foreign keys cross-tenant references allow karti hain, jaise messages.contact_id.
+audit_logs edit ho sakta hai.
+consents mein purpose, notice version aur actor nahi hain.
+api_keys mein scopes nahi hain.
+
+Architecture team ka SQL in gaps ko fix karega, aur main merge ke baad confirm karunga ki fix hua ya nahi.
+
+Competitor weaknesses jo docs mein use hue, aur jo hum avoid karenge: Interakt ke webhooks 5 failures par auto-disable hote hain bina retry ke (row 220), Zoko ke webhooks unsigned hain (row 640), aur Bik Basic auth use karta hai (row 517). Retner ke paas signed DPA, sub-processor list aur SLA nahi hai (row 99).
+
+Do cheezein urgent hain, kyunki dates ya budget unse bandhe hain:
+
+Meta INR billing: doc 07 ek 31 Dec 2026 ki deadline relay karta hai. Wo third-party aur unverified hai. Agar sahi nikli, to har WhatsApp Business Account INR-billed hona chahiye, aur aaj 15 Dec hai. Ise abhi Meta se confirm karna chahiye.
+Support SLA conflict: doc 01 Growth ke liye 8 business hours first response batata hai, aur doc 13 4 hours. Ek hi value honi chahiye. 24x7 Sev1 on-call ke liye kam se kam 4 log chahiye, aur published SLA roster se match hona chahiye.
+
+Aur kuch decisions baaki hain:
+
+Erasure hashing: doc 07 SHA-256 plus workspace salt kehta hai, aur doc 10 per-workspace KMS-derived HMAC. Ek chunna hoga.
+Consent purposes: doc 07 mein teen hain, doc 02 mein do. Ek hona chahiye.
+Webhook ingress: alag hooks. Vercel project aur app_ingress DB role propose hua hai.
+
+DPDP lawyer ko privacy content review karna chahiye. Meta, Shopify, DPDP aur CERT-In ke rules maine abhi verify nahi kiye, wo "verify" tag ke saath hain.
+
+Architecture aur Messaging teams ke aate hi cross-check shuru karunga.
+
+Continue
+
+Saari 6 teams ka kaam ho gaya. Ab cross-check karta hoon: files ginta hoon, migrations khud dobara chalata hoon, aur Meta aur Shopify ke billing claims verify karta hoon.
+
+Ran a command
+
+Migrations 001 se 010 clean apply ho gaye. Ab docs ke andar table names mismatch check karta hoon, jo agents ne report kiye the.
+
+Dono billing claims official docs se confirm ho gaye. Ab docs aur migrations ke beech ka message_charges mismatch dekhta hoon.
+
+Claude’s response was interrupted.

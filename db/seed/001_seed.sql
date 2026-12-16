@@ -1,0 +1,1382 @@
+-- 001_seed.sql — global catalogue rows only (no tenant data).
+-- All prices and limits are HYPOTHESIS (doc 00 §5). Plans differ by volume, not by
+-- locking API / webhooks / RBAC. USD (Shopify Billing) prices are not decided -> null.
+
+begin;
+
+-- ---------------------------------------------------------------------------
+-- roles
+-- ---------------------------------------------------------------------------
+insert into roles (role, label, description, permissions, sort_order) values
+ ('owner',     'Owner',     'Full control incl. billing, deletion and ownership transfer', array['*'], 1),
+ ('admin',     'Admin',     'Everything except ownership transfer and workspace deletion',
+   array['workspace.manage','members.manage','billing.manage','channels.manage','campaigns.*','journeys.*',
+         'contacts.*','templates.*','analytics.read','developer.*','audit.read'], 2),
+ ('marketer',  'Marketer',  'Campaigns, journeys, templates, segments, contacts',
+   array['campaigns.*','journeys.*','templates.*','segments.*','contacts.read','contacts.write','analytics.read'], 3),
+ ('analyst',   'Analyst',   'Read-only analytics and exports',
+   array['analytics.read','contacts.read','campaigns.read','journeys.read'], 4),
+ ('support',   'Support',   'Contacts and consent handling (inbox in P2)',
+   array['contacts.read','contacts.write','consents.write','messages.read'], 5),
+ ('developer', 'Developer', 'API keys and webhooks',
+   array['developer.*','analytics.read','contacts.read'], 6)
+on conflict (role) do update set label = excluded.label, description = excluded.description,
+  permissions = excluded.permissions, sort_order = excluded.sort_order;
+
+-- ---------------------------------------------------------------------------
+-- plans (HYPOTHESIS). features = identical for all paid plans by design.
+-- ---------------------------------------------------------------------------
+insert into plans (code, name, price_inr_monthly, price_inr_annual_pm, price_usd_monthly, is_hypothesis,
+                   limits, features, is_public, sort_order) values
+ ('trial', '14-day trial', 0, null, null, true,
+  '{"trial_days":14,"contacts":1000,"mtu":500,"seats":3,"api_rpm":60,"webhook_endpoints":2,"active_journeys":10,"card_required":false}',
+  '{"api":true,"webhooks":true,"rbac":true,"journeys":true,"segments_rfm":true,"email":true}', true, 0),
+ ('starter', 'Starter', 2499, null, null, true,
+  '{"contacts":5000,"mtu":2500,"seats":3,"api_rpm":120,"webhook_endpoints":5,"active_journeys":25}',
+  '{"api":true,"webhooks":true,"rbac":true,"journeys":true,"segments_rfm":true,"email":true}', true, 1),
+ ('growth', 'Growth', 5999, null, null, true,
+  '{"contacts":25000,"mtu":10000,"seats":8,"api_rpm":300,"webhook_endpoints":10,"active_journeys":100}',
+  '{"api":true,"webhooks":true,"rbac":true,"journeys":true,"segments_rfm":true,"email":true}', true, 2),
+ ('scale', 'Scale', 14999, null, null, true,
+  '{"contacts":100000,"mtu":50000,"seats":20,"api_rpm":600,"webhook_endpoints":25,"active_journeys":500}',
+  '{"api":true,"webhooks":true,"rbac":true,"journeys":true,"segments_rfm":true,"email":true}', true, 3),
+ ('enterprise', 'Enterprise', null, null, null, true,
+  '{"contacts":null,"mtu":null,"seats":null,"api_rpm":1200,"webhook_endpoints":100,"active_journeys":null,"custom":true}',
+  '{"api":true,"webhooks":true,"rbac":true,"journeys":true,"segments_rfm":true,"email":true,"sso":true}', true, 4)
+on conflict (code) do update set name = excluded.name, price_inr_monthly = excluded.price_inr_monthly,
+  limits = excluded.limits, features = excluded.features, is_hypothesis = excluded.is_hypothesis,
+  sort_order = excluded.sort_order;
+
+-- ---------------------------------------------------------------------------
+-- feature flags (P2 features default off)
+-- ---------------------------------------------------------------------------
+insert into feature_flags (key, description, enabled_globally) values
+ ('channel.sms',            'SMS via DLT aggregator (P2)', false),
+ ('inbox.shared',           'Shared inbox UI (P2)', false),
+ ('ai.copy_assistant',      'AI template/copy assistant (P2)', false),
+ ('whatsapp.platform_wallet','BSP platform_wallet billing mode (P3)', false),
+ ('journeys.browse_abandonment', 'Browse abandonment needs storefront pixel events', true)
+on conflict (key) do nothing;
+
+-- ---------------------------------------------------------------------------
+-- playbooks: P1 prebuilt journeys (doc 00 §4). Definitions are copied VERBATIM from
+-- docs/08-journey-engine.md §8.1–8.6 (journey engine team owns the schema, schema_version 1.0).
+-- Node types incl. commerce_action are checked by app.journey_node_types() (011).
+-- Template keys are playbook template keys; the merchant maps/creates real templates on clone.
+-- ---------------------------------------------------------------------------
+insert into playbooks (key, name, description, category, phase, trigger_type, default_definition, required_templates)
+values
+('abandoned_cart_3_step', 'Abandoned cart recovery (1/2/3)',
+ 'Three reminders: 30 min after abandonment, then 24 h and 72 h. Exits when an order is placed.',
+ 'cart_recovery', 'P1', 'checkout_abandoned',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "checkout_abandoned",
+  "abandon_after": "PT30M",
+  "filters": {
+   "op": "and",
+   "rules": [
+    {
+     "field": "context.checkout.total",
+     "operator": "gt",
+     "value": 0
+    },
+    {
+     "field": "context.checkout.has_contact",
+     "operator": "is_true"
+    }
+   ]
+  }
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp",
+   "email"
+  ]
+ },
+ "reentry": {
+  "mode": "after_exit",
+  "cooldown": "P1D",
+  "on_retrigger_while_active": "update_context",
+  "entry_key": "checkout:{{event.checkout_id}}"
+ },
+ "goals": [
+  {
+   "id": "g_order",
+   "event": "order_created",
+   "match": {
+    "op": "and",
+    "rules": [
+     {
+      "field": "order.contact_id",
+      "operator": "eq",
+      "value": "{{enrollment.contact_id}}"
+     }
+    ]
+   },
+   "within": "P7D",
+   "action": "exit_enrollment",
+   "counts_as_conversion": true
+  },
+  {
+   "id": "g_checkout_done",
+   "event": "checkout_completed",
+   "action": "exit_enrollment",
+   "counts_as_conversion": true
+  }
+ ],
+ "nodes": [
+  {
+   "id": "n_cart1",
+   "type": "send_whatsapp",
+   "label": "Reminder 1 (30 min)",
+   "config": {
+    "template_key": "cart_reminder_1",
+    "variables": {
+     "1": {
+      "source": "contact.first_name",
+      "default": "there",
+      "transform": "title_case"
+     },
+     "2": {
+      "source": "context.checkout.first_item_title",
+      "default": "your items"
+     },
+     "btn_url_suffix": {
+      "source": "context.checkout.recovery_url",
+      "transform": "short_link"
+     }
+    },
+    "fallback": {
+     "on": [
+      "not_whatsapp_user",
+      "no_consent_whatsapp"
+     ],
+     "send_email_template_key": "email_cart_1"
+    },
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_wait2",
+   "type": "wait_delay",
+   "config": {
+    "duration": "P1D",
+    "relative_to": "enrollment_start"
+   }
+  },
+  {
+   "id": "n_cart2",
+   "type": "send_whatsapp",
+   "label": "Reminder 2 (24 h, optional offer)",
+   "config": {
+    "template_key": "cart_reminder_2_offer",
+    "variables": {
+     "1": {
+      "source": "contact.first_name",
+      "default": "there"
+     },
+     "2": {
+      "source": "workspace.settings.cart_offer_code",
+      "default": ""
+     },
+     "btn_url_suffix": {
+      "source": "context.checkout.recovery_url",
+      "transform": "short_link"
+     }
+    },
+    "fallback": {
+     "on": [
+      "not_whatsapp_user",
+      "no_consent_whatsapp"
+     ],
+     "send_email_template_key": "email_cart_2"
+    },
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_wait3",
+   "type": "wait_delay",
+   "config": {
+    "duration": "P3D",
+    "relative_to": "enrollment_start"
+   }
+  },
+  {
+   "id": "n_cart3",
+   "type": "send_whatsapp",
+   "label": "Reminder 3 (72 h, last call)",
+   "config": {
+    "template_key": "cart_reminder_3_last",
+    "variables": {
+     "1": {
+      "source": "contact.first_name",
+      "default": "there"
+     },
+     "btn_url_suffix": {
+      "source": "context.checkout.recovery_url",
+      "transform": "short_link"
+     }
+    },
+    "fallback": {
+     "on": [
+      "not_whatsapp_user",
+      "no_consent_whatsapp"
+     ],
+     "send_email_template_key": "email_cart_3"
+    },
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_tag",
+   "type": "update_contact",
+   "config": {
+    "add_tags": [
+     "cart_sequence_completed"
+    ]
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {
+    "reason": "sequence_completed"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_cart1"
+  },
+  {
+   "from": "n_cart1",
+   "to": "n_wait2"
+  },
+  {
+   "from": "n_wait2",
+   "to": "n_cart2"
+  },
+  {
+   "from": "n_cart2",
+   "to": "n_wait3"
+  },
+  {
+   "from": "n_wait3",
+   "to": "n_cart3"
+  },
+  {
+   "from": "n_cart3",
+   "to": "n_tag"
+  },
+  {
+   "from": "n_tag",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P7D",
+  "conversion_window": "P1D"
+ }
+}$j$::jsonb,
+ '[{"key": "cart_reminder_1", "channel": "whatsapp"}, {"key": "email_cart_1", "channel": "email"}, {"key": "cart_reminder_2_offer", "channel": "whatsapp"}, {"key": "email_cart_2", "channel": "email"}, {"key": "cart_reminder_3_last", "channel": "whatsapp"}, {"key": "email_cart_3", "channel": "email"}]'::jsonb),
+
+('cod_confirmation', 'COD order confirmation',
+ 'Asks the buyer to confirm or cancel a cash-on-delivery order with buttons; reminder; tags the order (commerce_action); cancel only with merchant opt-in.',
+ 'cod', 'P1', 'order_cod_created',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "order_cod_created",
+  "filters": {
+   "op": "and",
+   "rules": [
+    {
+     "field": "order.financial_status",
+     "operator": "in",
+     "value": [
+      "pending"
+     ]
+    }
+   ]
+  }
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "order:{{event.order_id}}"
+ },
+ "goals": [
+  {
+   "id": "g_cancelled",
+   "event": "custom_event",
+   "match": {
+    "op": "and",
+    "rules": [
+     {
+      "field": "event.name",
+      "operator": "eq",
+      "value": "order_cancelled"
+     }
+    ]
+   },
+   "action": "exit_enrollment",
+   "counts_as_conversion": false
+  },
+  {
+   "id": "g_paid",
+   "event": "order_paid",
+   "action": "exit_enrollment",
+   "counts_as_conversion": false
+  }
+ ],
+ "nodes": [
+  {
+   "id": "n_ask",
+   "type": "send_whatsapp",
+   "label": "Ask to confirm COD",
+   "config": {
+    "template_key": "cod_confirm",
+    "variables": {
+     "1": {
+      "source": "contact.first_name",
+      "default": "there"
+     },
+     "2": {
+      "source": "context.order.name"
+     },
+     "3": {
+      "source": "context.order.total",
+      "transform": "currency_inr"
+     }
+    },
+    "button_payloads": {
+     "0": "confirm",
+     "1": "cancel",
+     "2": "change_address"
+    },
+    "max_delay": "PT10H"
+   }
+  },
+  {
+   "id": "n_wait1",
+   "type": "wait_until_event",
+   "config": {
+    "event": "button_reply",
+    "timeout": "PT12H",
+    "choices": [
+     {
+      "id": "confirm",
+      "payloads": [
+       "confirm"
+      ],
+      "text_intents": [
+       "yes",
+       "haan",
+       "ha",
+       "confirm",
+       "ok",
+       "1"
+      ]
+     },
+     {
+      "id": "cancel",
+      "payloads": [
+       "cancel"
+      ],
+      "text_intents": [
+       "no",
+       "nahi",
+       "cancel",
+       "2"
+      ]
+     },
+     {
+      "id": "change_address",
+      "payloads": [
+       "change_address"
+      ],
+      "text_intents": [
+       "address",
+       "pata"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "n_remind",
+   "type": "send_whatsapp",
+   "label": "Reminder after 12 h",
+   "config": {
+    "template_key": "cod_confirm_reminder",
+    "variables": {
+     "1": {
+      "source": "context.order.name"
+     }
+    },
+    "button_payloads": {
+     "0": "confirm",
+     "1": "cancel",
+     "2": "change_address"
+    }
+   }
+  },
+  {
+   "id": "n_wait2",
+   "type": "wait_until_event",
+   "config": {
+    "event": "button_reply",
+    "timeout": "PT12H",
+    "choices": [
+     {
+      "id": "confirm",
+      "payloads": [
+       "confirm"
+      ],
+      "text_intents": [
+       "yes",
+       "haan",
+       "confirm",
+       "1"
+      ]
+     },
+     {
+      "id": "cancel",
+      "payloads": [
+       "cancel"
+      ],
+      "text_intents": [
+       "no",
+       "nahi",
+       "cancel",
+       "2"
+      ]
+     },
+     {
+      "id": "change_address",
+      "payloads": [
+       "change_address"
+      ],
+      "text_intents": [
+       "address",
+       "pata"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "n_tag_confirmed",
+   "type": "commerce_action",
+   "config": {
+    "action": "add_order_tag",
+    "value": "cod_confirmed"
+   }
+  },
+  {
+   "id": "n_ack_confirmed",
+   "type": "send_whatsapp",
+   "label": "Session ack (free-form inside window)",
+   "config": {
+    "template_key": "session:cod_confirmed_ack"
+   }
+  },
+  {
+   "id": "n_tag_cancel_req",
+   "type": "commerce_action",
+   "config": {
+    "action": "add_order_tag",
+    "value": "cod_cancel_requested"
+   }
+  },
+  {
+   "id": "n_cancel_hook",
+   "type": "webhook_call",
+   "config": {
+    "webhook_endpoint_id": "{{workspace.settings.cod_cancel_endpoint}}",
+    "method": "POST",
+    "body_template": {
+     "order_id": "{{context.order.id}}",
+     "reason": "customer_cancelled_via_whatsapp"
+    },
+    "on_failure": "continue"
+   }
+  },
+  {
+   "id": "n_ack_cancel",
+   "type": "send_whatsapp",
+   "config": {
+    "template_key": "session:cod_cancel_ack"
+   }
+  },
+  {
+   "id": "n_tag_addr",
+   "type": "commerce_action",
+   "config": {
+    "action": "add_order_tag",
+    "value": "cod_address_change"
+   }
+  },
+  {
+   "id": "n_ack_addr",
+   "type": "send_whatsapp",
+   "config": {
+    "template_key": "session:cod_address_ack"
+   }
+  },
+  {
+   "id": "n_tag_noreply",
+   "type": "commerce_action",
+   "config": {
+    "action": "add_order_tag",
+    "value": "cod_unconfirmed"
+   }
+  },
+  {
+   "id": "n_to_prepaid",
+   "type": "condition",
+   "label": "Offer prepaid after confirm?",
+   "config": {
+    "if": {
+     "op": "and",
+     "rules": [
+      {
+       "field": "workspace.settings.cod_to_prepaid_after_confirm",
+       "operator": "is_true"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "n_emit",
+   "type": "update_contact",
+   "config": {
+    "set_attributes": {
+     "last_cod_confirmed_order": "{{context.order.id}}"
+    }
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_ask"
+  },
+  {
+   "from": "n_ask",
+   "to": "n_wait1"
+  },
+  {
+   "from": "n_wait1",
+   "to": "n_tag_confirmed",
+   "port": "choice:confirm"
+  },
+  {
+   "from": "n_wait1",
+   "to": "n_tag_cancel_req",
+   "port": "choice:cancel"
+  },
+  {
+   "from": "n_wait1",
+   "to": "n_tag_addr",
+   "port": "choice:change_address"
+  },
+  {
+   "from": "n_wait1",
+   "to": "n_remind",
+   "port": "timeout"
+  },
+  {
+   "from": "n_remind",
+   "to": "n_wait2"
+  },
+  {
+   "from": "n_wait2",
+   "to": "n_tag_confirmed",
+   "port": "choice:confirm"
+  },
+  {
+   "from": "n_wait2",
+   "to": "n_tag_cancel_req",
+   "port": "choice:cancel"
+  },
+  {
+   "from": "n_wait2",
+   "to": "n_tag_addr",
+   "port": "choice:change_address"
+  },
+  {
+   "from": "n_wait2",
+   "to": "n_tag_noreply",
+   "port": "timeout"
+  },
+  {
+   "from": "n_tag_confirmed",
+   "to": "n_ack_confirmed"
+  },
+  {
+   "from": "n_ack_confirmed",
+   "to": "n_to_prepaid"
+  },
+  {
+   "from": "n_to_prepaid",
+   "to": "n_emit",
+   "port": "true"
+  },
+  {
+   "from": "n_to_prepaid",
+   "to": "n_exit",
+   "port": "false"
+  },
+  {
+   "from": "n_emit",
+   "to": "n_exit"
+  },
+  {
+   "from": "n_tag_cancel_req",
+   "to": "n_cancel_hook"
+  },
+  {
+   "from": "n_cancel_hook",
+   "to": "n_ack_cancel"
+  },
+  {
+   "from": "n_ack_cancel",
+   "to": "n_exit"
+  },
+  {
+   "from": "n_tag_addr",
+   "to": "n_ack_addr"
+  },
+  {
+   "from": "n_ack_addr",
+   "to": "n_exit"
+  },
+  {
+   "from": "n_tag_noreply",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": false,
+  "max_enrollment_age": "P3D"
+ }
+}$j$::jsonb,
+ '[{"key": "cod_confirm", "channel": "whatsapp"}, {"key": "cod_confirm_reminder", "channel": "whatsapp"}, {"key": "session:cod_confirmed_ack", "channel": "whatsapp"}, {"key": "session:cod_cancel_ack", "channel": "whatsapp"}, {"key": "session:cod_address_ack", "channel": "whatsapp"}]'::jsonb),
+
+('cod_to_prepaid', 'COD to prepaid nudge',
+ 'Offers a payment link to convert a COD order to prepaid; exits on payment.',
+ 'cod', 'P1', 'order_cod_created',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "order_cod_created",
+  "filters": {
+   "op": "and",
+   "rules": [
+    {
+     "field": "order.total",
+     "operator": "gte",
+     "value": 299
+    },
+    {
+     "field": "order.tags",
+     "operator": "not_contains",
+     "value": "no_prepaid_nudge"
+    }
+   ]
+  }
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "c2p:{{event.order_id}}"
+ },
+ "goals": [
+  {
+   "id": "g_paid",
+   "event": "payment_link_paid",
+   "match": {
+    "op": "and",
+    "rules": [
+     {
+      "field": "event.order_id",
+      "operator": "eq",
+      "value": "{{context.order.id}}"
+     }
+    ]
+   },
+   "action": "exit_enrollment",
+   "counts_as_conversion": true
+  },
+  {
+   "id": "g_fulfilled",
+   "event": "custom_event",
+   "match": {
+    "op": "and",
+    "rules": [
+     {
+      "field": "event.name",
+      "operator": "eq",
+      "value": "order_fulfilled"
+     }
+    ]
+   },
+   "action": "exit_enrollment",
+   "counts_as_conversion": false
+  }
+ ],
+ "nodes": [
+  {
+   "id": "n_wait_confirm",
+   "type": "wait_delay",
+   "config": {
+    "duration": "PT10M"
+   }
+  },
+  {
+   "id": "n_has_offer",
+   "type": "condition",
+   "config": {
+    "if": {
+     "op": "and",
+     "rules": [
+      {
+       "field": "workspace.settings.prepaid_incentive_enabled",
+       "operator": "is_true"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "n_link_offer",
+   "type": "webhook_call",
+   "label": "Create payment link (internal integration endpoint)",
+   "config": {
+    "webhook_endpoint_id": "internal:payment_link",
+    "method": "POST",
+    "body_template": {
+     "order_id": "{{context.order.id}}",
+     "amount_rule": "total_minus_incentive"
+    },
+    "save_response_to": "context.webhook.paylink",
+    "on_failure": "exit"
+   }
+  },
+  {
+   "id": "n_send_offer",
+   "type": "send_whatsapp",
+   "label": "Pay online and save (MARKETING)",
+   "config": {
+    "template_key": "cod_to_prepaid_link_offer",
+    "variables": {
+     "1": {
+      "source": "context.order.name"
+     },
+     "2": {
+      "source": "workspace.settings.prepaid_incentive_text"
+     },
+     "btn_url_suffix": {
+      "source": "context.webhook.paylink.url",
+      "transform": "short_link"
+     }
+    }
+   }
+  },
+  {
+   "id": "n_link_plain",
+   "type": "webhook_call",
+   "config": {
+    "webhook_endpoint_id": "internal:payment_link",
+    "method": "POST",
+    "body_template": {
+     "order_id": "{{context.order.id}}",
+     "amount_rule": "total"
+    },
+    "save_response_to": "context.webhook.paylink",
+    "on_failure": "exit"
+   }
+  },
+  {
+   "id": "n_send_plain",
+   "type": "send_whatsapp",
+   "label": "Pay online now (UTILITY)",
+   "config": {
+    "template_key": "cod_to_prepaid_link",
+    "variables": {
+     "1": {
+      "source": "context.order.name"
+     },
+     "btn_url_suffix": {
+      "source": "context.webhook.paylink.url",
+      "transform": "short_link"
+     }
+    }
+   }
+  },
+  {
+   "id": "n_wait_pay",
+   "type": "wait_until_event",
+   "config": {
+    "event": "payment_link_paid",
+    "timeout": "PT6H"
+   }
+  },
+  {
+   "id": "n_mark_paid",
+   "type": "commerce_action",
+   "config": {
+    "action": "add_order_tag",
+    "value": "converted_to_prepaid"
+   }
+  },
+  {
+   "id": "n_exit_paid",
+   "type": "exit",
+   "config": {
+    "reason": "converted"
+   }
+  },
+  {
+   "id": "n_exit_nopay",
+   "type": "exit",
+   "config": {
+    "reason": "stayed_cod"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_wait_confirm"
+  },
+  {
+   "from": "n_wait_confirm",
+   "to": "n_has_offer"
+  },
+  {
+   "from": "n_has_offer",
+   "to": "n_link_offer",
+   "port": "true"
+  },
+  {
+   "from": "n_has_offer",
+   "to": "n_link_plain",
+   "port": "false"
+  },
+  {
+   "from": "n_link_offer",
+   "to": "n_send_offer"
+  },
+  {
+   "from": "n_link_plain",
+   "to": "n_send_plain"
+  },
+  {
+   "from": "n_send_offer",
+   "to": "n_wait_pay"
+  },
+  {
+   "from": "n_send_plain",
+   "to": "n_wait_pay"
+  },
+  {
+   "from": "n_wait_pay",
+   "to": "n_mark_paid",
+   "port": "event"
+  },
+  {
+   "from": "n_wait_pay",
+   "to": "n_exit_nopay",
+   "port": "timeout"
+  },
+  {
+   "from": "n_mark_paid",
+   "to": "n_exit_paid"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P2D"
+ }
+}$j$::jsonb,
+ '[{"key": "cod_to_prepaid_link_offer", "channel": "whatsapp"}, {"key": "cod_to_prepaid_link", "channel": "whatsapp"}]'::jsonb),
+
+('welcome_series', 'Welcome series',
+ 'Welcome message after marketing opt-in, follow-up email if no order.',
+ 'lifecycle', 'P1', 'marketing_consent_granted',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "marketing_consent_granted"
+ },
+ "reentry": {
+  "mode": "never",
+  "entry_key": "contact:{{enrollment.contact_id}}"
+ },
+ "goals": [
+  {
+   "id": "g_first_order",
+   "event": "order_created",
+   "within": "P14D",
+   "action": "exit_enrollment",
+   "counts_as_conversion": true
+  }
+ ],
+ "nodes": [
+  {
+   "id": "n_w1",
+   "type": "send_whatsapp",
+   "label": "Welcome + offer",
+   "config": {
+    "template_key": "welcome_offer",
+    "variables": {
+     "1": {
+      "source": "contact.first_name",
+      "default": "there"
+     },
+     "2": {
+      "source": "workspace.settings.welcome_code",
+      "default": ""
+     },
+     "btn_url_suffix": {
+      "source": "workspace.store_url",
+      "transform": "short_link"
+     }
+    },
+    "fallback": {
+     "on": [
+      "not_whatsapp_user",
+      "no_consent_whatsapp"
+     ],
+     "send_email_template_key": "email_welcome"
+    },
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_wait",
+   "type": "wait_delay",
+   "config": {
+    "duration": "P3D"
+   }
+  },
+  {
+   "id": "n_ordered",
+   "type": "condition",
+   "config": {
+    "if": {
+     "op": "and",
+     "rules": [
+      {
+       "field": "contact.orders_count",
+       "operator": "gt",
+       "value": 0
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "n_w2",
+   "type": "send_email",
+   "label": "Bestsellers email",
+   "config": {
+    "email_template_key": "email_welcome_bestsellers",
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_tag",
+   "type": "update_contact",
+   "config": {
+    "add_tags": [
+     "welcomed"
+    ]
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_w1"
+  },
+  {
+   "from": "n_w1",
+   "to": "n_wait"
+  },
+  {
+   "from": "n_wait",
+   "to": "n_ordered"
+  },
+  {
+   "from": "n_ordered",
+   "to": "n_tag",
+   "port": "true"
+  },
+  {
+   "from": "n_ordered",
+   "to": "n_w2",
+   "port": "false"
+  },
+  {
+   "from": "n_w2",
+   "to": "n_tag"
+  },
+  {
+   "from": "n_tag",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P14D"
+ }
+}$j$::jsonb,
+ '[{"key": "welcome_offer", "channel": "whatsapp"}, {"key": "email_welcome", "channel": "email"}]'::jsonb),
+
+('browse_abandonment', 'Browse abandonment',
+ 'Reminds a known contact about a product they viewed. Needs storefront pixel events.',
+ 'cart_recovery', 'P1', 'product_viewed',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "product_viewed",
+  "filters": {
+   "op": "and",
+   "rules": [
+    {
+     "field": "context.contact.identified",
+     "operator": "is_true"
+    }
+   ]
+  }
+ },
+ "entry": {
+  "conditions": {
+   "op": "and",
+   "rules": [
+    {
+     "field": "contact.consent.marketing.whatsapp",
+     "operator": "eq",
+     "value": "granted"
+    }
+   ]
+  },
+  "require_channel_reachable": [
+   "whatsapp",
+   "email"
+  ]
+ },
+ "reentry": {
+  "mode": "after_exit",
+  "cooldown": "P7D",
+  "on_retrigger_while_active": "update_context",
+  "entry_key": "browse:{{enrollment.contact_id}}:{{event.date}}"
+ },
+ "goals": [
+  {
+   "id": "g_cart",
+   "event": "custom_event",
+   "match": {
+    "op": "and",
+    "rules": [
+     {
+      "field": "event.name",
+      "operator": "in",
+      "value": [
+       "cart_updated",
+       "checkout_started"
+      ]
+     }
+    ]
+   },
+   "action": "exit_enrollment",
+   "counts_as_conversion": false
+  },
+  {
+   "id": "g_order",
+   "event": "order_created",
+   "within": "P2D",
+   "action": "exit_enrollment",
+   "counts_as_conversion": true
+  }
+ ],
+ "nodes": [
+  {
+   "id": "n_wait",
+   "type": "wait_delay",
+   "config": {
+    "duration": "PT2H"
+   }
+  },
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Still thinking about it?",
+   "config": {
+    "template_key": "browse_reminder",
+    "variables": {
+     "1": {
+      "source": "contact.first_name",
+      "default": "there"
+     },
+     "2": {
+      "source": "context.last_viewed_product.title"
+     },
+     "btn_url_suffix": {
+      "source": "context.last_viewed_product.url",
+      "transform": "short_link"
+     }
+    },
+    "fallback": {
+     "on": [
+      "not_whatsapp_user",
+      "no_consent_whatsapp"
+     ],
+     "send_email_template_key": "email_browse"
+    },
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_wait"
+  },
+  {
+   "from": "n_wait",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P2D",
+  "conversion_window": "P1D"
+ }
+}$j$::jsonb,
+ '[{"key": "browse_reminder", "channel": "whatsapp"}, {"key": "email_browse", "channel": "email"}]'::jsonb),
+
+('order_status_updates', 'Order and shipping status',
+ 'Utility updates on fulfilment status changes (shipped, out for delivery, delivered).',
+ 'transactional', 'P1', 'fulfillment_status_changed',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "fulfillment_status_changed",
+  "filters": {
+   "op": "and",
+   "rules": [
+    {
+     "field": "event.shipment_status",
+     "operator": "in",
+     "value": [
+      "in_transit",
+      "out_for_delivery",
+      "delivered"
+     ]
+    }
+   ]
+  }
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "ful:{{event.fulfillment_id}}:{{event.shipment_status}}"
+ },
+ "goals": [],
+ "nodes": [
+  {
+   "id": "n_route",
+   "type": "condition",
+   "label": "Delivered?",
+   "config": {
+    "if": {
+     "op": "and",
+     "rules": [
+      {
+       "field": "event.shipment_status",
+       "operator": "eq",
+       "value": "delivered"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "n_ofd_check",
+   "type": "condition",
+   "label": "Out for delivery?",
+   "config": {
+    "if": {
+     "op": "and",
+     "rules": [
+      {
+       "field": "event.shipment_status",
+       "operator": "eq",
+       "value": "out_for_delivery"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "n_delivered",
+   "type": "send_whatsapp",
+   "config": {
+    "template_key": "order_delivered",
+    "variables": {
+     "1": {
+      "source": "context.order.name"
+     }
+    }
+   }
+  },
+  {
+   "id": "n_ofd",
+   "type": "send_whatsapp",
+   "config": {
+    "template_key": "out_for_delivery",
+    "variables": {
+     "1": {
+      "source": "context.order.name"
+     }
+    }
+   }
+  },
+  {
+   "id": "n_shipped",
+   "type": "send_whatsapp",
+   "config": {
+    "template_key": "order_shipped",
+    "variables": {
+     "1": {
+      "source": "context.order.name"
+     },
+     "2": {
+      "source": "context.fulfillment.tracking_company",
+      "default": "our courier"
+     },
+     "btn_url_suffix": {
+      "source": "context.fulfillment.tracking_url",
+      "transform": "short_link"
+     }
+    }
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_route"
+  },
+  {
+   "from": "n_route",
+   "to": "n_delivered",
+   "port": "true"
+  },
+  {
+   "from": "n_route",
+   "to": "n_ofd_check",
+   "port": "false"
+  },
+  {
+   "from": "n_ofd_check",
+   "to": "n_ofd",
+   "port": "true"
+  },
+  {
+   "from": "n_ofd_check",
+   "to": "n_shipped",
+   "port": "false"
+  },
+  {
+   "from": "n_delivered",
+   "to": "n_exit"
+  },
+  {
+   "from": "n_ofd",
+   "to": "n_exit"
+  },
+  {
+   "from": "n_shipped",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": false,
+  "respect_frequency_caps": false,
+  "max_enrollment_age": "P1D"
+ }
+}$j$::jsonb,
+ '[{"key": "order_delivered", "channel": "whatsapp"}, {"key": "out_for_delivery", "channel": "whatsapp"}, {"key": "order_shipped", "channel": "whatsapp"}]'::jsonb)
+on conflict (key) do update set name = excluded.name, description = excluded.description,
+  default_definition = excluded.default_definition, required_templates = excluded.required_templates,
+  trigger_type = excluded.trigger_type, version = playbooks.version + 1;
+
+-- guard: every node type used by a playbook must be a known doc 08 node type
+do $$
+declare bad text;
+begin
+  select string_agg(distinct p.key || ':' || (n ->> 'type'), ', ') into bad
+    from playbooks p, jsonb_array_elements(p.default_definition -> 'nodes') n
+   where not ((n ->> 'type') = any (app.journey_node_types()));
+  if bad is not null then
+    raise exception 'unknown journey node types in playbooks: %', bad;
+  end if;
+end $$;
+
+commit;
