@@ -60,6 +60,9 @@ importers:
       '@types/react':
         specifier: ^19.3.4
         version: 19.3.4
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@22.20.8)(vite@8.4.4(@types/node@22.20.8)(jiti@2.7.0))
 
   apps/web:
     dependencies:
@@ -116,6 +119,9 @@ importers:
       '@nudgely/core':
         specifier: workspace:*
         version: link:../core
+      '@nudgely/crypto':
+        specifier: workspace:*
+        version: link:../crypto
       pg:
         specifier: ^8.23.1
         version: 8.23.1

@@ -9,4 +9,6 @@ Rules:
 - Write only through `app.ingest_inbound_event(...)` as `app_ingress`; never read tenant tables.
 - Answer fast (2xx after the insert); processing happens in workers.
 
-Status: only `/healthz` exists. The Shopify webhook route lands in Sprint 1 (S1-7), Meta in Sprint 2.
+Routes: `/healthz`, `POST /webhooks/shopify` (S1-7). Meta comes in Sprint 2.
+
+Env: `INGRESS_DATABASE_URL` (login role in `app_ingress`), `SHOPIFY_API_SECRET`, optional `SHOPIFY_API_SECRET_PREVIOUS` during rotation.

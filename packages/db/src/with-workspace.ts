@@ -27,11 +27,34 @@ export interface WorkspaceContext {
 }
 
 export type Queryable = Pick<pg.PoolClient, 'query'>;
+export type Pool = pg.Pool;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function createPool(connectionString: string, max = 10): pg.Pool {
   return new pg.Pool({ connectionString, max });
+}
+
+/**
+ * For the few calls made before a workspace is known (ingress routing, API-key lookup).
+ * Runs as the given role with no tenant GUC, so RLS hides every tenant row; only the
+ * SECURITY DEFINER functions granted to that role are usable.
+ */
+export async function withRole<T>(pool: pg.Pool, role: AppDbRole, fn: (db: Queryable) => Promise<T>): Promise<T> {
+  if (!APP_DB_ROLES.includes(role)) throw new Error(`withRole: role ${role} not allowed`);
+  const client = await pool.connect();
+  try {
+    await client.query('begin');
+    await client.query(`set local role ${role}`);
+    const result = await fn(client);
+    await client.query('commit');
+    return result;
+  } catch (err) {
+    await client.query('rollback').catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 export async function withWorkspace<T>(

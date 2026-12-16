@@ -64,7 +64,7 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # withWorkspace() integration tests against the database prepared above.
-      - run: pnpm --filter @nudgely/db test
+      # withWorkspace(), credential vault and Shopify ingress tests against the database above.
+      - run: pnpm --filter @nudgely/db --filter @nudgely/ingress test
         env:
           DATABASE_URL_TEST: postgres://postgres:postgres@localhost:5432/platform_test

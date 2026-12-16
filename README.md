@@ -11,11 +11,12 @@ WhatsApp + email engagement and marketing automation for Indian D2C brands (Shop
 ```text
 apps/
   web/        Next.js App Router: dashboard UI (later: server actions, /v1 public API)
-  ingress/    Separate Next.js/Vercel project for provider webhooks (app_ingress DB role)
+  ingress/    Separate Next.js/Vercel project for provider webhooks (app_ingress DB role);
+              POST /webhooks/shopify is live
 packages/
-  core/       Domain constants + provider ports (WhatsApp, email, SMS, commerce). No framework imports.
+  core/       Domain constants, role permission matrix, provider ports. No framework imports.
   crypto/     KMS envelope encryption (AES-256-GCM), erasure HMAC, API keys, webhook signatures
-  db/         withWorkspace(): transaction + SET LOCAL ROLE + tenant GUCs for RLS
+  db/         withWorkspace()/withRole() for RLS, encrypted provider-credential vault
 db/
   migrations/ 001–012 SQL (80 tables, forced RLS on every tenant table)
   seed/       Plans, playbooks, roles, feature flags
@@ -46,10 +47,10 @@ and `PGBIN` (folder holding `psql`).
 PGHOST=localhost PGPORT=5432 PGUSER=postgres PGBIN=/usr/bin pnpm db:validate
 ```
 
-Then run the `withWorkspace()` integration tests against that database:
+Then run the integration tests (db + ingress) against that database:
 
 ```bash
-DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm --filter @nudgely/db test
+DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 ```
 
 ## Rules that the code enforces
@@ -60,3 +61,17 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm --filter
 - TypeScript enums and API scopes are tested against the SQL so they cannot drift.
 - Provider tokens are encrypted per field with AAD `workspace_id|credential_id|key_version|field`;
   data keys are cached in memory for at most 5 minutes.
+- Every permission check goes through `can()` / `assertCan()` in `@nudgely/core` (PRD §2.2 matrix).
+  A user cannot create an API key with scopes beyond their own role.
+- Ingress verifies the provider signature on the raw body first; a bad signature gets 401 and is
+  never stored.
+
+## Open decisions found while building
+
+| #   | Question                                          | Where it conflicts                                                                                                                          | What the code does now                                                   |
+| --- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| 1   | Which roles exist?                                | PRD §2.1 has 7 (incl. `billing`, `support_agent`); the `workspace_role` enum has 6 (`support`, no `billing`); doc 16 S1-3 mentions `viewer` | The 6 enum roles, permissions from the PRD matrix                        |
+| 2   | API key format                                    | doc 10 §10 `plt_live_…`; SQL + doc 06 `pk_live_<8>.<secret>`                                                                                | Follows the SQL                                                          |
+| 3   | Store payloads with bad signatures?               | `app.ingest_inbound_event` parks them in `inbound_events_unrouted`; doc 06 §7 says "payload not stored"                                     | Rejects with 401 before the DB call                                      |
+| 4   | Can a developer create keys with `contacts:read`? | PRD gives developers masked contact reads only                                                                                              | No: `contacts:read` needs unmasked access (owner/admin/marketer/support) |
+| 5   | `roles.permissions` in the seed                   | Seed strings differ from the PRD matrix                                                                                                     | TypeScript matrix is the source; seed column not used yet                |
