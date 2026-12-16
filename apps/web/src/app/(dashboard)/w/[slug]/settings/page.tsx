@@ -5,6 +5,7 @@ import { TopBar } from '@/components/top-bar';
 // Settings index (doc 09 §5.9). Only Team is live; the rest arrive with their sprints (doc 16).
 const SECTIONS = [
   { href: 'team', label: 'Team', description: 'Members, roles and invitations.', live: true },
+  { href: 'audit', label: 'Audit log', description: 'Who changed what, and when.', live: true },
   {
     href: 'store',
     label: 'Store',

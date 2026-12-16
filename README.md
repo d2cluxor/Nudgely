@@ -10,15 +10,18 @@ WhatsApp + email engagement and marketing automation for Indian D2C brands (Shop
 
 ```text
 apps/
-  web/        Next.js App Router: sign-up/login (Better Auth), workspaces, invitations, team, app shell
+  web/        Next.js App Router: sign-up/login (Better Auth), workspaces, team management,
+              audit log, system email (Resend), app shell
   ingress/    Separate Next.js/Vercel project for provider webhooks (app_ingress DB role);
               POST /webhooks/shopify is live
 packages/
   core/       Domain constants, role permission matrix, provider ports. No framework imports.
   crypto/     KMS envelope encryption (AES-256-GCM), erasure HMAC, API keys, webhook signatures
-  db/         withWorkspace()/withUser()/withRole() for RLS, credential vault, workspaces + invitations
+  db/         withWorkspace()/withUser()/withRole() for RLS, credential vault, workspaces,
+              invitations, member roles/removal, audit log reader
 db/
-  migrations/ 001–013 SQL (forced RLS on every tenant table; 013 = auth tables + app_auth role)
+  migrations/ 001–014 SQL (forced RLS on every tenant table; 013 = auth tables + app_auth role,
+              014 = audit entries keep the actor's email)
   seed/       Plans, playbooks, roles, feature flags
   tests/      run_validation.sh + rls_isolation_test.sql
 docs/plan/    Planning pack (docs 00–17, research)
@@ -81,7 +84,11 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 
 - Sign-up/login: email + password (12–128 chars, breached-password check, scrypt) and Google when
   `GOOGLE_CLIENT_ID` is set. Better Auth rate-limits auth endpoints.
-- Email verification and password-reset links print to the server log in development. In
-  production they fail loudly until the email adapter exists (sign-up still works).
+- System email (verification, password reset, invitations) goes through Resend when
+  `RESEND_API_KEY` and `MAIL_FROM` are set (SES vs Resend is still OD-18; the mailer is one file).
+  Without them, development prints emails to the server log and production refuses to send.
 - Invitations are single-use, expire in 7 days, store only a sha256 of the token, and must be
-  accepted by the invited email. Until email sending exists the inviter copies the link.
+  accepted by the invited email. The link is also shown once to the inviter.
+- Team: owners/admins change roles and remove members (never the owner); anyone else can leave.
+  Removal takes effect on the member's next request. Every change lands in the audit log.
+- Not yet: step-up re-authentication before role changes (doc 10 §5.2), ownership transfer.

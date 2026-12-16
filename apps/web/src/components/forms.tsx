@@ -97,7 +97,10 @@ export function InviteForm({
       {state.inviteUrl ? (
         <div role="status" className="rounded-md bg-success-bg p-3 text-sm text-success">
           <p className="font-medium">
-            Invitation created. Send this link (valid 7 days, shown only once):
+            {state.emailed
+              ? 'Invitation emailed. You can also share this link'
+              : 'Invitation created. Send this link'}{' '}
+            (valid 7 days, shown only once):
           </p>
           <input
             readOnly
@@ -119,6 +122,81 @@ export function AcceptInviteForm({ action }: { action: (prev: FormState) => Prom
     <form action={formAction} className="mt-6 space-y-4">
       <ErrorText state={state} />
       <Submit pending={pending}>Accept invitation</Submit>
+    </form>
+  );
+}
+
+/** Small inline button form (revoke, remove, leave) with an optional confirm prompt. */
+export function ActionButton({
+  action,
+  label,
+  confirmText,
+  tone = 'neutral',
+}: {
+  action: (prev: FormState) => Promise<FormState>;
+  label: string;
+  confirmText?: string;
+  tone?: 'neutral' | 'danger';
+}) {
+  const [state, formAction, pending] = useActionState(action, {});
+  return (
+    <form
+      action={formAction}
+      onSubmit={(e) => {
+        if (confirmText && !window.confirm(confirmText)) e.preventDefault();
+      }}
+      className="inline"
+    >
+      <button
+        type="submit"
+        disabled={pending}
+        className={`min-h-9 rounded-md px-3 text-sm font-medium hover:bg-surface-2 disabled:opacity-60 ${tone === 'danger' ? 'text-danger' : 'text-primary'}`}
+      >
+        {pending ? '…' : label}
+      </button>
+      {state.error ? (
+        <span role="alert" className="ml-2 text-sm text-danger">
+          {state.error}
+        </span>
+      ) : null}
+    </form>
+  );
+}
+
+/** Role picker that saves on change (owner/admin only). */
+export function RoleSelect({
+  action,
+  current,
+  roles,
+  label,
+}: {
+  action: (prev: FormState, form: FormData) => Promise<FormState>;
+  current: string;
+  roles: { value: string; label: string }[];
+  label: string;
+}) {
+  const [state, formAction, pending] = useActionState(action, {});
+  return (
+    <form action={formAction} className="inline">
+      <select
+        name="role"
+        aria-label={label}
+        defaultValue={current}
+        disabled={pending}
+        onChange={(e) => e.currentTarget.form?.requestSubmit()}
+        className="min-h-9 rounded-md border border-border-input bg-bg px-2 text-sm"
+      >
+        {roles.map((r) => (
+          <option key={r.value} value={r.value}>
+            {r.value[0]!.toUpperCase() + r.value.slice(1)}
+          </option>
+        ))}
+      </select>
+      {state.error ? (
+        <span role="alert" className="ml-2 text-sm text-danger">
+          {state.error}
+        </span>
+      ) : null}
     </form>
   );
 }

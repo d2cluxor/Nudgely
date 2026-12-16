@@ -1,5 +1,6 @@
 'use server';
 
+import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { headers } from 'next/headers';
 import { WORKSPACE_ROLES, type WorkspaceRole } from '@nudgely/core';
@@ -7,13 +8,18 @@ import {
   WorkspaceError,
   acceptInvitation,
   createInvitation,
+  changeMemberRole,
   createWorkspace,
+  removeMember,
+  revokeInvitation,
   slugify,
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
+import { inviteEmail } from '@/lib/emails';
+import { mailer } from '@/lib/mailer';
 import { requireMembership, requireUser } from '@/lib/session';
 
-export type FormState = { error?: string; inviteUrl?: string; ok?: boolean };
+export type FormState = { error?: string; inviteUrl?: string; emailed?: boolean; ok?: boolean };
 
 export async function createWorkspaceAction(_prev: FormState, form: FormData): Promise<FormState> {
   const user = await requireUser();
@@ -41,16 +47,41 @@ export async function inviteMemberAction(
   const role = String(form.get('role') ?? '') as WorkspaceRole;
   if (!INVITABLE.includes(role as (typeof INVITABLE)[number])) return { error: 'Choose a role.' };
   try {
+    const email = String(form.get('email') ?? '')
+      .trim()
+      .toLowerCase();
     const { token } = await createInvitation(
       appPool(),
       { userId: user.id, workspaceId: membership.workspaceId, role: membership.role },
-      { email: String(form.get('email') ?? ''), role: role as Exclude<WorkspaceRole, 'owner'> },
+      { email, role: role as Exclude<WorkspaceRole, 'owner'> },
     );
-    // Until the email adapter exists, the inviter copies the link (shown once).
     const h = await headers();
     const origin =
       process.env.BETTER_AUTH_URL ?? `${h.get('x-forwarded-proto') ?? 'http'}://${h.get('host')}`;
-    return { ok: true, inviteUrl: `${origin}/invite/${token}` };
+    const inviteUrl = `${origin}/invite/${token}`;
+    // The link is also shown once, so the inviter can share it if the email is slow or missing.
+    let emailed = false;
+    try {
+      await mailer().send(
+        inviteEmail({
+          to: email,
+          workspaceName: membership.name,
+          inviterEmail: user.email,
+          role,
+          url: inviteUrl,
+        }),
+      );
+      emailed = mailer().configured;
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          event: 'invite.email_failed',
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
+    }
+    revalidatePath(`/w/${slug}/settings/team`);
+    return { ok: true, inviteUrl, emailed };
   } catch (err) {
     if (err instanceof WorkspaceError) return { error: err.message };
     if (err instanceof Error && err.name === 'ForbiddenError')
@@ -70,4 +101,53 @@ export async function acceptInvitationAction(token: string, _prev: FormState): P
     throw err;
   }
   redirect(target);
+}
+
+async function teamAction(
+  slug: string,
+  fn: (actor: { userId: string; workspaceId: string; role: WorkspaceRole }) => Promise<void>,
+): Promise<FormState> {
+  const { user, membership } = await requireMembership(slug);
+  try {
+    await fn({ userId: user.id, workspaceId: membership.workspaceId, role: membership.role });
+  } catch (err) {
+    if (err instanceof WorkspaceError) return { error: err.message };
+    if (err instanceof Error && err.name === 'ForbiddenError')
+      return { error: 'Your role cannot do that.' };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/settings/team`);
+  return { ok: true };
+}
+
+export async function revokeInvitationAction(
+  slug: string,
+  invitationId: string,
+  _prev: FormState,
+): Promise<FormState> {
+  return teamAction(slug, (actor) => revokeInvitation(appPool(), actor, invitationId));
+}
+
+export async function changeRoleAction(
+  slug: string,
+  targetUserId: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const role = String(form.get('role') ?? '');
+  if (!INVITABLE.includes(role as (typeof INVITABLE)[number])) return { error: 'Choose a role.' };
+  return teamAction(slug, (actor) =>
+    changeMemberRole(appPool(), actor, targetUserId, role as Exclude<WorkspaceRole, 'owner'>),
+  );
+}
+
+export async function removeMemberAction(
+  slug: string,
+  targetUserId: string,
+  _prev: FormState,
+): Promise<FormState> {
+  const { user } = await requireMembership(slug);
+  const result = await teamAction(slug, (actor) => removeMember(appPool(), actor, targetUserId));
+  if (result.ok && targetUserId === user.id) redirect('/workspaces'); // left the workspace
+  return result;
 }

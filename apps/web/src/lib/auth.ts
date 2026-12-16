@@ -3,6 +3,8 @@ import { betterAuth } from 'better-auth';
 import { nextCookies } from 'better-auth/next-js';
 import { haveIBeenPwned } from 'better-auth/plugins/haveibeenpwned';
 import { authPool } from './db';
+import { resetPasswordEmail, verifyEmail } from './emails';
+import { mailer } from './mailer';
 
 /**
  * Better Auth (doc 10 §5). Identity only: workspaces, members and invitations are our own tables
@@ -10,12 +12,6 @@ import { authPool } from './db';
  * Better Auth's models map onto public.users and the auth_* tables from db/migrations/013_auth.sql.
  */
 const isProd = process.env.NODE_ENV === 'production';
-
-/** Placeholder until the email adapter lands: prints links in dev, refuses to fake it in prod. */
-async function deliverAuthEmail(kind: string, to: string, url: string) {
-  if (isProd) throw new Error(`Email delivery for ${kind} is not configured`);
-  console.info(`[auth:${kind}] to=${to} ${url}`);
-}
 
 const google =
   process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET
@@ -42,11 +38,12 @@ function createAuth() {
       revokeSessionsOnPasswordReset: true,
       // Verification is required before connecting WhatsApp or sending (doc 10 §5.1), not to sign in.
       requireEmailVerification: false,
-      sendResetPassword: ({ user, url }) => deliverAuthEmail('reset-password', user.email, url),
+      sendResetPassword: ({ user, url }) =>
+        mailer().send(resetPasswordEmail({ to: user.email, url })),
     },
     emailVerification: {
       sendOnSignUp: true,
-      sendVerificationEmail: ({ user, url }) => deliverAuthEmail('verify-email', user.email, url),
+      sendVerificationEmail: ({ user, url }) => mailer().send(verifyEmail({ to: user.email, url })),
     },
     socialProviders: google,
 

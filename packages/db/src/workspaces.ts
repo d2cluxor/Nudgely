@@ -22,7 +22,16 @@ export interface Membership {
 
 export class WorkspaceError extends Error {
   constructor(
-    public readonly code: 'invalid_slug' | 'slug_taken' | 'invalid_email' | 'already_member' | 'invite_pending' | 'invalid_invitation' | 'wrong_account',
+    public readonly code:
+      | 'invalid_slug'
+      | 'slug_taken'
+      | 'invalid_email'
+      | 'already_member'
+      | 'invite_pending'
+      | 'invalid_invitation'
+      | 'wrong_account'
+      | 'not_found'
+      | 'owner_protected',
     message: string,
   ) {
     super(message);
@@ -179,6 +188,70 @@ export async function acceptInvitation(pool: Pool, user: { id: string; email: st
     );
     const r = await db.query<MembershipRow>(`${MEMBERSHIP_SQL} and w.id = $1`, [inv.workspace_id]);
     return toMembership(r.rows[0]!);
+  });
+}
+
+export interface PendingInvitation {
+  invitationId: string;
+  email: string;
+  role: WorkspaceRole;
+  expiresAt: Date;
+  invitedByEmail: string | null;
+}
+
+type Actor = { userId: string; workspaceId: string; role: WorkspaceRole };
+const ctxOf = (a: Actor) => ({ workspaceId: a.workspaceId, userId: a.userId, actorType: 'user' as const });
+
+export async function listPendingInvitations(pool: Pool, actor: Actor): Promise<PendingInvitation[]> {
+  assertCan(actor.role, 'members.manage');
+  return withWorkspace(pool, ctxOf(actor), async (db) => {
+    const r = await db.query<{ id: string; email: string; role: WorkspaceRole; expires_at: Date; invited_by_email: string | null }>(
+      `select i.id, i.email, i.role, i.expires_at, u.email as invited_by_email
+         from invitations i left join users u on u.id = i.invited_by
+        where i.accepted_at is null and i.revoked_at is null and i.expires_at > now()
+        order by i.created_at desc`,
+    );
+    return r.rows.map((x) => ({ invitationId: x.id, email: x.email, role: x.role, expiresAt: x.expires_at, invitedByEmail: x.invited_by_email }));
+  });
+}
+
+export async function revokeInvitation(pool: Pool, actor: Actor, invitationId: string): Promise<void> {
+  assertCan(actor.role, 'members.manage');
+  const n = await withWorkspace(pool, ctxOf(actor), async (db) =>
+    (await db.query('update invitations set revoked_at = now() where id = $1 and accepted_at is null and revoked_at is null', [invitationId])).rowCount,
+  );
+  if (!n) throw new WorkspaceError('not_found', 'That invitation no longer exists.');
+}
+
+/**
+ * Changes a member's role (FR-RBAC-004: audited by the workspace_members trigger).
+ * Ownership never moves here: the owner's role can't be changed and nobody can be made owner
+ * (ownership transfer is its own flow with re-authentication, FR-RBAC-003).
+ */
+export async function changeMemberRole(pool: Pool, actor: Actor, targetUserId: string, newRole: Exclude<WorkspaceRole, 'owner'>): Promise<void> {
+  assertCan(actor.role, 'members.manage');
+  if ((newRole as WorkspaceRole) === 'owner') throw new WorkspaceError('owner_protected', 'Use ownership transfer to make someone the owner.');
+  await withWorkspace(pool, ctxOf(actor), async (db) => {
+    const target = await db.query<{ role: WorkspaceRole }>(`select role from workspace_members where user_id = $1 and status = 'active'`, [targetUserId]);
+    const current = target.rows[0]?.role;
+    if (!current) throw new WorkspaceError('not_found', 'That person is not a member.');
+    if (current === 'owner') throw new WorkspaceError('owner_protected', "The owner's role can't be changed.");
+    await db.query('update workspace_members set role = $2 where user_id = $1', [targetUserId, newRole]);
+  });
+}
+
+/**
+ * Removes a member. Access ends on their next request, because every page and API call checks
+ * membership (FR-RBAC-006). Any non-owner may remove themselves (leave the workspace).
+ */
+export async function removeMember(pool: Pool, actor: Actor, targetUserId: string): Promise<void> {
+  if (targetUserId !== actor.userId) assertCan(actor.role, 'members.manage');
+  await withWorkspace(pool, ctxOf(actor), async (db) => {
+    const target = await db.query<{ role: WorkspaceRole }>('select role from workspace_members where user_id = $1', [targetUserId]);
+    const current = target.rows[0]?.role;
+    if (!current) throw new WorkspaceError('not_found', 'That person is not a member.');
+    if (current === 'owner') throw new WorkspaceError('owner_protected', 'The owner cannot be removed. Transfer ownership first.');
+    await db.query('delete from workspace_members where user_id = $1', [targetUserId]);
   });
 }
 

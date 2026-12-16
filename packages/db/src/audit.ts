@@ -1,0 +1,96 @@
+import { assertCan, can, type WorkspaceRole } from '@nudgely/core';
+import { withWorkspace, type Pool } from './with-workspace';
+
+/**
+ * Workspace audit log (sprint item S1-4). Rows are written by triggers (db/migrations/010) and
+ * are append-only. Owners and admins see everything; developers see developer events only
+ * (doc 02 §2.2). Secret columns are already redacted by the trigger.
+ */
+export interface AuditEntry {
+  id: string;
+  occurredAt: Date;
+  actorType: string;
+  actorEmail: string | null;
+  action: string;
+  targetType: string | null;
+  targetId: string | null;
+  summary: string;
+}
+
+const DEVELOPER_TARGETS = ['api_keys', 'webhook_endpoints', 'webhook_deliveries'];
+
+export async function listAuditLogs(
+  pool: Pool,
+  actor: { userId: string; workspaceId: string; role: WorkspaceRole },
+  opts: { before?: { occurredAt: Date; id: string }; limit?: number } = {},
+): Promise<{ entries: AuditEntry[]; next?: { occurredAt: Date; id: string } }> {
+  const full = can(actor.role, 'audit.read');
+  if (!full) assertCan(actor.role, 'audit.read_developer');
+  const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
+
+  return withWorkspace(pool, { workspaceId: actor.workspaceId, userId: actor.userId, actorType: 'user' }, async (db) => {
+    const r = await db.query<{
+      id: string;
+      occurred_at: Date;
+      actor_type: string;
+      actor_email: string | null;
+      action: string;
+      target_type: string | null;
+      target_id: string | null;
+      before: Record<string, unknown> | null;
+      after: Record<string, unknown> | null;
+    }>(
+      `select a.id, a.occurred_at, a.actor_type, coalesce(a.actor_label, u.email::text) as actor_email, a.action, a.target_type, a.target_id, a.before, a.after
+         from audit_logs a
+         left join users u on u.id = a.actor_id
+        where ($1::boolean or a.target_type = any($2))
+          and ($3::timestamptz is null or (a.occurred_at, a.id) < ($3, $4::uuid))
+        order by a.occurred_at desc, a.id desc
+        limit $5`,
+      [full, DEVELOPER_TARGETS, opts.before?.occurredAt ?? null, opts.before?.id ?? null, limit + 1],
+    );
+    const rows = r.rows.slice(0, limit);
+    const last = rows.at(-1);
+    return {
+      entries: rows.map((x) => ({
+        id: x.id,
+        occurredAt: x.occurred_at,
+        actorType: x.actor_type,
+        actorEmail: x.actor_email,
+        action: x.action,
+        targetType: x.target_type,
+        targetId: x.target_id,
+        summary: summarise(x.action, x.before, x.after),
+      })),
+      next: r.rows.length > limit && last ? { occurredAt: last.occurred_at, id: last.id } : undefined,
+    };
+  });
+}
+
+/** Plain-English one-liners for the common actions; anything else falls back to the action name. */
+export function summarise(action: string, before: Record<string, unknown> | null, after: Record<string, unknown> | null): string {
+  const b = before ?? {};
+  const a = after ?? {};
+  switch (action) {
+    case 'workspace_members.insert':
+      return `Member added as ${a.role}`;
+    case 'workspace_members.update':
+      return b.role !== a.role ? `Role changed from ${b.role} to ${a.role}` : 'Membership updated';
+    case 'workspace_members.delete':
+      return `Member removed (was ${b.role})`;
+    case 'invitations.insert':
+      return `Invited ${a.email} as ${a.role}`;
+    case 'invitations.update':
+      if (!b.accepted_at && a.accepted_at) return `Invitation for ${a.email} accepted`;
+      if (!b.revoked_at && a.revoked_at) return `Invitation for ${a.email} revoked`;
+      return `Invitation for ${a.email} updated`;
+    case 'subscriptions.insert':
+      return `Subscription started (${a.status})`;
+    case 'provider_credentials.insert':
+      return `Credential stored for ${a.provider}`;
+    case 'provider_credentials.update':
+      return a.revoked_at && !b.revoked_at ? `Credential revoked for ${a.provider}` : `Credential updated for ${a.provider}`;
+    default:
+      return action.replace(/_/g, ' ').replace('.', ': ');
+  }
+}

@@ -1,8 +1,13 @@
 import type { Metadata } from 'next';
 import { can } from '@nudgely/core';
-import { listMembers } from '@nudgely/db';
-import { inviteMemberAction } from '@/app/actions';
-import { InviteForm } from '@/components/forms';
+import { listMembers, listPendingInvitations } from '@nudgely/db';
+import {
+  changeRoleAction,
+  inviteMemberAction,
+  removeMemberAction,
+  revokeInvitationAction,
+} from '@/app/actions';
+import { ActionButton, InviteForm, RoleSelect } from '@/components/forms';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
@@ -17,19 +22,22 @@ const ROLE_OPTIONS = [
   { value: 'developer', label: 'Developer — API keys and webhooks' },
 ];
 
+const dateFmt = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short' });
+
 export default async function TeamPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
   const { user, membership } = await requireMembership(slug);
-  const members = await listMembers(appPool(), {
-    userId: user.id,
-    workspaceId: membership.workspaceId,
-  });
+  const actor = { userId: user.id, workspaceId: membership.workspaceId, role: membership.role };
   const canManage = can(membership.role, 'members.manage');
+  const [members, pending] = await Promise.all([
+    listMembers(appPool(), actor),
+    canManage ? listPendingInvitations(appPool(), actor) : Promise.resolve([]),
+  ]);
 
   return (
     <>
       <TopBar title="Team" />
-      <main className="max-w-3xl space-y-8 p-4 lg:p-6">
+      <main className="max-w-4xl space-y-8 p-4 lg:p-6">
         <section aria-labelledby="members-title">
           <h2 id="members-title" className="text-h3 font-semibold">
             Members <span className="text-fg-muted">({members.length})</span>
@@ -46,24 +54,80 @@ export default async function TeamPage({ params }: { params: Promise<{ slug: str
                 <th scope="col" className="py-2 font-medium">
                   Role
                 </th>
+                <th scope="col" className="py-2 font-medium">
+                  <span className="sr-only">Actions</span>
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {members.map((m) => (
-                <tr key={m.userId}>
-                  <td className="py-2">
-                    {m.name ?? '—'}
-                    {m.userId === user.id ? (
-                      <span className="ml-2 text-xs text-fg-subtle">(you)</span>
-                    ) : null}
-                  </td>
-                  <td className="py-2">{m.email}</td>
-                  <td className="py-2 capitalize">{m.role}</td>
-                </tr>
-              ))}
+              {members.map((m) => {
+                const isMe = m.userId === user.id;
+                const editable = canManage && m.role !== 'owner' && !isMe;
+                return (
+                  <tr key={m.userId}>
+                    <td className="py-2">
+                      {m.name ?? '—'}
+                      {isMe ? <span className="ml-2 text-xs text-fg-subtle">(you)</span> : null}
+                    </td>
+                    <td className="py-2">{m.email}</td>
+                    <td className="py-2 capitalize">
+                      {editable ? (
+                        <RoleSelect
+                          action={changeRoleAction.bind(null, slug, m.userId)}
+                          current={m.role}
+                          roles={ROLE_OPTIONS}
+                          label={`Role for ${m.email}`}
+                        />
+                      ) : (
+                        m.role
+                      )}
+                    </td>
+                    <td className="py-2 text-right">
+                      {editable ? (
+                        <ActionButton
+                          action={removeMemberAction.bind(null, slug, m.userId)}
+                          label="Remove"
+                          tone="danger"
+                          confirmText={`Remove ${m.email} from ${membership.name}? They lose access immediately.`}
+                        />
+                      ) : isMe && m.role !== 'owner' ? (
+                        <ActionButton
+                          action={removeMemberAction.bind(null, slug, m.userId)}
+                          label="Leave workspace"
+                          tone="danger"
+                          confirmText={`Leave ${membership.name}? You'll need a new invitation to come back.`}
+                        />
+                      ) : null}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </section>
+
+        {canManage && pending.length > 0 ? (
+          <section aria-labelledby="pending-title">
+            <h2 id="pending-title" className="text-h3 font-semibold">
+              Pending invitations <span className="text-fg-muted">({pending.length})</span>
+            </h2>
+            <ul className="mt-3 divide-y divide-border text-sm">
+              {pending.map((i) => (
+                <li key={i.invitationId} className="flex min-h-11 items-center gap-3">
+                  <span className="flex-1">{i.email}</span>
+                  <span className="capitalize text-fg-muted">{i.role}</span>
+                  <span className="text-fg-subtle">expires {dateFmt.format(i.expiresAt)}</span>
+                  <ActionButton
+                    action={revokeInvitationAction.bind(null, slug, i.invitationId)}
+                    label="Revoke"
+                    tone="danger"
+                  />
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
+
         {canManage ? (
           <section
             aria-labelledby="invite-title"
@@ -78,7 +142,9 @@ export default async function TeamPage({ params }: { params: Promise<{ slug: str
             <InviteForm action={inviteMemberAction.bind(null, slug)} roles={ROLE_OPTIONS} />
           </section>
         ) : (
-          <p className="text-sm text-fg-muted">Only owners and admins can invite members.</p>
+          <p className="text-sm text-fg-muted">
+            Only owners and admins can invite or change members.
+          </p>
         )}
       </main>
     </>
