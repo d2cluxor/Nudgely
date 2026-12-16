@@ -68,10 +68,44 @@ export interface UpsertResult {
   conflicts: Array<{ type: string; contactId: string }>;
 }
 
-type IdentityType = 'shopify_customer_id' | 'phone' | 'email';
+export type IdentityType = 'shopify_customer_id' | 'phone' | 'email';
+
+/** Looks up which contact owns an identity HMAC. Imports pass a per-batch cache. */
+export interface IdentityLookup {
+  get(db: Queryable, type: IdentityType, hmac: Buffer): Promise<string | undefined>;
+  added(type: IdentityType, hmac: Buffer, contactId: string): void;
+}
+
+const directLookup: IdentityLookup = {
+  async get(db, type, hmac) {
+    const r = await db.query<{ contact_id: string }>('select contact_id from contact_identities where type = $1 and value_hmac = $2', [type, hmac]);
+    return r.rows[0]?.contact_id;
+  },
+  added() {},
+};
 
 export async function upsertContact(pool: Pool, hasher: IdentityHasher, actor: ContactActor, input: ContactInput): Promise<UpsertResult> {
   if (actor.role) assertCan(actor.role, 'contacts.import');
+  const prepared = await prepareContact(hasher, actor.workspaceId, input);
+  if (!prepared.ok) {
+    throw new ContactError('no_identity', prepared.phoneInvalid ? 'That mobile number is not valid. Fix it, or add an email instead.' : 'Add a phone number or an email.');
+  }
+  return withWorkspace(pool, ctx(actor), (db) => upsertPrepared(db, actor.workspaceId, prepared));
+}
+
+export type PreparedContact =
+  | { ok: false; phoneInvalid: boolean }
+  | {
+      ok: true;
+      input: ContactInput;
+      phone: string | null;
+      email: string | null;
+      phoneInvalid: boolean;
+      hashed: Array<{ type: IdentityType; value: string; hmac: Buffer }>;
+    };
+
+/** Normalises and hashes identities (no database access). */
+export async function prepareContact(hasher: IdentityHasher, workspaceId: string, input: ContactInput): Promise<PreparedContact> {
   const phone = normalizePhone(input.phone);
   const email = normalizeEmail(input.email);
   const shopifyId = input.shopifyCustomerId?.trim() || null;
@@ -81,63 +115,70 @@ export async function upsertContact(pool: Pool, hasher: IdentityHasher, actor: C
   if (shopifyId) identities.push({ type: 'shopify_customer_id', value: shopifyId });
   if (phone.ok) identities.push({ type: 'phone', value: phone.e164 });
   if (email) identities.push({ type: 'email', value: email });
-  if (identities.length === 0) {
-    throw new ContactError('no_identity', phoneInvalid ? 'That mobile number is not valid. Fix it, or add an email instead.' : 'Add a phone number or an email.');
+  if (identities.length === 0) return { ok: false, phoneInvalid };
+  const hashed = await Promise.all(identities.map(async (i) => ({ ...i, hmac: await hasher.hash(workspaceId, i.type, i.value) })));
+  return { ok: true, input, phone: phone.ok ? phone.e164 : null, email, phoneInvalid, hashed };
+}
+
+/** Merge-or-create inside an open workspace transaction (FR-CON-002 rules). */
+export async function upsertPrepared(
+  db: Queryable,
+  workspaceId: string,
+  p: Extract<PreparedContact, { ok: true }>,
+  lookup: IdentityLookup = directLookup,
+): Promise<UpsertResult> {
+  const { input, phone, email, phoneInvalid, hashed } = p;
+  const owners = new Map<IdentityType, string>();
+  for (const i of hashed) {
+    const owner = await lookup.get(db, i.type, i.hmac);
+    if (owner) owners.set(i.type, owner);
   }
-  const hashed = await Promise.all(identities.map(async (i) => ({ ...i, hmac: await hasher.hash(actor.workspaceId, i.type, i.value) })));
+  // Highest-priority match wins (identities are already in priority order).
+  let contactId = hashed.map((i) => owners.get(i.type)).find(Boolean);
+  const created = !contactId;
+  const tags = [...new Set((input.tags ?? []).map((t) => t.trim()).filter(Boolean))];
+  const attributes = { ...(input.attributes ?? {}), ...(phoneInvalid ? { phone_invalid: String(input.phone) } : {}) };
 
-  return withWorkspace(pool, ctx(actor), async (db) => {
-    const owners = new Map<IdentityType, string>();
-    for (const i of hashed) {
-      const r = await db.query<{ contact_id: string }>('select contact_id from contact_identities where type = $1 and value_hmac = $2', [i.type, i.hmac]);
-      if (r.rows[0]) owners.set(i.type, r.rows[0].contact_id);
-    }
-    // Highest-priority match wins (identities are already in priority order).
-    let contactId = hashed.map((i) => owners.get(i.type)).find(Boolean);
-    const created = !contactId;
-    const tags = [...new Set((input.tags ?? []).map((t) => t.trim()).filter(Boolean))];
-    const attributes = { ...(input.attributes ?? {}), ...(phoneInvalid ? { phone_invalid: String(input.phone) } : {}) };
+  if (!contactId) {
+    const r = await db.query<{ id: string }>(
+      `insert into contacts (workspace_id, first_name, last_name, phone_e164, email, tags, attributes, source)
+       values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
+      [workspaceId, input.firstName?.trim() || null, input.lastName?.trim() || null, phone, email, tags, attributes, input.source],
+    );
+    contactId = r.rows[0]!.id;
+  } else {
+    // Fill blanks only; never overwrite what the merchant already has with less information.
+    await db.query(
+      `update contacts set
+         first_name = coalesce(first_name, $2), last_name = coalesce(last_name, $3),
+         phone_e164 = coalesce(phone_e164, case when $4::text is null or exists (
+                        select 1 from contacts o where o.phone_e164 = $4 and o.id <> $1 and o.deleted_at is null)
+                      then null else $4 end),
+         email = coalesce(email, $5),
+         tags = (select array(select distinct unnest(tags || $6::text[]))),
+         attributes = attributes || $7::jsonb,
+         source = coalesce(source, $8),
+         updated_at = now()
+       where id = $1`,
+      [contactId, input.firstName?.trim() || null, input.lastName?.trim() || null, phone, email, tags, attributes, input.source],
+    );
+  }
 
-    if (!contactId) {
-      const r = await db.query<{ id: string }>(
-        `insert into contacts (workspace_id, first_name, last_name, phone_e164, email, tags, attributes, source)
-         values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
-        [actor.workspaceId, input.firstName?.trim() || null, input.lastName?.trim() || null, phone.ok ? phone.e164 : null, email, tags, attributes, input.source],
-      );
-      contactId = r.rows[0]!.id;
-    } else {
-      // Fill blanks only; never overwrite what the merchant already has with less information.
+  const conflicts: UpsertResult['conflicts'] = [];
+  for (const i of hashed) {
+    const owner = owners.get(i.type);
+    if (!owner) {
       await db.query(
-        `update contacts set
-           first_name = coalesce(first_name, $2), last_name = coalesce(last_name, $3),
-           phone_e164 = coalesce(phone_e164, case when $4::text is null or exists (
-                          select 1 from contacts o where o.phone_e164 = $4 and o.id <> $1 and o.deleted_at is null)
-                        then null else $4 end),
-           email = coalesce(email, $5),
-           tags = (select array(select distinct unnest(tags || $6::text[]))),
-           attributes = attributes || $7::jsonb,
-           source = coalesce(source, $8),
-           updated_at = now()
-         where id = $1`,
-        [contactId, input.firstName?.trim() || null, input.lastName?.trim() || null, phone.ok ? phone.e164 : null, email, tags, attributes, input.source],
+        `insert into contact_identities (workspace_id, contact_id, type, value, value_hmac) values ($1, $2, $3, $4, $5)
+         on conflict (workspace_id, type, value_hmac) do nothing`,
+        [workspaceId, contactId, i.type, i.value, i.hmac],
       );
+      lookup.added(i.type, i.hmac, contactId!);
+    } else if (owner !== contactId) {
+      conflicts.push({ type: i.type, contactId: owner });
     }
-
-    const conflicts: UpsertResult['conflicts'] = [];
-    for (const i of hashed) {
-      const owner = owners.get(i.type);
-      if (!owner) {
-        await db.query(
-          `insert into contact_identities (workspace_id, contact_id, type, value, value_hmac) values ($1, $2, $3, $4, $5)
-           on conflict (workspace_id, type, value_hmac) do nothing`,
-          [actor.workspaceId, contactId, i.type, i.value, i.hmac],
-        );
-      } else if (owner !== contactId) {
-        conflicts.push({ type: i.type, contactId: owner });
-      }
-    }
-    return { contactId: contactId!, created, phoneInvalid, conflicts };
-  });
+  }
+  return { contactId: contactId!, created, phoneInvalid, conflicts };
 }
 
 // ---------------------------------------------------------------------------
@@ -296,7 +337,7 @@ export async function getContact(pool: Pool, actor: ContactActor & { role: Works
       );
       const h = await db.query<{ occurred_at: Date; channel: Channel; purpose: ConsentPurpose; action: string; source: string; actor_type: string; actor_email: string | null; note: string | null }>(
         `select e.occurred_at, e.channel, e.purpose, e.action::text, e.source, e.actor_type::text,
-                coalesce(e.evidence ->> 'actor_email', u.email::text) as actor_email, e.evidence ->> 'note' as note
+                coalesce(e.evidence ->> 'actor_email', u.email::text) as actor_email, coalesce(e.evidence ->> 'note', e.evidence ->> 'notice_text') as note
            from consent_events e left join users u on u.id = e.actor_id
           where e.contact_id = $1
           order by e.occurred_at desc, e.id desc limit 100`,

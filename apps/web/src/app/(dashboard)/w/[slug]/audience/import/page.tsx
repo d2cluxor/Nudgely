@@ -1,0 +1,114 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { ArrowLeft } from 'lucide-react';
+import { can } from '@nudgely/core';
+import { listImports } from '@nudgely/db';
+import { previewImportAction, runImportAction } from '@/app/import-actions';
+import { ImportWizard } from '@/components/import-wizard';
+import { TopBar } from '@/components/top-bar';
+import { appPool } from '@/lib/db';
+import { requireMembership } from '@/lib/session';
+
+export const metadata: Metadata = { title: 'Import contacts' };
+
+const timeFmt = new Intl.DateTimeFormat('en-IN', {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+  timeZone: 'Asia/Kolkata',
+});
+
+export default async function ImportPage({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params;
+  const { user, membership } = await requireMembership(slug);
+  if (!can(membership.role, 'contacts.import')) notFound();
+  const imports = await listImports(appPool(), {
+    workspaceId: membership.workspaceId,
+    userId: user.id,
+    role: membership.role,
+  });
+
+  return (
+    <>
+      <TopBar title="Import contacts" />
+      <main className="max-w-4xl space-y-8 p-4 lg:p-6">
+        <Link
+          href={`/w/${slug}/audience`}
+          className="inline-flex items-center gap-1 text-sm text-primary hover:underline"
+        >
+          <ArrowLeft aria-hidden className="size-4" /> Audience
+        </Link>
+        <ImportWizard
+          slug={slug}
+          canDeclareConsent={can(membership.role, 'consents.opt_in')}
+          preview={previewImportAction.bind(null, slug)}
+          run={runImportAction.bind(null, slug)}
+        />
+        {imports.length ? (
+          <section aria-labelledby="history-title">
+            <h2 id="history-title" className="text-h3 font-semibold">
+              Past imports
+            </h2>
+            <table className="mt-3 w-full text-left text-sm">
+              <thead className="text-fg-muted">
+                <tr>
+                  <th scope="col" className="py-2 pr-4 font-medium">
+                    File
+                  </th>
+                  <th scope="col" className="py-2 pr-4 font-medium">
+                    Result
+                  </th>
+                  <th scope="col" className="py-2 pr-4 font-medium">
+                    Consent declared
+                  </th>
+                  <th scope="col" className="py-2 font-medium">
+                    By
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {imports.map((i) => (
+                  <tr key={i.id}>
+                    <td className="py-2 pr-4">
+                      {i.fileName}
+                      <div className="text-xs text-fg-muted">{timeFmt.format(i.createdAt)}</div>
+                    </td>
+                    <td className="py-2 pr-4">
+                      {i.status === 'failed' ? (
+                        <span className="text-danger">
+                          Stopped part way: {i.created} new, {i.updated} updated
+                        </span>
+                      ) : (
+                        <>
+                          {i.created} new · {i.updated} updated · {i.skipped} skipped
+                        </>
+                      )}
+                      {i.issueCount ? (
+                        <div>
+                          <a
+                            href={`/w/${slug}/audience/import/${i.id}/report`}
+                            className="text-xs text-primary hover:underline"
+                          >
+                            Row report ({i.issueCount})
+                          </a>
+                        </div>
+                      ) : null}
+                    </td>
+                    <td className="py-2 pr-4">
+                      {i.channels.length
+                        ? i.channels
+                            .map((c) => (c === 'whatsapp' ? 'WhatsApp' : 'Email'))
+                            .join(', ')
+                        : 'None'}
+                    </td>
+                    <td className="py-2 text-fg-muted">{i.by ?? '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        ) : null}
+      </main>
+    </>
+  );
+}

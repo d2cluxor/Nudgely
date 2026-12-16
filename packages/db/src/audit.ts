@@ -86,6 +86,10 @@ export function summarise(action: string, before: Record<string, unknown> | null
       return `Invitation for ${a.email} updated`;
     case 'consent.manual_change':
       return `Consent ${a.action === 'withdraw' ? 'withdrawn' : 'granted'} by hand: ${a.channel} ${a.purpose}`;
+    case 'contacts.import': {
+      const ch = Array.isArray(a.channels) && a.channels.length ? `; marketing consent declared for ${a.channels.join(' and ')}` : '';
+      return `Imported ${a.file_name}: ${a.created} new, ${a.updated} updated, ${a.skipped} skipped${ch}`;
+    }
     case 'subscriptions.insert':
       return `Subscription started (${a.status})`;
     case 'provider_credentials.insert':

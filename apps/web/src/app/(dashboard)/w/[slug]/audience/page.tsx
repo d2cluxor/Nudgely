@@ -79,6 +79,14 @@ export default async function AudiencePage({
           </form>
           {canAdd ? (
             <Link
+              href={`${base}/import`}
+              className="inline-flex min-h-11 items-center rounded-md border border-border-input px-4 font-medium hover:bg-surface-2"
+            >
+              Import CSV
+            </Link>
+          ) : null}
+          {canAdd ? (
+            <Link
               href={showAdd ? base : `${base}?add=1`}
               className="inline-flex min-h-11 items-center rounded-md bg-primary px-4 font-semibold text-primary-fg hover:bg-primary-hover"
             >
@@ -103,8 +111,7 @@ export default async function AudiencePage({
           <EmptyState
             icon={Users}
             title="No contacts yet"
-            body="Contacts arrive from your Shopify store once it is connected. You can also add people by hand."
-            note="CSV import is coming soon."
+            body="Contacts arrive from your Shopify store once it is connected. You can also import a CSV or add people by hand."
           />
         ) : contacts.length === 0 ? (
           <p className="text-fg-muted">No contacts match “{q}”.</p>

@@ -37,6 +37,7 @@ const PURPOSE_HINT: Record<string, string> = {
 };
 const SOURCE_LABEL: Record<string, string> = {
   manual_by_member: 'Recorded by a team member',
+  csv_import_declared: 'CSV import (declared)',
   checkout_checkbox: 'Checkout checkbox',
   inbound_stop: 'Customer replied STOP',
   unsubscribe_link: 'Unsubscribe link',

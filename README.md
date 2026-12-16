@@ -81,6 +81,8 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 | 5   | `roles.permissions` in the seed                   | Seed strings differ from the PRD matrix                                                                                                     | TypeScript matrix is the source; seed column not used yet                             |
 | 6   | What a hand-recorded opt-in stores                | doc 07 §8.5 wants the notice text the customer saw; a member recording consent has none                                                     | `notice_version = 'manual'`, source `manual_by_member`, note of 10+ chars as evidence |
 | 7   | Who may record consent by hand                    | PRD §2.2: support may opt people out but not in                                                                                             | Opt-in: owner/admin/marketer. Opt-out: those plus support                             |
+| 8   | Consent source name for imports                   | PRD FR-CNS-004 `csv_import_declared`; doc 07 §8.5 `import_attested`                                                                         | `csv_import_declared`; method, wording, date and attester in `evidence`               |
+| 9   | Import size and where it runs                     | PRD says up to 1,00,000 rows (hypothesis); doc 04 plans an async job + Storage                                                              | Runs in the request, up to 25,000 rows (~35 s locally); file not kept                 |
 
 ## Contacts and consent notes
 
@@ -91,7 +93,12 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
   record means "unknown", which never allows marketing. `checkSendable()` is the send-time gate:
   address, then suppression list, then consent.
 - Analysts and developers see masked mobiles and emails and cannot export.
-- Not built yet: CSV import (FR-CON-005), segments, bulk opt-out, Shopify customer sync.
+- CSV import (Audience → Import CSV): column matching (Shopify export headers recognised), a dry
+  run with row problems, then import in batches of 500. Marketing consent is recorded only for a
+  channel the uploader declares (method, wording shown, date, proof attestation); an import never
+  overrides an opt-out or re-grants. The row report holds row numbers and reasons, no customer data.
+- Not built yet: segments, bulk opt-out, Shopify customer sync, async imports above 25,000 rows,
+  per-row consent columns in a CSV, and the welcome-journey toggle for imports (journeys come later).
 
 ## Auth notes
 
