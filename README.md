@@ -72,13 +72,26 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 
 ## Open decisions found while building
 
-| #   | Question                                          | Where it conflicts                                                                                                                          | What the code does now                                                   |
-| --- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| 1   | Which roles exist?                                | PRD §2.1 has 7 (incl. `billing`, `support_agent`); the `workspace_role` enum has 6 (`support`, no `billing`); doc 16 S1-3 mentions `viewer` | The 6 enum roles, permissions from the PRD matrix                        |
-| 2   | API key format                                    | doc 10 §10 `plt_live_…`; SQL + doc 06 `pk_live_<8>.<secret>`                                                                                | Follows the SQL                                                          |
-| 3   | Store payloads with bad signatures?               | `app.ingest_inbound_event` parks them in `inbound_events_unrouted`; doc 06 §7 says "payload not stored"                                     | Rejects with 401 before the DB call                                      |
-| 4   | Can a developer create keys with `contacts:read`? | PRD gives developers masked contact reads only                                                                                              | No: `contacts:read` needs unmasked access (owner/admin/marketer/support) |
-| 5   | `roles.permissions` in the seed                   | Seed strings differ from the PRD matrix                                                                                                     | TypeScript matrix is the source; seed column not used yet                |
+| #   | Question                                          | Where it conflicts                                                                                                                          | What the code does now                                                                |
+| --- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| 1   | Which roles exist?                                | PRD §2.1 has 7 (incl. `billing`, `support_agent`); the `workspace_role` enum has 6 (`support`, no `billing`); doc 16 S1-3 mentions `viewer` | The 6 enum roles, permissions from the PRD matrix                                     |
+| 2   | API key format                                    | doc 10 §10 `plt_live_…`; SQL + doc 06 `pk_live_<8>.<secret>`                                                                                | Follows the SQL                                                                       |
+| 3   | Store payloads with bad signatures?               | `app.ingest_inbound_event` parks them in `inbound_events_unrouted`; doc 06 §7 says "payload not stored"                                     | Rejects with 401 before the DB call                                                   |
+| 4   | Can a developer create keys with `contacts:read`? | PRD gives developers masked contact reads only                                                                                              | No: `contacts:read` needs unmasked access (owner/admin/marketer/support)              |
+| 5   | `roles.permissions` in the seed                   | Seed strings differ from the PRD matrix                                                                                                     | TypeScript matrix is the source; seed column not used yet                             |
+| 6   | What a hand-recorded opt-in stores                | doc 07 §8.5 wants the notice text the customer saw; a member recording consent has none                                                     | `notice_version = 'manual'`, source `manual_by_member`, note of 10+ chars as evidence |
+| 7   | Who may record consent by hand                    | PRD §2.2: support may opt people out but not in                                                                                             | Opt-in: owner/admin/marketer. Opt-out: those plus support                             |
+
+## Contacts and consent notes
+
+- Contacts match on Shopify customer ID, then mobile (E.164, India by default), then email, using an
+  HMAC with the workspace's erasure key, so the same number in two workspaces never links. An
+  identity that already belongs to another contact is reported, never moved.
+- Consent lives only in the append-only `consent_events` ledger; `consents` is a projection. No
+  record means "unknown", which never allows marketing. `checkSendable()` is the send-time gate:
+  address, then suppression list, then consent.
+- Analysts and developers see masked mobiles and emails and cannot export.
+- Not built yet: CSV import (FR-CON-005), segments, bulk opt-out, Shopify customer sync.
 
 ## Auth notes
 

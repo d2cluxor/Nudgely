@@ -1,0 +1,227 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { ArrowLeft, Download, TriangleAlert } from 'lucide-react';
+import { can } from '@nudgely/core';
+import { getContact } from '@nudgely/db';
+import { changeConsentAction } from '@/app/contact-actions';
+import { ConsentChangeForm } from '@/components/contact-forms';
+import { ConsentBadge } from '@/components/status-badge';
+import { TopBar } from '@/components/top-bar';
+import { appPool } from '@/lib/db';
+import { requireMembership } from '@/lib/session';
+
+export const metadata: Metadata = { title: 'Contact' };
+
+const dateFmt = new Intl.DateTimeFormat('en-IN', {
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+});
+const timeFmt = new Intl.DateTimeFormat('en-IN', {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+  timeZone: 'Asia/Kolkata',
+});
+
+const CHANNEL_LABEL: Record<string, string> = { whatsapp: 'WhatsApp', email: 'Email' };
+const PURPOSE_LABEL: Record<string, string> = {
+  marketing: 'Marketing',
+  transactional: 'Order updates',
+  service: 'Replies to the customer',
+};
+const PURPOSE_HINT: Record<string, string> = {
+  marketing: 'Offers, campaigns and journeys like abandoned cart.',
+  transactional: 'Order and shipping updates. Allowed for orders unless they opt out.',
+  service: 'Opens when the customer messages you. Not set by hand.',
+};
+const SOURCE_LABEL: Record<string, string> = {
+  manual_by_member: 'Recorded by a team member',
+  checkout_checkbox: 'Checkout checkbox',
+  inbound_stop: 'Customer replied STOP',
+  unsubscribe_link: 'Unsubscribe link',
+  shopify_marketing_state: 'Shopify',
+};
+const NOTICES: Record<string, string> = {
+  existing:
+    'This person was already in your audience, so we updated their contact instead of adding a duplicate.',
+  phone_invalid: 'The mobile number did not look valid, so it was not saved as a sendable number.',
+  conflict:
+    'Some details already belong to another contact and were not moved. Check for a duplicate.',
+};
+
+export default async function ContactPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ slug: string; contactId: string }>;
+  searchParams: Promise<{ notice?: string }>;
+}) {
+  const { slug, contactId } = await params;
+  const { notice } = await searchParams;
+  const { user, membership } = await requireMembership(slug);
+  const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
+  const contact = await getContact(appPool(), actor, contactId);
+  if (!contact) notFound();
+
+  const name = [contact.firstName, contact.lastName].filter(Boolean).join(' ') || 'Unnamed contact';
+  const canGrant = can(membership.role, 'consents.opt_in');
+  const canWithdraw = can(membership.role, 'consents.opt_out');
+  const canExport = can(membership.role, 'contacts.read_pii');
+  const notices = (notice ?? '').split(',').filter((n) => n in NOTICES);
+  const action = changeConsentAction.bind(null, slug, contact.id);
+  const byChannel = ['whatsapp', 'email'].map((ch) => ({
+    ch,
+    cells: contact.consents.filter((c) => c.channel === ch),
+  }));
+
+  return (
+    <>
+      <TopBar title={name} />
+      <main className="max-w-5xl space-y-8 p-4 lg:p-6">
+        <Link
+          href={`/w/${slug}/audience`}
+          className="inline-flex items-center gap-1 text-sm text-primary hover:underline"
+        >
+          <ArrowLeft aria-hidden className="size-4" /> Audience
+        </Link>
+
+        {notices.map((n) => (
+          <p
+            key={n}
+            role="status"
+            className="flex gap-2 rounded-md bg-warning-bg p-3 text-sm text-warning"
+          >
+            <TriangleAlert aria-hidden className="size-4 shrink-0" />
+            {NOTICES[n]}
+          </p>
+        ))}
+
+        <section aria-labelledby="details-title" className="grid gap-4 sm:grid-cols-2">
+          <h2 id="details-title" className="sr-only">
+            Details
+          </h2>
+          <dl className="grid grid-cols-[8rem_1fr] gap-y-2 text-sm">
+            <dt className="text-fg-muted">Mobile</dt>
+            <dd className="font-mono text-xs leading-5">{contact.phone ?? '—'}</dd>
+            <dt className="text-fg-muted">Email</dt>
+            <dd>{contact.email ?? '—'}</dd>
+            <dt className="text-fg-muted">Tags</dt>
+            <dd className="flex flex-wrap gap-1">
+              {contact.tags.length
+                ? contact.tags.map((t) => (
+                    <span key={t} className="rounded-full bg-surface-2 px-2 text-xs leading-5">
+                      {t}
+                    </span>
+                  ))
+                : '—'}
+            </dd>
+          </dl>
+          <dl className="grid grid-cols-[8rem_1fr] gap-y-2 text-sm">
+            <dt className="text-fg-muted">Orders</dt>
+            <dd>{contact.totalOrders}</dd>
+            <dt className="text-fg-muted">Spent</dt>
+            <dd>₹{Number(contact.totalSpent).toLocaleString('en-IN')}</dd>
+            <dt className="text-fg-muted">Added</dt>
+            <dd>
+              {dateFmt.format(contact.createdAt)}
+              {contact.source ? <span className="text-fg-muted"> · {contact.source}</span> : null}
+            </dd>
+          </dl>
+        </section>
+
+        <section aria-labelledby="consent-title">
+          <div className="flex items-center gap-3">
+            <h2 id="consent-title" className="flex-1 text-h3 font-semibold">
+              Consent
+            </h2>
+            {canExport ? (
+              <a
+                href={`/w/${slug}/audience/${contact.id}/export`}
+                className="inline-flex min-h-9 items-center gap-1 rounded-md px-3 text-sm font-medium text-primary hover:bg-surface-2"
+              >
+                <Download aria-hidden className="size-4" /> Export record
+              </a>
+            ) : null}
+          </div>
+          <p className="mt-1 text-sm text-fg-muted">
+            We only send marketing to people who opted in. An opt-out always wins and stops sending
+            right away.
+          </p>
+          <div className="mt-4 grid gap-4 md:grid-cols-2">
+            {byChannel.map(({ ch, cells }) => (
+              <div key={ch} className="rounded-lg border border-border bg-surface p-4">
+                <h3 className="font-semibold">{CHANNEL_LABEL[ch]}</h3>
+                <ul className="mt-2 divide-y divide-border">
+                  {cells.map((c) => {
+                    const label = `${CHANNEL_LABEL[ch]} ${PURPOSE_LABEL[c.purpose]!.toLowerCase()}`;
+                    return (
+                      <li key={c.purpose} className="py-3">
+                        <div className="flex items-center gap-2">
+                          <span className="flex-1 text-sm font-medium">
+                            {PURPOSE_LABEL[c.purpose]}
+                          </span>
+                          <ConsentBadge state={c.state} prefix={label} />
+                        </div>
+                        <p className="mt-0.5 text-xs text-fg-muted">
+                          {c.since
+                            ? `${SOURCE_LABEL[c.source ?? ''] ?? c.source} · ${dateFmt.format(c.since)}`
+                            : PURPOSE_HINT[c.purpose]}
+                        </p>
+                        {c.purpose !== 'service' ? (
+                          <ConsentChangeForm
+                            action={action}
+                            channel={ch}
+                            purpose={c.purpose}
+                            label={label}
+                            canGrant={canGrant}
+                            canWithdraw={canWithdraw}
+                            current={c.state}
+                          />
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section aria-labelledby="history-title">
+          <h2 id="history-title" className="text-h3 font-semibold">
+            Consent history
+          </h2>
+          {contact.history.length === 0 ? (
+            <p className="mt-2 text-sm text-fg-muted">No consent recorded yet.</p>
+          ) : (
+            <ol className="mt-3 divide-y divide-border text-sm">
+              {contact.history.map((h, i) => (
+                <li key={i} className="py-2">
+                  <p>
+                    <span className="font-medium">
+                      {h.action === 'grant'
+                        ? 'Opted in to'
+                        : h.action === 'withdraw'
+                          ? 'Opted out of'
+                          : 'Reconfirmed'}{' '}
+                      {CHANNEL_LABEL[h.channel] ?? h.channel}{' '}
+                      {PURPOSE_LABEL[h.purpose]?.toLowerCase() ?? h.purpose}
+                    </span>
+                    <span className="text-fg-muted">
+                      {' '}
+                      · {SOURCE_LABEL[h.source] ?? h.source} · {h.actor} ·{' '}
+                      {timeFmt.format(h.occurredAt)}
+                    </span>
+                  </p>
+                  {h.note ? <p className="mt-0.5 text-fg-muted">“{h.note}”</p> : null}
+                </li>
+              ))}
+            </ol>
+          )}
+          <p className="mt-2 text-xs text-fg-subtle">History cannot be edited or deleted.</p>
+        </section>
+      </main>
+    </>
+  );
+}

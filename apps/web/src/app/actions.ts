@@ -19,7 +19,14 @@ import { inviteEmail } from '@/lib/emails';
 import { mailer } from '@/lib/mailer';
 import { requireMembership, requireUser } from '@/lib/session';
 
-export type FormState = { error?: string; inviteUrl?: string; emailed?: boolean; ok?: boolean };
+export type FormState = {
+  error?: string;
+  inviteUrl?: string;
+  emailed?: boolean;
+  ok?: boolean;
+  /** Submitted text, echoed back on error: React resets forms after an action. */
+  values?: Record<string, string>;
+};
 
 export async function createWorkspaceAction(_prev: FormState, form: FormData): Promise<FormState> {
   const user = await requireUser();

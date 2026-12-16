@@ -84,6 +84,8 @@ export function summarise(action: string, before: Record<string, unknown> | null
       if (!b.accepted_at && a.accepted_at) return `Invitation for ${a.email} accepted`;
       if (!b.revoked_at && a.revoked_at) return `Invitation for ${a.email} revoked`;
       return `Invitation for ${a.email} updated`;
+    case 'consent.manual_change':
+      return `Consent ${a.action === 'withdraw' ? 'withdrawn' : 'granted'} by hand: ${a.channel} ${a.purpose}`;
     case 'subscriptions.insert':
       return `Subscription started (${a.status})`;
     case 'provider_credentials.insert':

@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@nudgely/core": "workspace:*",
+    "@nudgely/crypto": "workspace:*",
     "@nudgely/db": "workspace:*",
     "better-auth": "1.7.30",
     "clsx": "^2.1.1",
