@@ -9,6 +9,7 @@ import {
   buildSendComponents,
   consentAllows,
   describeDuration,
+  describeRules,
   evaluateRules,
   formatButtonPayload,
   formatInr,
@@ -33,6 +34,7 @@ import {
   type JourneyDefinition,
   type JourneyNode,
   type JourneyStatus,
+  type RuleGroup,
   type TemplateDraft,
   type WaitChoice,
   type WorkspaceRole,
@@ -75,7 +77,7 @@ const isUuid = (v: unknown): v is string =>
   typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 
 /** Playbooks this release can install (both run on WhatsApp with the test store). */
-export const INSTALLABLE_PLAYBOOKS = ['abandoned_cart_3_step', 'cod_confirmation'] as const;
+export const INSTALLABLE_PLAYBOOKS = ['abandoned_cart_3_step', 'cod_confirmation', 'order_status_updates'] as const;
 /** A send whose outcome was never recorded for this long is marked failed, never re-sent. */
 const STALE_SEND_MINUTES = 10;
 /** Steps one advance call may run for one enrollment (guards against runaway graphs). */
@@ -162,7 +164,11 @@ export interface PlaybookSetup {
   notes: string[];
 }
 
+/** Names for steps the playbook leaves unlabelled, by template key. */
 const SESSION_LABELS: Record<string, string> = {
+  order_shipped: 'Tell them it shipped',
+  out_for_delivery: 'Tell them it is out for delivery',
+  order_delivered: 'Tell them it was delivered',
   'session:cod_confirmed_ack': 'Reply after the customer confirms',
   'session:cod_cancel_ack': 'Reply after a cancel request',
   'session:cod_address_ack': 'Reply after an address change request',
@@ -190,6 +196,10 @@ function installNotes(def: JourneyDefinition): string[] {
       notes.push(`The "${n.label ?? NODE_TYPE_LABELS[n.type] ?? n.type}" step is skipped until ${n.type === 'webhook_call' ? 'webhooks are' : 'that channel is'} available.`);
   if (def.nodes.some((n) => n.type === 'commerce_action'))
     notes.push('Order tags are saved in Nudgely. Writing them to Shopify needs the Shopify app connection.');
+  if (def.trigger?.type === 'fulfillment_status_changed')
+    notes.push(
+      '“Shipped” goes out when you fulfil an order in Shopify. “Out for delivery” and “Delivered” need a shipping app (such as your courier aggregator) that updates the shipment status in Shopify.',
+    );
   return notes;
 }
 
@@ -316,6 +326,35 @@ export function starterTemplates(linkBase: string): Record<string, TemplateDraft
       ],
       variables: { 'body.1': { sample: '#1001', binding: 'order.name' } },
     },
+    order_shipped: {
+      ...base,
+      name: 'order_shipped',
+      category: 'utility',
+      body: 'Hi {{1}}, your order {{2}} has shipped with {{3}}. Tap below to track it.',
+      buttons: [{ type: 'url', text: 'Track my order', url: `${linkBase}/l/{{1}}` }],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: '#1001', binding: 'order.name' },
+        'body.3': { sample: 'Delhivery', binding: 'order.courier', fallback: 'our courier' },
+        'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'order.tracking_url' },
+      },
+    },
+    out_for_delivery: {
+      ...base,
+      name: 'out_for_delivery',
+      category: 'utility',
+      body: 'Hi {{1}}, your order {{2}} is out for delivery today. Please keep your phone with you.',
+      buttons: [],
+      variables: { 'body.1': name, 'body.2': { sample: '#1001', binding: 'order.name' } },
+    },
+    order_delivered: {
+      ...base,
+      name: 'order_delivered',
+      category: 'utility',
+      body: 'Hi {{1}}, your order {{2}} has been delivered. If anything is wrong, reply to this message.',
+      buttons: [],
+      variables: { 'body.1': name, 'body.2': { sample: '#1001', binding: 'order.name' } },
+    },
   };
 }
 
@@ -378,7 +417,7 @@ export async function installPlaybook(pool: Pool, actor: Actor, key: string, inp
       } else {
         const id = input.templates[tk];
         if (!isUuid(id) || !options.some((o) => o.id === id))
-          throw new JourneyError('invalid', `Choose a WhatsApp template for "${n.label ?? n.id}".`);
+          throw new JourneyError('invalid', `Choose a WhatsApp template for "${n.label ?? SESSION_LABELS[tk] ?? n.id}".`);
         n.config.template_id = id;
       }
     }
@@ -414,7 +453,7 @@ async function journeyProblems(db: Queryable, def: JourneyDefinition): Promise<D
   if (!acc.rowCount) problems.push({ message: 'Connect a WhatsApp number first (Settings → Channels).' });
   for (const n of def.nodes) {
     if (n.type !== 'send_whatsapp' || n.config.session_text) continue;
-    const label = n.label ?? n.id;
+    const label = n.label ?? SESSION_LABELS[String(n.config.template_key ?? '')] ?? n.id;
     const id = n.config.template_id;
     const t = isUuid(id) ? await approvedTemplate(db, id) : null;
     if (!t) {
@@ -548,7 +587,7 @@ function stepSummary(n: JourneyNode, templateNames: Map<string, string>): string
     case 'commerce_action':
       return `Tag the order “${String(c.value ?? '')}”`;
     case 'condition':
-      return 'Only if prepaid offers after confirmation are turned on';
+      return `Checks: ${describeRules(c.if as RuleGroup | undefined)}`;
     case 'exit':
       return 'The journey ends';
     default:
@@ -693,6 +732,7 @@ export async function setJourneyStatus(pool: Pool, actor: Actor, id: string, sta
 // ---------------------------------------------------------------------------
 interface DomainEventRow {
   id: string;
+  occurred_at: Date;
   event_type: string;
   aggregate_type: string;
   aggregate_id: string | null;
@@ -763,6 +803,23 @@ async function applyGoals(db: Queryable, ev: DomainEventRow): Promise<number> {
   return n;
 }
 
+async function orderContext(db: Queryable, orderId: string): Promise<Record<string, unknown> | null> {
+  const r = await db.query<{ id: string; order_number: string | null; total: string; financial_status: string | null; payment_method: string; cod_status: string }>(
+    `select id, order_number, total::text, financial_status, payment_method::text, cod_status::text from orders where id = $1`,
+    [orderId],
+  );
+  const o = r.rows[0];
+  if (!o) return null;
+  return {
+    id: o.id,
+    name: o.order_number,
+    total: Number(o.total),
+    financial_status: o.financial_status,
+    payment_method: o.payment_method,
+    cod_status: o.cod_status,
+  };
+}
+
 async function triggerContext(db: Queryable, ev: DomainEventRow): Promise<Record<string, unknown> | null> {
   if (ev.aggregate_type === 'checkout' && ev.aggregate_id) {
     const r = await db.query<{ id: string; total: string | null; first_item: string | null; recovery_url: string | null; phone_e164: string | null; email: string | null; status: string }>(
@@ -782,23 +839,29 @@ async function triggerContext(db: Queryable, ev: DomainEventRow): Promise<Record
       },
     };
   }
-  if (ev.aggregate_type === 'order' && ev.aggregate_id) {
-    const r = await db.query<{ id: string; order_number: string | null; total: string; financial_status: string | null; payment_method: string; cod_status: string }>(
-      `select id, order_number, total::text, financial_status, payment_method::text, cod_status::text from orders where id = $1`,
+  if (ev.aggregate_type === 'fulfillment' && ev.aggregate_id) {
+    const f = await db.query<{ id: string; order_id: string; shipment_status: string | null; tracking_company: string | null; tracking_number: string | null; tracking_url: string | null }>(
+      `select id, order_id, shipment_status, tracking_company, tracking_number, tracking_url from fulfillments where id = $1`,
       [ev.aggregate_id],
     );
-    const o = r.rows[0];
-    if (!o) return null;
+    const row = f.rows[0];
+    if (!row) return null;
+    const order = await orderContext(db, row.order_id);
+    if (!order) return null;
     return {
-      order: {
-        id: o.id,
-        name: o.order_number,
-        total: Number(o.total),
-        financial_status: o.financial_status,
-        payment_method: o.payment_method,
-        cod_status: o.cod_status,
+      order,
+      fulfillment: {
+        id: row.id,
+        shipment_status: (ev.payload.shipment_status as string | undefined) ?? row.shipment_status,
+        tracking_company: row.tracking_company,
+        tracking_number: row.tracking_number,
+        tracking_url: row.tracking_url,
       },
     };
+  }
+  if (ev.aggregate_type === 'order' && ev.aggregate_id) {
+    const order = await orderContext(db, ev.aggregate_id);
+    return order ? { order } : null;
   }
   return {};
 }
@@ -821,11 +884,16 @@ async function enroll(db: Queryable, workspaceId: string, ev: DomainEventRow): P
   const c = contact.rows[0];
   if (!c) return 0;
   const idKey = ev.aggregate_type === 'checkout' ? 'checkout_id' : ev.aggregate_type === 'order' ? 'order_id' : `${ev.aggregate_type}_id`;
-  const lookup = objectLookup({ context, ...context, event: { ...ev.payload, [idKey]: ev.aggregate_id, contact_id: ev.contact_id } });
+  const event = { ...ev.payload, [idKey]: ev.aggregate_id, contact_id: ev.contact_id };
+  const lookup = objectLookup({ context, ...context, event });
   let n = 0;
   for (const j of journeys.rows) {
     const def = j.definition;
     if (!evaluateRules(def.trigger.filters, lookup)) continue;
+    // An event older than the journey's validity (e.g. 1 day for order updates, after an
+    // outage) would only produce a stale message: don't enroll (AC-11F-05).
+    const maxAge = parseDuration(def.settings?.max_enrollment_age);
+    if (maxAge != null && new Date(ev.occurred_at).getTime() + maxAge < Date.now()) continue;
     const need = def.entry?.require_channel_reachable ?? [];
     if (need.length && !need.some((ch) => (ch === 'whatsapp' ? !!c.phone_e164 : ch === 'email' ? !!c.email : false))) continue;
     const key = renderPlaceholders(def.reentry?.entry_key ?? `${ev.aggregate_type}:{{event.${idKey}}}`, lookup);
@@ -835,7 +903,9 @@ async function enroll(db: Queryable, workspaceId: string, ev: DomainEventRow): P
                                         dedupe_key, status, context, next_run_at, trigger_run_id)
        values ($1, $2, $3, $4, $5, $6, $7, 'active', $8, now(), $9)
        on conflict (workspace_id, journey_id, dedupe_key) do nothing`,
-      [workspaceId, j.id, j.version_id, ev.contact_id, ev.aggregate_type, ev.aggregate_id, dedupe, context, ev.id],
+      // The trigger event is kept with the enrollment: later steps read `event.*` too (e.g. the
+      // order status journey branches on event.shipment_status).
+      [workspaceId, j.id, j.version_id, ev.contact_id, ev.aggregate_type, ev.aggregate_id, dedupe, { ...context, trigger_event: event }, ev.id],
     );
     n += r.rowCount ?? 0;
   }
@@ -853,7 +923,7 @@ export async function dispatchDomainEvents(
 ): Promise<{ events: number; enrolled: number; goals: number }> {
   return withWorkspace(pool, sys(workspaceId), async (db) => {
     const r = await db.query<DomainEventRow>(
-      `select id, event_type, aggregate_type, aggregate_id, contact_id, payload from domain_events
+      `select id, occurred_at, event_type, aggregate_type, aggregate_id, contact_id, payload from domain_events
         where dispatched_at is null and occurred_at > now() - interval '7 days'
         order by occurred_at, id limit $1 for update skip locked`,
       [Math.min(Math.max(limit, 1), 1000)],
@@ -1057,7 +1127,7 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
   if (suppressed.rowCount) return skip('suppressed');
 
   const session = typeof node.config.session_text === 'string';
-  const lookup = objectLookup({ context: e.context, contact: { first_name: contact.first_name } });
+  const lookup = objectLookup({ context: e.context, event: e.context.trigger_event ?? {}, contact: { first_name: contact.first_name } });
   let tpl: Awaited<ReturnType<typeof approvedTemplate>> = null;
   let purpose: 'marketing' | 'transactional' | 'service';
   if (session) {
@@ -1136,7 +1206,7 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
   } else {
     const approved = tpl!.approved!;
     const d = approved.draft;
-    const needsLink = Object.entries(d.variables).some(([slot, v]) => slot.startsWith('button.') && (v.binding === 'link.tracked' || v.binding === 'checkout.recovery_url'));
+    const needsLink = Object.entries(d.variables).some(([slot, v]) => slot.startsWith('button.') && ['link.tracked', 'checkout.recovery_url', 'order.tracking_url'].includes(v.binding ?? ''));
     let linkCode: string | null = null;
     if (needsLink) {
       const dest = await linkDestination(db, e);
@@ -1156,6 +1226,7 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
       quickReplyPayloads[Number(i)] = formatButtonPayload(e.short_id, replyNodeFor(e.definition, node), choice, macFor(e.id, e.short_id, replyNodeFor(e.definition, node), choice));
     const order = (e.context.order ?? {}) as Record<string, unknown>;
     const checkout = (e.context.checkout ?? {}) as Record<string, unknown>;
+    const fulfillment = (e.context.fulfillment ?? {}) as Record<string, unknown>;
     const { components, missing } = buildSendComponents(d, {
       firstName: contact.first_name,
       fullName: [contact.first_name, contact.last_name].filter(Boolean).join(' '),
@@ -1164,6 +1235,8 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
       orderName: (order.name as string | null) ?? null,
       orderTotal: formatInr(order.total),
       paymentMethod: order.payment_method === 'cod' ? 'Cash on delivery' : order.payment_method === 'prepaid' ? 'Prepaid' : null,
+      trackingUrl: (fulfillment.tracking_url as string | null) ?? null,
+      courier: (fulfillment.tracking_company as string | null) ?? null,
       checkoutRecoveryUrl: (checkout.recovery_url as string | null) ?? null,
       checkoutTotal: formatInr(checkout.total),
       checkoutFirstItem: (checkout.first_item_title as string | null) ?? null,
@@ -1192,10 +1265,15 @@ function replyNodeFor(def: JourneyDefinition, send: JourneyNode): string {
   return next?.type === 'wait_until_event' ? next.id : send.id;
 }
 
+/**
+ * Where a tracked button leads: the courier's tracking page for a shipment, the cart for an
+ * abandoned checkout, otherwise the store's home page (e.g. a shipment without tracking).
+ */
 async function linkDestination(db: Queryable, e: EnrollmentRowFull): Promise<string | null> {
   const checkout = (e.context.checkout ?? {}) as Record<string, unknown>;
-  const url = typeof checkout.recovery_url === 'string' ? checkout.recovery_url : null;
-  if (url && /^https:\/\//.test(url)) return url;
+  const fulfillment = (e.context.fulfillment ?? {}) as Record<string, unknown>;
+  for (const url of [fulfillment.tracking_url, checkout.recovery_url])
+    if (typeof url === 'string' && /^https:\/\//.test(url)) return url;
   const s = await db.query<{ shop_domain: string }>(`select shop_domain::text from stores where uninstalled_at is null order by created_at limit 1`);
   return s.rows[0] ? `https://${s.rows[0].shop_domain}/` : null;
 }
@@ -1252,13 +1330,13 @@ async function runNode(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
     case 'condition': {
       const settings = await workspaceSettings(db);
       const contact = await contactRow(db, e.contact_id);
-      const ok = evaluateRules(c.if as never, objectLookup({ context: e.context, contact: contact ?? {}, workspace: { settings }, enrollment: { contact_id: e.contact_id } }));
+      const ok = evaluateRules(c.if as never, objectLookup({ context: e.context, event: e.context.trigger_event ?? {}, contact: contact ?? {}, workspace: { settings }, enrollment: { contact_id: e.contact_id } }));
       await finishStep(db, run.id, 'succeeded', ok ? 'branch:true' : 'branch:false');
       return moveOn(db, e, node, ok ? 'true' : 'false');
     }
 
     case 'update_contact': {
-      const lookup = objectLookup({ context: e.context, enrollment: { contact_id: e.contact_id } });
+      const lookup = objectLookup({ context: e.context, event: e.context.trigger_event ?? {}, enrollment: { contact_id: e.contact_id } });
       const tags = Array.isArray(c.add_tags) ? (c.add_tags as unknown[]).map(String).filter((t) => /^[a-z0-9_:-]{1,64}$/i.test(t)) : [];
       const attrs: Record<string, string> = {};
       if (c.set_attributes && typeof c.set_attributes === 'object')

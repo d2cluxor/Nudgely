@@ -9,6 +9,7 @@ import {
   sendTestStoreEvent,
   updateCodGateways,
   type TestEventKind,
+  type TestShipmentStatus,
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { sandboxChannelEnabled } from '@/lib/flags';
@@ -61,6 +62,8 @@ const RESULT: Record<TestEventKind, string> = {
   cod_order: 'Cash-on-delivery order sent. It appears below within a minute.',
   checkout:
     'Checkout sent. If it was quiet for 30 minutes or more, it is marked abandoned within a minute.',
+  shipment:
+    'Parcel update sent for their latest order. An order-update journey picks it up within a minute.',
   customer: 'Customer sent. They appear in Audience within a minute.',
   uninstall: 'Uninstall sent. Within a minute the store disconnects and running campaigns pause.',
 };
@@ -80,6 +83,8 @@ export async function sendTestEventAction(
     linkCode: String(form.get('linkCode') ?? '').trim(),
     emailMarketing: form.get('emailMarketing') === 'on' ? 'on' : '',
     quiet: form.get('quiet') === 'on' ? 'on' : '',
+    shipmentStatus: String(form.get('shipmentStatus') ?? 'shipped'),
+    noTracking: form.get('noTracking') === 'on' ? 'on' : '',
   };
   if (!(TEST_EVENT_KINDS as readonly string[]).includes(values.kind))
     return { error: 'Choose what should happen.', values };
@@ -98,6 +103,8 @@ export async function sendTestEventAction(
       linkCode: code || null,
       emailMarketing: values.emailMarketing === 'on',
       quietMinutes: values.quiet === 'on' ? 45 : 0,
+      shipmentStatus: values.shipmentStatus as TestShipmentStatus,
+      noTracking: values.noTracking === 'on',
     });
   } catch (err) {
     const msg = friendly(err);

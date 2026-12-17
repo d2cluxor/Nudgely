@@ -28,6 +28,7 @@ const KINDS = [
   { value: 'order', label: 'Customer places a paid order' },
   { value: 'cod_order', label: 'Customer places a cash-on-delivery order' },
   { value: 'checkout', label: 'Customer starts a checkout' },
+  { value: 'shipment', label: 'Their latest order ships or is delivered' },
   { value: 'customer', label: 'Customer creates an account' },
   { value: 'uninstall', label: 'Merchant uninstalls the app' },
 ];
@@ -146,6 +147,33 @@ export function TestEventForm({ action }: { action: Action }) {
           />
           They ticked “Email me with news and offers”
         </label>
+      ) : null}
+      {kind === 'shipment' ? (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label htmlFor="ev-shipment" className="block text-sm font-medium">
+              What happened to the parcel
+            </label>
+            <select
+              id="ev-shipment"
+              name="shipmentStatus"
+              defaultValue={state.values?.shipmentStatus ?? 'shipped'}
+              className={inputCls}
+            >
+              <option value="shipped">Shipped</option>
+              <option value="out_for_delivery">Out for delivery</option>
+              <option value="delivered">Delivered</option>
+            </select>
+          </div>
+          <label className="flex items-center gap-2 self-end pb-3 text-sm">
+            <input
+              type="checkbox"
+              name="noTracking"
+              defaultChecked={state.values?.noTracking === 'on'}
+            />
+            No tracking link
+          </label>
+        </div>
       ) : null}
       {kind === 'checkout' ? (
         <label className="flex items-center gap-2 text-sm">

@@ -694,3 +694,31 @@ export function sampleCheckoutPayload(i: {
     ],
   };
 }
+
+export interface SampleFulfillmentInput {
+  id: number;
+  orderId: string;
+  shipmentStatus: string | null;
+  trackingCompany?: string | null;
+  trackingNumber?: string | null;
+  trackingUrl?: string | null;
+  updatedAt?: Date;
+}
+
+/** A fulfilments/create or /update webhook body, for the test store. */
+export function sampleFulfillmentPayload(i: SampleFulfillmentInput): Record<string, unknown> {
+  const at = (i.updatedAt ?? new Date()).toISOString();
+  return {
+    id: i.id,
+    order_id: Number(i.orderId),
+    status: 'success',
+    shipment_status: i.shipmentStatus,
+    tracking_company: i.trackingCompany ?? null,
+    tracking_number: i.trackingNumber ?? null,
+    tracking_numbers: i.trackingNumber ? [i.trackingNumber] : [],
+    tracking_url: i.trackingUrl ?? null,
+    tracking_urls: i.trackingUrl ? [i.trackingUrl] : [],
+    created_at: at,
+    updated_at: at,
+  };
+}

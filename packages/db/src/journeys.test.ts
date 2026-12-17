@@ -115,7 +115,7 @@ describe.skipIf(!url)('journeys against Postgres', () => {
 
   it('installs playbooks with the workspace templates and blocks turning on until approved', async () => {
     const list = await listPlaybooks(pool, as('analyst'));
-    expect(list.map((p) => p.key)).toEqual(['abandoned_cart_3_step', 'cod_confirmation']);
+    expect(list.map((p) => p.key)).toEqual(['abandoned_cart_3_step', 'cod_confirmation', 'order_status_updates']);
     const setup = await playbookSetup(pool, as(), 'cod_confirmation');
     expect(setup.slots.map((s) => [s.key, s.kind])).toEqual([
       ['cod_confirm', 'template'],
@@ -330,5 +330,62 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     expect(q1.counts).toEqual({ action: 0, waiting: 2, no_reply: 1, confirmed: 2, cancelled: 1 });
     expect(q1.orders.map((o) => o.actedBy).sort()).toEqual(['member', 'system']);
     await expect(actOnCodOrder(pool, as('support'), waiting.trigger_ref_id, 'cancel')).rejects.toMatchObject({ code: 'conflict' });
+  });
+
+  it('sends order updates once per parcel status, with a tracked link, and never late', async () => {
+    journeys.status = await installPlaybook(pool, as(), 'order_status_updates', { templates });
+    expect((await getJourney(pool, as(), journeys.status!))!.notes.join(' ')).toContain('shipping app');
+    await setJourneyStatus(pool, as(), journeys.status!, 'active');
+    sentTemplates.length = 0;
+    await sendTestStoreEvent(pool, as(), { kind: 'order', phone: '9876543210', firstName: 'Asha', amount: 799 });
+    await tick();
+    const order = await latestOrder();
+    const ship = async (shipmentStatus: 'shipped' | 'out_for_delivery' | 'delivered', noTracking = false) => {
+      await sendTestStoreEvent(pool, as(), { kind: 'shipment', phone: '9876543210', shipmentStatus, noTracking });
+      return tick();
+    };
+
+    await ship('shipped');
+    expect(sentTemplates.map((t) => t.templateName)).toEqual(['order_shipped']);
+    const body = JSON.stringify(sentTemplates[0]!.components);
+    expect(body).toContain('Test Courier');
+    const [link] = await q<{ code: string; destination_url: string }>(
+      `select l.code, l.destination_url from short_links l join messages m on m.id = l.message_id where l.workspace_id = $1 and m.journey_id = $2`,
+      [journeys.status!],
+    );
+    expect(body).toContain(link!.code);
+    expect(link!.destination_url).toMatch(/^https:\/\/track\.example\.com\/TST\d+\?utm_source=whatsapp&utm_medium=nudgely_journey/);
+
+    await ship('shipped'); // the same parcel again: nothing new
+    await ship('out_for_delivery');
+    await ship('delivered');
+    await ship('delivered');
+    expect(sentTemplates.map((t) => t.templateName)).toEqual(['order_shipped', 'out_for_delivery', 'order_delivered']);
+    const e = await enrollmentsOf('status');
+    expect(e.map((x) => x.status)).toEqual(['completed', 'completed', 'completed']);
+    const [f] = await q<{ order_id: string }>(`select order_id from fulfillments where workspace_id = $1 and id = $2`, [e[0]!.trigger_ref_id]);
+    expect(f!.order_id).toBe(order.id);
+
+    // After an outage: a status update older than a day is not sent.
+    await sendTestStoreEvent(pool, as(), { kind: 'order', phone: '9876543210', amount: 499 });
+    await tick();
+    await sendTestStoreEvent(pool, as(), { kind: 'shipment', phone: '9876543210', shipmentStatus: 'shipped' });
+    await processShopifyEvents(pool, hasher, ws.workspaceId);
+    await pool.query(
+      `update domain_events set occurred_at = occurred_at - interval '2 days' where workspace_id = $1 and event_type = 'fulfillment.status_changed' and dispatched_at is null`,
+      [ws.workspaceId],
+    );
+    expect((await tick()).enrolled).toBe(0);
+    expect(sentTemplates).toHaveLength(3);
+
+    // STOP ALL withdraws order updates too: the next one is skipped for lack of consent.
+    const { processInboundMessage } = await import('./replies');
+    await processInboundMessage(pool, ws.workspaceId, {
+      channelAccountId: accountId, providerMessageId: `in.${randomUUID()}`, from: '+919876543210', type: 'text', text: 'STOP ALL', receivedAt: new Date(),
+    });
+    await ship('delivered');
+    expect(sentTemplates).toHaveLength(3);
+    const d = (await getJourney(pool, as(), journeys.status!))!;
+    expect(d.steps.find((x) => x.id === 'n_delivered')).toMatchObject({ sent: 1, skipped: [{ reason: 'no_consent', count: 1 }] });
   });
 });

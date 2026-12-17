@@ -4,7 +4,9 @@ import {
   can,
   maskEmail,
   maskPhone,
+  normalizePhone,
   sampleCheckoutPayload,
+  sampleFulfillmentPayload,
   sampleOrderPayload,
   type WorkspaceRole,
 } from '@nudgely/core';
@@ -333,7 +335,9 @@ export async function disconnectTestStore(pool: Pool, actor: Actor): Promise<voi
   });
 }
 
-export const TEST_EVENT_KINDS = ['order', 'cod_order', 'checkout', 'customer', 'uninstall'] as const;
+export const TEST_EVENT_KINDS = ['order', 'cod_order', 'checkout', 'shipment', 'customer', 'uninstall'] as const;
+export const TEST_SHIPMENT_STATUSES = ['shipped', 'out_for_delivery', 'delivered'] as const;
+export type TestShipmentStatus = (typeof TEST_SHIPMENT_STATUSES)[number];
 export type TestEventKind = (typeof TEST_EVENT_KINDS)[number];
 
 export interface TestEventInput {
@@ -347,6 +351,10 @@ export interface TestEventInput {
   emailMarketing?: boolean;
   /** Checkout only: make it look quiet for longer than the abandonment delay. */
   quietMinutes?: number | null;
+  /** Shipment only: what happened to the parcel of the customer's latest order. */
+  shipmentStatus?: TestShipmentStatus | null;
+  /** Shipment only: leave the tracking link out. */
+  noTracking?: boolean;
 }
 
 /** A stable fake Shopify customer id per phone/email, so repeat events land on one customer. */
@@ -422,10 +430,43 @@ export async function sendTestStoreEvent(pool: Pool, actor: Actor, input: TestEv
       topic = 'app/uninstalled';
       payload = { id, name: 'Test store' };
       break;
+    case 'shipment':
+      if (!(TEST_SHIPMENT_STATUSES as readonly string[]).includes(input.shipmentStatus ?? ''))
+        throw new StoreError('invalid', 'Choose what happened to the parcel.');
+      topic = 'fulfillments/create'; // decided below, once we know whether it shipped before
+      payload = {};
+      break;
   }
   return withWorkspace(pool, userCtx(actor), async (db) => {
     const store = await latestStore(db);
     if (!store || !store.test || store.uninstalledAt) throw new StoreError('not_found', 'Connect the test store first.');
+    if (input.kind === 'shipment') {
+      // The parcel of this customer's latest test-store order: one fulfilment per order, so
+      // "shipped", "out for delivery" and "delivered" update the same one.
+      const e164 = phone ? normalizePhone(phone) : null;
+      const o = await db.query<{ external_id: string; shipped: boolean }>(
+        `select o.external_id, exists (select 1 from fulfillments f where f.order_id = o.id) as shipped
+           from orders o join contacts c on c.id = o.contact_id
+          where o.store_id = $1 and o.cancelled_at is null
+            and ((c.phone_e164 is not null and c.phone_e164 = $2) or (c.email is not null and c.email = $3::citext))
+          order by o.created_at desc limit 1`,
+        [store.id, e164?.ok ? e164.e164 : null, email],
+      );
+      const order = o.rows[0];
+      if (!order) throw new StoreError('not_found', 'Send a test order for this customer first.');
+      const fid = 500_000_000 + (Number.parseInt(createHash('sha256').update(order.external_id).digest('hex').slice(0, 8), 16) % 400_000_000);
+      const awb = `TST${fid}`;
+      topic = order.shipped ? 'fulfillments/update' : 'fulfillments/create';
+      payload = sampleFulfillmentPayload({
+        id: fid,
+        orderId: order.external_id,
+        // A fresh shipment has no courier status in Shopify yet; the courier app adds it later.
+        shipmentStatus: input.shipmentStatus === 'shipped' ? null : input.shipmentStatus!,
+        trackingCompany: 'Test Courier',
+        trackingNumber: awb,
+        trackingUrl: input.noTracking ? null : `https://track.example.com/${awb}`,
+      });
+    }
     const r = await db.query<{ id: string }>(`select app.ingest_test_store_event($1, $2) as id`, [topic, payload]);
     return { eventId: r.rows[0]!.id, topic };
   });

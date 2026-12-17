@@ -212,9 +212,10 @@ describe.skipIf(!url)('Shopify normaliser against Postgres', () => {
     await pool.query(`update inbound_events set processed_at = now() - interval '2 minutes' where workspace_id = $1 and status = 'failed'`, [ws.workspaceId]);
     expect(await process()).toEqual({ processed: 1, ignored: 0, failed: 0 });
     expect(await events('fulfillment.created')).toBe(1);
+    expect(await events('fulfillment.status_changed')).toBe(1); // shipped: counts as in transit
     await deliver('fulfillments/update', { id: 81, order_id: id, status: 'success', shipment_status: 'delivered', updated_at: new Date(Date.now() + 1000).toISOString() });
     await process();
-    expect(await events('fulfillment.status_changed')).toBe(1);
+    expect(await events('fulfillment.status_changed')).toBe(2);
     const [f] = await q<{ delivered: boolean }>(`select delivered_at is not null as delivered from fulfillments where workspace_id = $1`);
     expect(f!.delivered).toBe(true);
     const [li] = await q<{ product: boolean; variant: boolean }>(

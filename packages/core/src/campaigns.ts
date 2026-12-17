@@ -134,6 +134,7 @@ export interface SendValues {
   orderTotal?: string | null;
   paymentMethod?: string | null;
   trackingUrl?: string | null;
+  courier?: string | null;
   checkoutRecoveryUrl?: string | null;
   checkoutTotal?: string | null;
   checkoutFirstItem?: string | null;
@@ -171,7 +172,11 @@ function valueFor(d: TemplateDraft, slot: string, v: SendValues): string {
       value = v.paymentMethod?.trim() ?? '';
       break;
     case 'order.tracking_url':
-      value = v.trackingUrl?.trim() ?? '';
+      // Like the cart link: a URL button carries the tracked short-link code.
+      value = (slot.startsWith('button.') ? v.linkCode : v.trackingUrl)?.trim() ?? '';
+      break;
+    case 'order.courier':
+      value = v.courier?.trim() ?? '';
       break;
     case 'checkout.recovery_url':
       // In a URL button the parameter is the tracked short-link code; in text, the full link.

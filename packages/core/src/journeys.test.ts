@@ -10,6 +10,7 @@ import {
   matchTextChoice,
   nextNodeId,
   objectLookup,
+  describeRules,
   orderedNodes,
   parseButtonPayload,
   parseDuration,
@@ -209,5 +210,26 @@ describe('journey send values', () => {
     expect(JSON.stringify(r.components)).toContain('Ab12Cd34Ef');
     expect(formatInr('1299.5')).toBe('₹1,299.50');
     expect(formatInr(null)).toBe('');
+  });
+});
+
+describe('describeRules', () => {
+  it('reads like a sentence', () => {
+    expect(
+      describeRules({
+        op: 'and',
+        rules: [{ field: 'event.shipment_status', operator: 'eq', value: 'out_for_delivery' }],
+      }),
+    ).toBe('Parcel status is out for delivery');
+    expect(
+      describeRules({
+        op: 'or',
+        rules: [
+          { field: 'workspace.settings.prepaid_incentive_enabled', operator: 'is_true' },
+          { field: 'contact.orders_count', operator: 'gt', value: 0 },
+        ],
+      }),
+    ).toBe('Prepaid incentive is turned on or Orders placed is more than 0');
+    expect(describeRules(undefined)).toBe('Always');
   });
 });

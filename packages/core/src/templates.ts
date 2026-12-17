@@ -47,6 +47,7 @@ export const BINDING_SOURCES = [
   { value: 'order.total', label: 'Order total', group: 'Order' },
   { value: 'order.payment_method', label: 'Payment method', group: 'Order' },
   { value: 'order.tracking_url', label: 'Tracking link', group: 'Order' },
+  { value: 'order.courier', label: 'Courier name', group: 'Order' },
   { value: 'checkout.recovery_url', label: 'Cart recovery link', group: 'Cart' },
   { value: 'checkout.total', label: 'Cart total', group: 'Cart' },
   { value: 'checkout.first_item', label: 'First item in cart', group: 'Cart' },

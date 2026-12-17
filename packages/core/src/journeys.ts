@@ -215,7 +215,63 @@ export function orderedNodes(def: JourneyDefinition): JourneyNode[] {
     }
   }
   for (const n of def.nodes) if (!seen.has(n.id)) order.push(n);
-  return order;
+  // A shared "Finish" that several branches lead to reads best at the end.
+  const sharedEnd = (n: JourneyNode) =>
+    n.type === 'exit' && def.edges.filter((e) => e.to === n.id).length > 1;
+  return [...order.filter((n) => !sharedEnd(n)), ...order.filter(sharedEnd)];
+}
+
+/** Plain-language names for the fields playbook conditions test. */
+const FIELD_LABELS: Record<string, string> = {
+  'event.shipment_status': 'Parcel status',
+  'workspace.settings.cod_to_prepaid_after_confirm': 'Prepaid offers after COD confirmation',
+  'workspace.settings.prepaid_incentive_enabled': 'Prepaid incentive',
+  'contact.orders_count': 'Orders placed',
+};
+
+function valueText(v: unknown): string {
+  if (Array.isArray(v)) return v.map(valueText).join(' or ');
+  return typeof v === 'string' ? v.replace(/_/g, ' ') : String(v);
+}
+
+/** One line for a condition step, e.g. "Parcel status is delivered". */
+export function describeRules(group: RuleGroup | undefined): string {
+  if (!group?.rules?.length) return 'Always';
+  const parts = group.rules.map((r) => {
+    if ('rules' in r) return `(${describeRules(r)})`;
+    const f = FIELD_LABELS[r.field] ?? r.field.split('.').pop()!.replace(/_/g, ' ');
+    switch (r.operator) {
+      case 'eq':
+        return `${f} is ${valueText(r.value)}`;
+      case 'neq':
+        return `${f} is not ${valueText(r.value)}`;
+      case 'in':
+        return `${f} is ${valueText(r.value)}`;
+      case 'not_in':
+        return `${f} is not ${valueText(r.value)}`;
+      case 'gt':
+        return `${f} is more than ${valueText(r.value)}`;
+      case 'gte':
+        return `${f} is at least ${valueText(r.value)}`;
+      case 'lt':
+        return `${f} is less than ${valueText(r.value)}`;
+      case 'lte':
+        return `${f} is at most ${valueText(r.value)}`;
+      case 'is_true':
+        return `${f} is turned on`;
+      case 'is_false':
+        return `${f} is turned off`;
+      case 'exists':
+        return `${f} is known`;
+      case 'not_exists':
+        return `${f} is not known`;
+      case 'contains':
+        return `${f} contains ${valueText(r.value)}`;
+      default:
+        return f;
+    }
+  });
+  return parts.join(group.op === 'or' ? ' or ' : ' and ');
 }
 
 export interface WaitChoice {

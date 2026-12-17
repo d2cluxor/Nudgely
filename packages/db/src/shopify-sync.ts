@@ -643,8 +643,16 @@ async function handleFulfillment(c: Ctx, payload: unknown): Promise<Outcome> {
   if (!order.is_test) {
     const id = r.rows[0]!.id;
     if (!before) await domainEvent(c, 'fulfillment.created', 'fulfillment', id, order.contact_id, { order_id: order.id, has_tracking: Boolean(f.trackingUrl || f.trackingNumber) });
-    else if (f.shipmentStatus && f.shipmentStatus !== before.shipment_status)
-      await domainEvent(c, 'fulfillment.status_changed', 'fulfillment', id, order.contact_id, { order_id: order.id, shipment_status: f.shipmentStatus });
+    // A new successful fulfilment means the parcel has left: Shopify often has no shipment
+    // status yet (the courier app fills it in later), so it counts as in transit. The order
+    // status journey sends one message per fulfilment and status (doc 08 §16, F-11F rule 2).
+    const shipment = f.shipmentStatus ?? (!before && f.status === 'success' ? 'in_transit' : null);
+    if (shipment && shipment !== (before?.shipment_status ?? null))
+      await domainEvent(c, 'fulfillment.status_changed', 'fulfillment', id, order.contact_id, {
+        order_id: order.id,
+        shipment_status: shipment,
+        ...(f.shipmentStatus ? {} : { assumed: true }),
+      });
   }
   return { status: 'processed' };
 }
