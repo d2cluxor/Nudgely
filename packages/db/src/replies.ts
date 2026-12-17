@@ -13,6 +13,7 @@ import {
   type KeywordRule,
   type WorkspaceRole,
 } from '@nudgely/core';
+import { routeJourneyReply } from './journeys';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -60,6 +61,8 @@ export interface InboundResult {
   action: KeywordAction | null;
   contactId: string | null;
   consentChanged: boolean;
+  /** Set when the reply answered a journey waiting for it. */
+  journey?: { enrollmentId: string; choice: string } | null;
 }
 
 async function activeRules(db: Queryable): Promise<KeywordRule[]> {
@@ -139,8 +142,18 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
         }
       }
     }
+    // Doc 08 §11 routing order: opt-out/opt-in keywords first (above), then journey replies.
+    let journey: { enrollmentId: string; choice: string } | null = null;
+    if (contactId && !cls.action) {
+      journey = await routeJourneyReply(db, contactId, { payload: msg.payload, text: msg.text, intent: cls.intent });
+      if (journey)
+        await db.query(
+          `update inbound_messages set payload = payload || jsonb_build_object('journey_enrollment_id', $2::text, 'choice', $3::text) where id = $1`,
+          [id, journey.enrollmentId, journey.choice],
+        );
+    }
     await db.query(`update inbound_messages set processed_at = now() where id = $1`, [id]);
-    return { duplicate: false, intent: cls.intent, action: cls.action, contactId, consentChanged };
+    return { duplicate: false, intent: cls.intent, action: cls.action, contactId, consentChanged, journey };
   });
 }
 
@@ -157,6 +170,10 @@ export interface ReplyRow {
   phone: string | null;
   campaignId: string | null;
   campaignName: string | null;
+  journeyId: string | null;
+  journeyName: string | null;
+  /** The journey choice this reply answered (e.g. "confirm"), if any. */
+  journeyChoice: string | null;
 }
 
 export const REPLY_FILTERS = ['all', 'stop', 'start', 'buttons', 'free_text'] as const;
@@ -178,13 +195,16 @@ export async function listReplies(pool: Pool, actor: Actor, opts: { filter?: Rep
     const r = await db.query<{
       id: string; received_at: Date; intent: InboundIntent; message_type: string; body: string | null; payload: Record<string, string>;
       contact_id: string | null; first_name: string | null; last_name: string | null; from_address: string | null; campaign_id: string | null; campaign_name: string | null;
+      journey_id: string | null; journey_name: string | null;
     }>(
       `select i.id, i.received_at, i.intent, i.message_type, i.body, i.payload, i.contact_id, c.first_name, c.last_name, i.from_address,
-              m.campaign_id, cp.name as campaign_name
+              m.campaign_id, cp.name as campaign_name, jn.id as journey_id, jn.name as journey_name
          from inbound_messages i
          left join contacts c on c.id = i.contact_id
-         left join lateral (select campaign_id from messages where provider_message_id = i.context_provider_message_id limit 1) m on true
+         left join lateral (select campaign_id, journey_id from messages where provider_message_id = i.context_provider_message_id limit 1) m on true
          left join campaigns cp on cp.id = m.campaign_id
+         left join journeys jn on jn.id = coalesce(m.journey_id,
+           (select e.journey_id from journey_enrollments e where e.id::text = i.payload->>'journey_enrollment_id'))
         where ($1::text[] is null or i.intent = any($1::text[]))
         order by i.received_at desc
         limit $2`,
@@ -203,6 +223,9 @@ export async function listReplies(pool: Pool, actor: Actor, opts: { filter?: Rep
       phone: x.from_address ? (masked ? maskPhone(x.from_address) : x.from_address) : null,
       campaignId: x.campaign_id,
       campaignName: x.campaign_name,
+      journeyId: x.journey_id,
+      journeyName: x.journey_name,
+      journeyChoice: x.payload?.choice ?? null,
     }));
   });
 }
@@ -291,12 +314,15 @@ export async function simulateSandboxReply(
   const found = await withWorkspace(pool, ctx(actor), async (db) => {
     const a = await db.query<{ id: string }>(`select id from channel_accounts where provider = 'sandbox' and status = 'active' limit 1`);
     const m = input.button
-      ? await db.query<{ provider_message_id: string }>(
-          `select provider_message_id from messages where to_address = $1 and provider_message_id is not null order by created_at desc limit 1`,
+      ? await db.query<{ provider_message_id: string; buttons: Array<{ text?: string; payload?: string | null }> | null }>(
+          `select provider_message_id, rendered->'buttons' as buttons from messages
+            where to_address = $1 and provider_message_id is not null order by created_at desc limit 1`,
           [phone.e164],
         )
       : null;
-    return { accountId: a.rows[0]?.id, context: m?.rows[0]?.provider_message_id ?? null };
+    // A tap on one of the message's own quick replies carries that button's payload.
+    const tapped = m?.rows[0]?.buttons?.find((b) => b.payload && b.text?.trim().toLowerCase() === text.toLowerCase());
+    return { accountId: a.rows[0]?.id, context: m?.rows[0]?.provider_message_id ?? null, payload: tapped?.payload ?? null };
   });
   if (!found.accountId) throw new ReplyError('not_found', 'Add a test number in Settings → Channels first.');
   const stop = /^stop promotions$/i.test(text);
@@ -306,7 +332,7 @@ export async function simulateSandboxReply(
     from: phone.e164,
     type: input.button ? 'button' : 'text',
     text,
-    payload: input.button ? (stop ? 'optout:marketing' : text.toLowerCase().replace(/\s+/g, '_').slice(0, 64)) : null,
+    payload: input.button ? (stop ? 'optout:marketing' : (found.payload ?? text.toLowerCase().replace(/\s+/g, '_').slice(0, 64))) : null,
     contextProviderMessageId: found.context,
     receivedAt: new Date(),
   });

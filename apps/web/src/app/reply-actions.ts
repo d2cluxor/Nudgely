@@ -53,7 +53,9 @@ export async function simulateReplyAction(
           ? r.consentChanged
             ? `${who} ${ACTION_LABEL[r.action]}.`
             : `Keyword recognised; consent was already in that state.`
-          : `Stored as ${r.intent.replace('_', ' ')}.`,
+          : r.journey
+            ? `Answered a journey (${r.journey.choice.replace('_', ' ')}). It continues within a minute.`
+            : `Stored as ${r.intent.replace('_', ' ')}.`,
       },
     };
   } catch (err) {

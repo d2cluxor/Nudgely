@@ -122,6 +122,12 @@ export function summarise(action: string, before: Record<string, unknown> | null
       return `Campaign “${a.name}” cancelled; ${a.messages_cancelled ?? 0} messages not sent`;
     case 'campaign.deleted':
       return `Campaign “${a.name}” deleted`;
+    case 'journey.installed':
+      return `Journey “${a.name}” set up from a playbook`;
+    case 'journey.activated':
+      return `Journey “${a.name}” turned on`;
+    case 'journey.paused':
+      return `Journey “${a.name}” paused`;
     case 'keyword.added':
       return `Keyword “${a.pattern}” added (${String(a.action).replace(/_/g, ' ')})`;
     case 'keyword.removed':

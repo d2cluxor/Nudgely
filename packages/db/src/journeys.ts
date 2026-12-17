@@ -1,0 +1,1477 @@
+import { createHash } from 'node:crypto';
+import {
+  EVENT_GOALS,
+  EVENT_TRIGGERS,
+  NODE_TYPE_LABELS,
+  PASS_THROUGH_NODE_TYPES,
+  TRIGGER_LABELS,
+  assertCan,
+  buildSendComponents,
+  consentAllows,
+  describeDuration,
+  evaluateRules,
+  formatButtonPayload,
+  formatInr,
+  inQuietHours,
+  matchTextChoice,
+  maskPhone,
+  newLinkCode,
+  nextNodeId,
+  nextSendableTime,
+  nodeById,
+  objectLookup,
+  orderedNodes,
+  parseButtonPayload,
+  parseDuration,
+  renderPlaceholders,
+  trackedDestination,
+  utmSlug,
+  validateDefinition,
+  type ConsentState,
+  type DefinitionProblem,
+  type EnrollmentStatus,
+  type JourneyDefinition,
+  type JourneyNode,
+  type JourneyStatus,
+  type TemplateDraft,
+  type WaitChoice,
+  type WorkspaceRole,
+} from '@nudgely/core';
+import { approvedTemplate, messagingPolicies, type SendOutcome, type SendRequest } from './campaigns';
+import { createTemplate, saveTemplate } from './templates';
+import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
+
+/**
+ * Journeys (doc 08; FR-JRN-*). A journey is installed from a playbook, mapped to the
+ * workspace's own WhatsApp templates, and turned on. Domain events (the outbox the Shopify
+ * sync writes) enroll contacts and end enrollments whose goal was reached; the runner then
+ * walks each enrollment through its steps one node at a time.
+ *
+ * The runner is driven by the database, not by a workflow engine: `next_run_at` says when an
+ * enrollment needs attention (now, after a delay, when a reply wait times out, after quiet
+ * hours), and the worker's minute sweep advances every enrollment that is due. Each node runs
+ * in its own transaction; provider calls happen between transactions, with the message row as
+ * the lease, so a crash never sends a step twice.
+ */
+export class JourneyError extends Error {
+  constructor(
+    public readonly code: 'invalid' | 'not_found' | 'exists' | 'blocked',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'JourneyError';
+  }
+}
+
+interface Actor {
+  workspaceId: string;
+  userId: string;
+  role: WorkspaceRole;
+}
+
+const ctx = (a: Actor) => ({ workspaceId: a.workspaceId, userId: a.userId, actorType: 'user' as const });
+const sys = (workspaceId: string) => ({ workspaceId, actorType: 'system' as const });
+const isUuid = (v: unknown): v is string =>
+  typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+
+/** Playbooks this release can install (both run on WhatsApp with the test store). */
+export const INSTALLABLE_PLAYBOOKS = ['abandoned_cart_3_step', 'cod_confirmation'] as const;
+/** A send whose outcome was never recorded for this long is marked failed, never re-sent. */
+const STALE_SEND_MINUTES = 10;
+/** Steps one advance call may run for one enrollment (guards against runaway graphs). */
+const MAX_STEPS_PER_CALL = 30;
+/** Short-link lifetime for journey messages. */
+const LINK_DAYS = 30;
+
+const DEFAULT_SESSION_TEXT: Record<string, string> = {
+  'session:cod_confirmed_ack': 'Thank you! Your order {{context.order.name}} is confirmed. We will ship it soon.',
+  'session:cod_cancel_ack':
+    'Got it. We have passed your request to cancel order {{context.order.name}} to our team. They will confirm shortly.',
+  'session:cod_address_ack':
+    'Thanks! Please reply with your full new address and PIN code, and our team will update order {{context.order.name}}.',
+};
+
+async function audit(db: Queryable, actor: Actor, action: string, id: string, after: Record<string, unknown>) {
+  await db.query(
+    `insert into audit_logs (workspace_id, actor_type, actor_id, actor_label, action, target_type, target_id, after)
+     values ($1, 'user', $2, (select email::text from users where id = $2), $3, 'journeys', $4, $5)`,
+    [actor.workspaceId, actor.userId, action, id, after],
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Playbooks and setup
+// ---------------------------------------------------------------------------
+export interface PlaybookSummary {
+  key: string;
+  name: string;
+  description: string;
+  trigger: string;
+  journeyId: string | null;
+  journeyStatus: JourneyStatus | null;
+}
+
+export async function listPlaybooks(pool: Pool, actor: Actor): Promise<PlaybookSummary[]> {
+  assertCan(actor.role, 'journeys.read');
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const r = await db.query<{ key: string; name: string; description: string; trigger_type: string; journey_id: string | null; status: JourneyStatus | null }>(
+      `select p.key, p.name, p.description, p.trigger_type, j.id as journey_id, j.status
+         from playbooks p
+         left join lateral (select id, status from journeys where playbook_key = p.key and status <> 'archived' order by created_at desc limit 1) j on true
+        where p.is_active and p.key = any($1::text[])
+        order by array_position($1::text[], p.key)`,
+      [INSTALLABLE_PLAYBOOKS],
+    );
+    return r.rows.map((x) => ({
+      key: x.key,
+      name: x.name,
+      description: x.description,
+      trigger: TRIGGER_LABELS[x.trigger_type] ?? x.trigger_type,
+      journeyId: x.journey_id,
+      journeyStatus: x.status,
+    }));
+  });
+}
+
+export interface SetupSlot {
+  /** Playbook template key, e.g. "cart_reminder_1" or "session:cod_confirmed_ack". */
+  key: string;
+  kind: 'template' | 'session';
+  stepLabel: string;
+  /** Quick-reply buttons the template needs, in order (for reply waits). */
+  buttons: string[];
+  /** Suggested template id (same name as the key). */
+  suggestedTemplateId: string | null;
+  defaultText: string;
+}
+export interface TemplateOption {
+  id: string;
+  name: string;
+  language: string;
+  category: string;
+  status: string;
+  quickReplies: string[];
+}
+export interface PlaybookSetup {
+  key: string;
+  name: string;
+  description: string;
+  trigger: string;
+  slots: SetupSlot[];
+  templates: TemplateOption[];
+  notes: string[];
+}
+
+const SESSION_LABELS: Record<string, string> = {
+  'session:cod_confirmed_ack': 'Reply after the customer confirms',
+  'session:cod_cancel_ack': 'Reply after a cancel request',
+  'session:cod_address_ack': 'Reply after an address change request',
+};
+
+const BUTTON_LABELS: Record<string, string> = { confirm: 'Confirm', cancel: 'Cancel', change_address: 'Change address' };
+
+async function loadPlaybook(db: Queryable, key: string) {
+  if (!(INSTALLABLE_PLAYBOOKS as readonly string[]).includes(key)) throw new JourneyError('not_found', 'Playbook not found.');
+  const r = await db.query<{ key: string; name: string; description: string; trigger_type: string; default_definition: JourneyDefinition }>(
+    `select key, name, description, trigger_type, default_definition from playbooks where key = $1 and is_active`,
+    [key],
+  );
+  const p = r.rows[0];
+  if (!p) throw new JourneyError('not_found', 'Playbook not found.');
+  return p;
+}
+
+function installNotes(def: JourneyDefinition): string[] {
+  const notes: string[] = [];
+  if (def.nodes.some((n) => n.type === 'send_whatsapp' && n.config.fallback))
+    notes.push('Email fallback is not available yet: contacts who cannot get WhatsApp are skipped.');
+  for (const n of def.nodes)
+    if ((PASS_THROUGH_NODE_TYPES as readonly string[]).includes(n.type))
+      notes.push(`The "${n.label ?? NODE_TYPE_LABELS[n.type] ?? n.type}" step is skipped until ${n.type === 'webhook_call' ? 'webhooks are' : 'that channel is'} available.`);
+  if (def.nodes.some((n) => n.type === 'commerce_action'))
+    notes.push('Order tags are saved in Nudgely. Writing them to Shopify needs the Shopify app connection.');
+  return notes;
+}
+
+function slotsOf(def: JourneyDefinition): Array<Omit<SetupSlot, 'suggestedTemplateId'>> {
+  const out = new Map<string, Omit<SetupSlot, 'suggestedTemplateId'>>();
+  for (const n of orderedNodes(def)) {
+    if (n.type !== 'send_whatsapp') continue;
+    const key = String(n.config.template_key ?? '');
+    if (!key || out.has(key)) continue;
+    const payloads = (n.config.button_payloads ?? {}) as Record<string, string>;
+    const buttons = Object.keys(payloads)
+      .sort((a, b) => Number(a) - Number(b))
+      .map((i) => BUTTON_LABELS[payloads[i]!] ?? payloads[i]!);
+    out.set(key, {
+      key,
+      kind: key.startsWith('session:') ? 'session' : 'template',
+      stepLabel: SESSION_LABELS[key] ?? n.label ?? NODE_TYPE_LABELS[n.type]!,
+      buttons,
+      defaultText: DEFAULT_SESSION_TEXT[key] ?? '',
+    });
+  }
+  return [...out.values()];
+}
+
+async function templateOptions(db: Queryable): Promise<TemplateOption[]> {
+  const r = await db.query<{ id: string; name: string; language: string; category: string; status: string; components: Array<{ type: string; buttons?: Array<{ type: string; text: string }> }> }>(
+    `select t.id, t.name, t.language, t.category, t.status, v.components
+       from templates t join template_versions v on v.id = t.current_version_id
+      where t.channel = 'whatsapp' and t.status <> 'disabled'
+      order by (t.status = 'approved') desc, t.name`,
+  );
+  return r.rows.map((t) => ({
+    id: t.id,
+    name: t.name,
+    language: t.language,
+    category: t.category,
+    status: t.status,
+    quickReplies: (t.components.find((c) => c.type === 'BUTTONS')?.buttons ?? []).map((b) => (b.type === 'QUICK_REPLY' ? b.text : '')),
+  }));
+}
+
+export async function playbookSetup(pool: Pool, actor: Actor, key: string): Promise<PlaybookSetup> {
+  assertCan(actor.role, 'journeys.read');
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const p = await loadPlaybook(db, key);
+    const templates = await templateOptions(db);
+    return {
+      key: p.key,
+      name: p.name,
+      description: p.description,
+      trigger: TRIGGER_LABELS[p.trigger_type] ?? p.trigger_type,
+      slots: slotsOf(p.default_definition).map((s) => ({
+        ...s,
+        suggestedTemplateId: s.kind === 'template' ? (templates.find((t) => t.name === s.key)?.id ?? null) : null,
+      })),
+      templates,
+      notes: installNotes(p.default_definition),
+    };
+  });
+}
+
+/**
+ * Starter content for the playbook's WhatsApp templates, created as drafts named after the
+ * template keys so setup can pick them up. The merchant reviews and submits them as usual.
+ */
+export function starterTemplates(linkBase: string): Record<string, TemplateDraft> {
+  const cartButton = (text: string) => ({ type: 'url' as const, text, url: `${linkBase}/l/{{1}}` });
+  const link = { sample: 'Ab12Cd34Ef', binding: 'checkout.recovery_url' as const };
+  const name = { sample: 'Asha', binding: 'contact.first_name' as const, fallback: 'there' };
+  const base = { header: { type: 'none' as const }, language: 'en', footer: '' };
+  return {
+    cart_reminder_1: {
+      ...base,
+      name: 'cart_reminder_1',
+      category: 'marketing',
+      body: 'Hi {{1}}, you left {{2}} in your cart. It is still saved for you. Tap below to finish your order.',
+      footer: 'Reply STOP to opt out',
+      buttons: [cartButton('Finish my order')],
+      variables: { 'body.1': name, 'body.2': { sample: 'Masala chai', binding: 'checkout.first_item', fallback: 'your items' }, 'button.0.1': link },
+    },
+    cart_reminder_2_offer: {
+      ...base,
+      name: 'cart_reminder_2_offer',
+      category: 'marketing',
+      body: 'Hi {{1}}, your cart of {{2}} is waiting. Complete your order before it sells out.',
+      footer: 'Reply STOP to opt out',
+      buttons: [cartButton('Go to my cart')],
+      variables: { 'body.1': name, 'body.2': { sample: '₹1,299', binding: 'checkout.total', fallback: 'items' }, 'button.0.1': link },
+    },
+    cart_reminder_3_last: {
+      ...base,
+      name: 'cart_reminder_3_last',
+      category: 'marketing',
+      body: 'Last reminder, {{1}}: we can only hold your cart a little longer.',
+      footer: 'Reply STOP to opt out',
+      buttons: [cartButton('Finish my order')],
+      variables: { 'body.1': name, 'button.0.1': link },
+    },
+    cod_confirm: {
+      ...base,
+      name: 'cod_confirm',
+      category: 'utility',
+      body: 'Hi {{1}}, thank you for your order {{2}} of {{3}}, to be paid on delivery. Please confirm so we can ship it.',
+      buttons: [
+        { type: 'quick_reply', text: 'Confirm order' },
+        { type: 'quick_reply', text: 'Cancel order' },
+        { type: 'quick_reply', text: 'Change address' },
+      ],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: '#1001', binding: 'order.name' },
+        'body.3': { sample: '₹999', binding: 'order.total' },
+      },
+    },
+    cod_confirm_reminder: {
+      ...base,
+      name: 'cod_confirm_reminder',
+      category: 'utility',
+      body: 'Reminder: your cash-on-delivery order {{1}} is waiting for your confirmation before we can ship it.',
+      buttons: [
+        { type: 'quick_reply', text: 'Confirm order' },
+        { type: 'quick_reply', text: 'Cancel order' },
+        { type: 'quick_reply', text: 'Change address' },
+      ],
+      variables: { 'body.1': { sample: '#1001', binding: 'order.name' } },
+    },
+  };
+}
+
+/**
+ * Create the playbook's missing WhatsApp templates from the starter content, as drafts.
+ * Returns the ids of every playbook template that is still a draft (new or existing), so the
+ * caller can submit them for approval.
+ */
+export async function createStarterTemplates(pool: Pool, actor: Actor, key: string, linkBase: string): Promise<{ created: number; drafts: string[] }> {
+  assertCan(actor.role, 'templates.write');
+  const keys = await withWorkspace(pool, ctx(actor), async (db) => slotsOf((await loadPlaybook(db, key)).default_definition).filter((s) => s.kind === 'template').map((s) => s.key));
+  const starters = starterTemplates(linkBase);
+  let created = 0;
+  for (const k of keys) {
+    const draft = starters[k];
+    if (!draft) continue;
+    const exists = await withWorkspace(pool, ctx(actor), async (db) =>
+      (await db.query(`select 1 from templates where channel = 'whatsapp' and name = $1 and language = $2`, [k, draft.language])).rowCount,
+    );
+    if (exists) continue;
+    const { id } = await createTemplate(pool, actor, { name: k, category: draft.category, language: draft.language });
+    await saveTemplate(pool, actor, id, draft);
+    created++;
+  }
+  const drafts = await withWorkspace(pool, ctx(actor), async (db) =>
+    (
+      await db.query<{ id: string }>(`select id from templates where channel = 'whatsapp' and name = any($1::text[]) and status = 'draft'`, [keys])
+    ).rows.map((r) => r.id),
+  );
+  return { created, drafts };
+}
+
+// ---------------------------------------------------------------------------
+// Install, list, detail, status
+// ---------------------------------------------------------------------------
+export interface InstallInput {
+  name?: string;
+  /** Playbook template key → workspace template id. */
+  templates: Record<string, string>;
+  /** Session message key → text. Missing keys use the default text. */
+  sessionTexts?: Record<string, string>;
+}
+
+export async function installPlaybook(pool: Pool, actor: Actor, key: string, input: InstallInput): Promise<string> {
+  assertCan(actor.role, 'playbooks.install');
+  assertCan(actor.role, 'journeys.write');
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const p = await loadPlaybook(db, key);
+    const existing = await db.query(`select 1 from journeys where playbook_key = $1 and status <> 'archived'`, [key]);
+    if (existing.rowCount) throw new JourneyError('exists', 'This playbook is already set up. Open it from the journeys list.');
+    const def = structuredClone(p.default_definition);
+    const options = await templateOptions(db);
+    for (const n of def.nodes) {
+      if (n.type !== 'send_whatsapp') continue;
+      const tk = String(n.config.template_key ?? '');
+      if (tk.startsWith('session:')) {
+        const text = (input.sessionTexts?.[tk] ?? DEFAULT_SESSION_TEXT[tk] ?? '').trim();
+        if (!text || text.length > 1000) throw new JourneyError('invalid', `Write the message for "${n.label ?? n.id}" (up to 1,000 characters).`);
+        n.config.session_text = text;
+      } else {
+        const id = input.templates[tk];
+        if (!isUuid(id) || !options.some((o) => o.id === id))
+          throw new JourneyError('invalid', `Choose a WhatsApp template for "${n.label ?? n.id}".`);
+        n.config.template_id = id;
+      }
+    }
+    const name = (input.name ?? p.name).trim().replace(/\s+/g, ' ').slice(0, 120) || p.name;
+    const j = await db.query<{ id: string }>(
+      `insert into journeys (workspace_id, name, status, trigger_type, trigger_filter, playbook_key, reentry_policy, created_by, install_notes)
+       values ($1, $2, 'draft', $3, $4, $5, $6, $7, $8) returning id`,
+      [actor.workspaceId, name, p.trigger_type, def.trigger.filters ?? {}, key, def.reentry ?? {}, actor.userId, installNotes(def)],
+    );
+    const id = j.rows[0]!.id;
+    const body = JSON.stringify(def);
+    await db.query(
+      `insert into journey_versions (workspace_id, journey_id, version, definition, checksum) values ($1, $2, 1, $3::jsonb, $4)`,
+      [actor.workspaceId, id, body, createHash('sha256').update(body).digest('hex')],
+    );
+    await audit(db, actor, 'journey.installed', id, { name, playbook: key });
+    return id;
+  });
+}
+
+async function latestVersion(db: Queryable, journeyId: string) {
+  const r = await db.query<{ id: string; definition: JourneyDefinition; version: number }>(
+    `select id, definition, version from journey_versions where journey_id = $1 order by version desc limit 1`,
+    [journeyId],
+  );
+  return r.rows[0] ?? null;
+}
+
+/** Everything that stops a journey from being turned on: structure, templates, channel. */
+async function journeyProblems(db: Queryable, def: JourneyDefinition): Promise<DefinitionProblem[]> {
+  const problems = validateDefinition(def);
+  const acc = await db.query(`select 1 from channel_accounts where channel = 'whatsapp' and status = 'active' limit 1`);
+  if (!acc.rowCount) problems.push({ message: 'Connect a WhatsApp number first (Settings → Channels).' });
+  for (const n of def.nodes) {
+    if (n.type !== 'send_whatsapp' || n.config.session_text) continue;
+    const label = n.label ?? n.id;
+    const id = n.config.template_id;
+    const t = isUuid(id) ? await approvedTemplate(db, id) : null;
+    if (!t) {
+      problems.push({ nodeId: n.id, message: `"${label}" has no WhatsApp template.` });
+      continue;
+    }
+    if (!t.approved) {
+      problems.push({ nodeId: n.id, message: `Template ${t.name} for "${label}" is not approved yet.` });
+      continue;
+    }
+    const payloads = (n.config.button_payloads ?? {}) as Record<string, string>;
+    for (const i of Object.keys(payloads))
+      if (t.approved.draft.buttons[Number(i)]?.type !== 'quick_reply')
+        problems.push({ nodeId: n.id, message: `Template ${t.name} needs a quick-reply button ${Number(i) + 1} for "${BUTTON_LABELS[payloads[i]!] ?? payloads[i]}".` });
+  }
+  return problems;
+}
+
+export interface JourneyListItem {
+  id: string;
+  name: string;
+  status: JourneyStatus;
+  trigger: string;
+  playbookKey: string | null;
+  inProgress: number;
+  entered: number;
+  sent: number;
+  goalMet: number;
+  updatedAt: Date;
+}
+
+export async function listJourneys(pool: Pool, actor: Actor): Promise<JourneyListItem[]> {
+  assertCan(actor.role, 'journeys.read');
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const r = await db.query<{ id: string; name: string; status: JourneyStatus; trigger_type: string; playbook_key: string | null; updated_at: Date; in_progress: number; entered: number; sent: number; goal_met: number }>(
+      `select j.id, j.name, j.status, j.trigger_type, j.playbook_key, j.updated_at,
+              (select count(*) from journey_enrollments e where e.journey_id = j.id and e.status in ('active', 'waiting'))::int as in_progress,
+              (select count(*) from journey_enrollments e where e.journey_id = j.id)::int as entered,
+              (select count(*) from messages m where m.journey_id = j.id and m.status in ('sent', 'delivered', 'read'))::int as sent,
+              (select count(*) from journey_enrollments e where e.journey_id = j.id and e.exit_reason like 'goal:%')::int as goal_met
+         from journeys j where j.status <> 'archived' order by j.created_at`,
+    );
+    return r.rows.map((x) => ({
+      id: x.id,
+      name: x.name,
+      status: x.status,
+      trigger: TRIGGER_LABELS[x.trigger_type] ?? x.trigger_type,
+      playbookKey: x.playbook_key,
+      inProgress: x.in_progress,
+      entered: x.entered,
+      sent: x.sent,
+      goalMet: x.goal_met,
+      updatedAt: x.updated_at,
+    }));
+  });
+}
+
+export interface JourneyStep {
+  id: string;
+  type: string;
+  typeLabel: string;
+  label: string;
+  summary: string;
+  here: number;
+  done: number;
+  sent: number;
+  skipped: Array<{ reason: string; count: number }>;
+  failed: number;
+  outcomes: Array<{ outcome: string; count: number }>;
+}
+export interface EnrollmentRow {
+  id: string;
+  contactId: string;
+  contact: string;
+  status: EnrollmentStatus;
+  step: string | null;
+  enteredAt: Date;
+  exitedAt: Date | null;
+  exitReason: string | null;
+  /** When a delay or reply wait ends, if that is more than a minute away. */
+  waitingUntil: Date | null;
+}
+export interface JourneyDetail {
+  id: string;
+  name: string;
+  status: JourneyStatus;
+  trigger: string;
+  playbookKey: string | null;
+  version: number;
+  notes: string[];
+  problems: DefinitionProblem[];
+  steps: JourneyStep[];
+  goals: string[];
+  enrollments: EnrollmentRow[];
+  totals: { entered: number; inProgress: number; completed: number; goalMet: number; exited: number };
+}
+
+const SKIP_LABELS: Record<string, string> = {
+  no_consent: 'No consent',
+  suppressed: 'Opted out',
+  invalid_recipient: 'No WhatsApp number',
+  frequency_cap: 'Message limit reached',
+  quiet_hours: 'Quiet hours',
+  max_delay: 'Too late after quiet hours',
+  template_not_approved: 'Template not approved',
+  channel_paused: 'No WhatsApp number connected',
+  outside_session_window: 'No recent reply (24-hour window)',
+  missing_variable: 'Missing order or cart details',
+  not_available: 'Not available yet',
+  no_order: 'No order',
+};
+export const skipLabel = (r: string) => SKIP_LABELS[r] ?? r.replace(/_/g, ' ');
+
+function stepSummary(n: JourneyNode, templateNames: Map<string, string>): string {
+  const c = n.config;
+  switch (n.type) {
+    case 'send_whatsapp':
+      if (c.session_text) {
+        const t = String(c.session_text).replace(/\{\{\s*context\.order\.name\s*\}\}/g, '#order');
+        return `Reply in the chat: “${t.slice(0, 80)}${t.length > 80 ? '…' : ''}”`;
+      }
+      return `Template ${templateNames.get(String(c.template_id)) ?? '(not chosen)'}`;
+    case 'wait_delay':
+      return c.relative_to === 'enrollment_start' ? `Until ${describeDuration(c.duration)} after the journey started` : `For ${describeDuration(c.duration)}`;
+    case 'wait_until_event': {
+      const choices = (c.choices as WaitChoice[] | undefined)?.map((x) => BUTTON_LABELS[x.id] ?? x.id).join(', ');
+      return `Up to ${describeDuration(c.timeout)} for a reply (${choices})`;
+    }
+    case 'update_contact':
+      return Array.isArray(c.add_tags) ? `Add tag ${(c.add_tags as string[]).join(', ')}` : 'Save details on the contact';
+    case 'commerce_action':
+      return `Tag the order “${String(c.value ?? '')}”`;
+    case 'condition':
+      return 'Only if prepaid offers after confirmation are turned on';
+    case 'exit':
+      return 'The journey ends';
+    default:
+      return 'Skipped: not available yet';
+  }
+}
+
+const GOAL_LABELS: Record<string, string> = {
+  order_created: 'An order is placed',
+  checkout_completed: 'The cart is checked out',
+  order_paid: 'The order is paid',
+  custom_event: 'The order is cancelled',
+  order_cancelled: 'The order is cancelled',
+};
+
+export async function getJourney(pool: Pool, actor: Actor, id: string): Promise<JourneyDetail | null> {
+  assertCan(actor.role, 'journeys.read');
+  if (!isUuid(id)) return null;
+  const pii = actor.role !== 'analyst' && actor.role !== 'developer';
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const j = await db.query<{ id: string; name: string; status: JourneyStatus; trigger_type: string; playbook_key: string | null; install_notes: string[] }>(
+      `select id, name, status, trigger_type, playbook_key, install_notes from journeys where id = $1 and status <> 'archived'`,
+      [id],
+    );
+    const row = j.rows[0];
+    if (!row) return null;
+    const v = await latestVersion(db, id);
+    if (!v) return null;
+    const def = v.definition;
+    const tids = def.nodes.map((n) => n.config.template_id).filter(isUuid);
+    const names = new Map(
+      (await db.query<{ id: string; name: string }>(`select id, name from templates where id = any($1::uuid[])`, [tids])).rows.map((t) => [t.id, t.name]),
+    );
+    const runs = await db.query<{ node_id: string; status: string; outcome: string | null; n: number }>(
+      `select s.node_id, s.status, s.outcome, count(*)::int as n from journey_step_runs s
+         join journey_enrollments e on e.id = s.enrollment_id where e.journey_id = $1
+        group by 1, 2, 3`,
+      [id],
+    );
+    const here = await db.query<{ node: string; n: number }>(
+      `select current_node_id as node, count(*)::int as n from journey_enrollments where journey_id = $1 and status in ('active', 'waiting') group by 1`,
+      [id],
+    );
+    const steps: JourneyStep[] = orderedNodes(def).map((n) => {
+      const mine = runs.rows.filter((r) => r.node_id === n.id);
+      const sum = (f: (r: (typeof mine)[number]) => boolean) => mine.filter(f).reduce((a, r) => a + r.n, 0);
+      const skipped = new Map<string, number>();
+      for (const r of mine.filter((x) => x.status === 'skipped')) {
+        const reason = (r.outcome ?? 'skipped').replace(/^skipped_/, '');
+        skipped.set(reason, (skipped.get(reason) ?? 0) + r.n);
+      }
+      const outcomes = new Map<string, number>();
+      for (const r of mine.filter((x) => x.status === 'succeeded' && x.outcome && x.outcome !== 'sent' && x.outcome !== 'done'))
+        outcomes.set(r.outcome!, (outcomes.get(r.outcome!) ?? 0) + r.n);
+      return {
+        id: n.id,
+        type: n.type,
+        typeLabel: NODE_TYPE_LABELS[n.type] ?? n.type,
+        label: SESSION_LABELS[String(n.config.template_key ?? '')] ?? n.label ?? NODE_TYPE_LABELS[n.type] ?? n.id,
+        summary: stepSummary(n, names),
+        here: here.rows.find((h) => h.node === n.id)?.n ?? 0,
+        done: sum((r) => r.status === 'succeeded'),
+        sent: sum((r) => r.status === 'succeeded' && r.outcome === 'sent'),
+        skipped: [...skipped].map(([reason, count]) => ({ reason, count })),
+        failed: sum((r) => r.status === 'failed'),
+        outcomes: [...outcomes].map(([outcome, count]) => ({ outcome, count })),
+      };
+    });
+    const e = await db.query<{ id: string; contact_id: string; first_name: string | null; phone_e164: string | null; status: EnrollmentStatus; current_node_id: string | null; entered_at: Date; exited_at: Date | null; exit_reason: string | null; waiting_until: Date | null }>(
+      `select e.id, e.contact_id, c.first_name, c.phone_e164, e.status, e.current_node_id, e.entered_at, e.exited_at, e.exit_reason,
+              case when e.next_run_at > now() + interval '1 minute' then e.next_run_at end as waiting_until
+         from journey_enrollments e join contacts c on c.id = e.contact_id
+        where e.journey_id = $1 order by e.entered_at desc limit 50`,
+      [id],
+    );
+    const t = await db.query<{ entered: number; in_progress: number; completed: number; goal_met: number; exited: number }>(
+      `select count(*)::int as entered,
+              count(*) filter (where status in ('active', 'waiting'))::int as in_progress,
+              count(*) filter (where status = 'completed')::int as completed,
+              count(*) filter (where exit_reason like 'goal:%')::int as goal_met,
+              count(*) filter (where status in ('exited', 'cancelled', 'failed') and coalesce(exit_reason, '') not like 'goal:%')::int as exited
+         from journey_enrollments where journey_id = $1`,
+      [id],
+    );
+    return {
+      id: row.id,
+      name: row.name,
+      status: row.status,
+      trigger: TRIGGER_LABELS[row.trigger_type] ?? row.trigger_type,
+      playbookKey: row.playbook_key,
+      version: v.version,
+      notes: row.install_notes,
+      problems: await journeyProblems(db, def),
+      steps,
+      goals: (def.goals ?? []).map((g) => GOAL_LABELS[g.event] ?? g.event),
+      enrollments: e.rows.map((x) => ({
+        id: x.id,
+        contactId: x.contact_id,
+        contact: [x.first_name, pii ? x.phone_e164 : x.phone_e164 ? maskPhone(x.phone_e164) : null].filter(Boolean).join(' · ') || 'Contact',
+        status: x.status,
+        step: x.current_node_id ? (nodeById(def, x.current_node_id)?.label ?? NODE_TYPE_LABELS[nodeById(def, x.current_node_id)?.type ?? ''] ?? x.current_node_id) : null,
+        enteredAt: x.entered_at,
+        exitedAt: x.exited_at,
+        exitReason: x.exit_reason,
+        waitingUntil: x.waiting_until,
+      })),
+      totals: { entered: t.rows[0]!.entered, inProgress: t.rows[0]!.in_progress, completed: t.rows[0]!.completed, goalMet: t.rows[0]!.goal_met, exited: t.rows[0]!.exited },
+    };
+  });
+}
+
+/** Turn a journey on (publishes its latest version) or pause it. */
+export async function setJourneyStatus(pool: Pool, actor: Actor, id: string, status: 'active' | 'paused'): Promise<void> {
+  assertCan(actor.role, 'journeys.publish');
+  if (!isUuid(id)) throw new JourneyError('not_found', 'Journey not found.');
+  await withWorkspace(pool, ctx(actor), async (db) => {
+    const j = await db.query<{ status: JourneyStatus; name: string }>(
+      `select status, name from journeys where id = $1 and status <> 'archived' for update`,
+      [id],
+    );
+    const cur = j.rows[0];
+    if (!cur) throw new JourneyError('not_found', 'Journey not found.');
+    if (cur.status === status) return;
+    if (status === 'active') {
+      const v = await latestVersion(db, id);
+      if (!v) throw new JourneyError('not_found', 'Journey not found.');
+      const problems = await journeyProblems(db, v.definition);
+      if (problems.length) throw new JourneyError('blocked', problems[0]!.message);
+      await db.query(`update journey_versions set published_at = coalesce(published_at, now()), published_by = coalesce(published_by, $2) where id = $1`, [v.id, actor.userId]);
+      await db.query(`update journeys set status = 'active', active_version_id = $2, updated_at = now() where id = $1`, [id, v.id]);
+      // Enrollments held while paused carry on (the runner re-checks waits and delays).
+      await db.query(`update journey_enrollments set next_run_at = now() where journey_id = $1 and status in ('active', 'waiting') and next_run_at is null`, [id]);
+    } else {
+      await db.query(`update journeys set status = 'paused', updated_at = now() where id = $1`, [id]);
+    }
+    await audit(db, actor, status === 'active' ? 'journey.activated' : 'journey.paused', id, { name: cur.name });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch: domain events → goals and enrollments
+// ---------------------------------------------------------------------------
+interface DomainEventRow {
+  id: string;
+  event_type: string;
+  aggregate_type: string;
+  aggregate_id: string | null;
+  contact_id: string | null;
+  payload: Record<string, unknown>;
+}
+
+async function exitEnrollment(db: Queryable, enrollmentId: string, status: EnrollmentStatus, reason: string) {
+  await db.query(
+    `update journey_enrollments set status = $2, exit_reason = $3, exited_at = now(), next_run_at = null where id = $1 and status in ('active', 'waiting')`,
+    [enrollmentId, status, reason],
+  );
+  await db.query(`update journey_wait_tokens set completed_at = now() where enrollment_id = $1 and completed_at is null`, [enrollmentId]);
+  await db.query(
+    `update journey_step_runs set status = 'cancelled', finished_at = now(), outcome = coalesce(outcome, $2)
+      where enrollment_id = $1 and status in ('scheduled', 'waiting', 'deferred')`,
+    [enrollmentId, reason],
+  );
+}
+
+async function applyGoals(db: Queryable, ev: DomainEventRow): Promise<number> {
+  const goalsFor = EVENT_GOALS[ev.event_type];
+  if (!goalsFor || !ev.contact_id) return 0;
+  const enr = await db.query<{ id: string; contact_id: string; trigger_ref_type: string | null; trigger_ref_id: string | null; entered_at: Date; definition: JourneyDefinition }>(
+    `select e.id, e.contact_id, e.trigger_ref_type, e.trigger_ref_id, e.entered_at, v.definition
+       from journey_enrollments e join journey_versions v on v.id = e.journey_version_id
+      where e.contact_id = $1 and e.status in ('active', 'waiting') for update of e`,
+    [ev.contact_id],
+  );
+  let n = 0;
+  for (const e of enr.rows) {
+    // An order or cart goal only counts for the order or cart the enrollment is about.
+    if (e.trigger_ref_type && e.trigger_ref_type === ev.aggregate_type && e.trigger_ref_id !== ev.aggregate_id) continue;
+    const lookup = objectLookup({
+      enrollment: { contact_id: e.contact_id },
+      order: ev.aggregate_type === 'order' ? { id: ev.aggregate_id, contact_id: ev.contact_id } : {},
+      event: { ...ev.payload, name: goalsFor.find((g) => g.name)?.name, contact_id: ev.contact_id },
+    });
+    const goal = (e.definition.goals ?? []).find((g) => {
+      if (!goalsFor.some((x) => x.event === g.event)) return false;
+      const within = parseDuration(g.within);
+      if (within != null && e.entered_at.getTime() + within < Date.now()) return false;
+      return evaluateRules(g.match, lookup);
+    });
+    if (!goal) continue;
+    await exitEnrollment(db, e.id, 'exited', `goal:${goal.id}`);
+    n++;
+  }
+  return n;
+}
+
+async function triggerContext(db: Queryable, ev: DomainEventRow): Promise<Record<string, unknown> | null> {
+  if (ev.aggregate_type === 'checkout' && ev.aggregate_id) {
+    const r = await db.query<{ id: string; total: string | null; first_item: string | null; recovery_url: string | null; phone_e164: string | null; email: string | null; status: string }>(
+      `select id, total::text, line_items->0->>'title' as first_item, recovery_url, phone_e164, email::text, status from checkouts where id = $1`,
+      [ev.aggregate_id],
+    );
+    const c = r.rows[0];
+    if (!c) return null;
+    return {
+      checkout: {
+        id: c.id,
+        total: c.total == null ? null : Number(c.total),
+        first_item_title: c.first_item,
+        recovery_url: c.recovery_url,
+        has_contact: !!(c.phone_e164 || c.email),
+        status: c.status,
+      },
+    };
+  }
+  if (ev.aggregate_type === 'order' && ev.aggregate_id) {
+    const r = await db.query<{ id: string; order_number: string | null; total: string; financial_status: string | null; payment_method: string; cod_status: string }>(
+      `select id, order_number, total::text, financial_status, payment_method::text, cod_status::text from orders where id = $1`,
+      [ev.aggregate_id],
+    );
+    const o = r.rows[0];
+    if (!o) return null;
+    return {
+      order: {
+        id: o.id,
+        name: o.order_number,
+        total: Number(o.total),
+        financial_status: o.financial_status,
+        payment_method: o.payment_method,
+        cod_status: o.cod_status,
+      },
+    };
+  }
+  return {};
+}
+
+async function enroll(db: Queryable, workspaceId: string, ev: DomainEventRow): Promise<number> {
+  const trigger = EVENT_TRIGGERS[ev.event_type];
+  if (!trigger || !ev.contact_id) return 0;
+  const journeys = await db.query<{ id: string; version_id: string; definition: JourneyDefinition }>(
+    `select j.id, v.id as version_id, v.definition from journeys j join journey_versions v on v.id = j.active_version_id
+      where j.status = 'active' and j.trigger_type = $1`,
+    [trigger],
+  );
+  if (!journeys.rowCount) return 0;
+  const context = await triggerContext(db, ev);
+  if (!context) return 0;
+  const contact = await db.query<{ phone_e164: string | null; email: string | null }>(
+    `select phone_e164, email::text from contacts where id = $1 and deleted_at is null and pseudonymised_at is null`,
+    [ev.contact_id],
+  );
+  const c = contact.rows[0];
+  if (!c) return 0;
+  const idKey = ev.aggregate_type === 'checkout' ? 'checkout_id' : ev.aggregate_type === 'order' ? 'order_id' : `${ev.aggregate_type}_id`;
+  const lookup = objectLookup({ context, ...context, event: { ...ev.payload, [idKey]: ev.aggregate_id, contact_id: ev.contact_id } });
+  let n = 0;
+  for (const j of journeys.rows) {
+    const def = j.definition;
+    if (!evaluateRules(def.trigger.filters, lookup)) continue;
+    const need = def.entry?.require_channel_reachable ?? [];
+    if (need.length && !need.some((ch) => (ch === 'whatsapp' ? !!c.phone_e164 : ch === 'email' ? !!c.email : false))) continue;
+    const key = renderPlaceholders(def.reentry?.entry_key ?? `${ev.aggregate_type}:{{event.${idKey}}}`, lookup);
+    const dedupe = /:$/.test(key) || !key ? `event:${ev.id}` : key.slice(0, 200);
+    const r = await db.query(
+      `insert into journey_enrollments (workspace_id, journey_id, journey_version_id, contact_id, trigger_ref_type, trigger_ref_id,
+                                        dedupe_key, status, context, next_run_at, trigger_run_id)
+       values ($1, $2, $3, $4, $5, $6, $7, 'active', $8, now(), $9)
+       on conflict (workspace_id, journey_id, dedupe_key) do nothing`,
+      [workspaceId, j.id, j.version_id, ev.contact_id, ev.aggregate_type, ev.aggregate_id, dedupe, context, ev.id],
+    );
+    n += r.rowCount ?? 0;
+  }
+  return n;
+}
+
+/**
+ * Fan out undispatched domain events of one workspace: first end enrollments whose goal the
+ * event reached, then enroll contacts into active journeys it triggers. Marks events dispatched.
+ */
+export async function dispatchDomainEvents(
+  pool: Pool,
+  workspaceId: string,
+  limit = 200,
+): Promise<{ events: number; enrolled: number; goals: number }> {
+  return withWorkspace(pool, sys(workspaceId), async (db) => {
+    const r = await db.query<DomainEventRow>(
+      `select id, event_type, aggregate_type, aggregate_id, contact_id, payload from domain_events
+        where dispatched_at is null and occurred_at > now() - interval '7 days'
+        order by occurred_at, id limit $1 for update skip locked`,
+      [Math.min(Math.max(limit, 1), 1000)],
+    );
+    let enrolled = 0;
+    let goals = 0;
+    for (const ev of r.rows) {
+      goals += await applyGoals(db, ev);
+      enrolled += await enroll(db, workspaceId, ev);
+    }
+    if (r.rows.length)
+      await db.query(`update domain_events set dispatched_at = now() where id = any($1::uuid[]) and dispatched_at is null`, [r.rows.map((x) => x.id)]);
+    return { events: r.rows.length, enrolled, goals };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// The runner
+// ---------------------------------------------------------------------------
+export interface JourneySender {
+  template(provider: string, req: SendRequest): Promise<SendOutcome>;
+  session(provider: string, req: { messageId: string; to: string; text: string }): Promise<SendOutcome>;
+}
+
+interface PendingSend {
+  messageId: string;
+  provider: string;
+  to: string;
+  kind: 'template' | 'session';
+  templateName?: string;
+  language?: string;
+  components?: unknown[];
+  text?: string;
+}
+
+type StepResult = { kind: 'idle' } | { kind: 'continue' } | { kind: 'send'; send: PendingSend };
+
+interface EnrollmentRowFull {
+  id: string;
+  journey_id: string;
+  journey_name: string;
+  journey_status: JourneyStatus;
+  trigger_type: string;
+  contact_id: string;
+  short_id: string;
+  status: EnrollmentStatus;
+  current_node_id: string | null;
+  context: Record<string, unknown>;
+  entered_at: Date;
+  trigger_ref_type: string | null;
+  trigger_ref_id: string | null;
+  definition: JourneyDefinition;
+}
+
+interface StepRun {
+  id: string;
+  status: string;
+  started_at: Date;
+  message_id: string | null;
+  output: Record<string, unknown> | null;
+}
+
+function macFor(enrollmentId: string, shortId: string, nodeId: string, choice: string): string {
+  return createHash('sha256').update(`${enrollmentId}|${shortId}|${nodeId}|${choice}`).digest('hex').slice(0, 4);
+}
+
+async function stepRunFor(db: Queryable, workspaceId: string, e: EnrollmentRowFull, node: JourneyNode): Promise<StepRun> {
+  const r = await db.query<StepRun>(
+    `insert into journey_step_runs (workspace_id, enrollment_id, node_id, node_type, attempt, status, scheduled_for, started_at, idempotency_key)
+     values ($1, $2, $3, $4, 1, 'running', now(), now(), $5)
+     on conflict (workspace_id, enrollment_id, node_id, attempt) do update set node_type = excluded.node_type
+     returning id, status, started_at, message_id, output`,
+    [workspaceId, e.id, node.id, node.type, `jsr:${e.id}:${node.id}`],
+  );
+  return r.rows[0]!;
+}
+
+async function finishStep(db: Queryable, runId: string, status: 'succeeded' | 'skipped' | 'failed', outcome: string, error?: string) {
+  await db.query(
+    `update journey_step_runs set status = $2, outcome = $3, error = $4, finished_at = now() where id = $1`,
+    [runId, status, outcome.slice(0, 80), error?.slice(0, 500) ?? null],
+  );
+}
+
+/** Finish this node and move to the next one (or complete the enrollment). */
+async function moveOn(db: Queryable, e: EnrollmentRowFull, node: JourneyNode, port?: string | null): Promise<StepResult> {
+  const next = nextNodeId(e.definition, node.id, port);
+  if (!next) {
+    await exitEnrollment(db, e.id, 'completed', 'completed');
+    return { kind: 'idle' };
+  }
+  await db.query(`update journey_enrollments set current_node_id = $2, status = 'active', next_run_at = now() where id = $1`, [e.id, next]);
+  return { kind: 'continue' };
+}
+
+async function waitUntil(db: Queryable, e: EnrollmentRowFull, runId: string, at: Date, runStatus: 'waiting' | 'deferred', enrollmentStatus: 'active' | 'waiting' = 'active') {
+  await db.query(`update journey_step_runs set status = $2, scheduled_for = $3 where id = $1`, [runId, runStatus, at]);
+  await db.query(`update journey_enrollments set status = $2, next_run_at = $3 where id = $1`, [e.id, enrollmentStatus, at]);
+}
+
+async function workspaceSettings(db: Queryable): Promise<Record<string, unknown>> {
+  const r = await db.query<Record<string, unknown>>(
+    `select cod_confirmation_timeout_hours, cart_offer_code, prepaid_offer_text, allow_journey_order_cancel from workspace_settings limit 1`,
+  );
+  return r.rows[0] ?? {};
+}
+
+async function contactRow(db: Queryable, contactId: string) {
+  const r = await db.query<{ id: string; first_name: string | null; last_name: string | null; phone_e164: string | null; live: boolean }>(
+    `select id, first_name, last_name, phone_e164, (deleted_at is null and pseudonymised_at is null) as live from contacts where id = $1`,
+    [contactId],
+  );
+  return r.rows[0] ?? null;
+}
+
+async function consentState(db: Queryable, contactId: string, purpose: 'marketing' | 'transactional'): Promise<ConsentState> {
+  const r = await db.query<{ status: ConsentState }>(
+    `select status::text as status from consents where contact_id = $1 and channel = 'whatsapp' and purpose = $2`,
+    [contactId, purpose],
+  );
+  return r.rows[0]?.status ?? 'unknown';
+}
+
+async function codState(db: Queryable, workspaceId: string, e: EnrollmentRowFull, state: string, onlyFrom?: string[]) {
+  if (e.trigger_ref_type !== 'order' || !e.trigger_ref_id || e.trigger_type !== 'order_cod_created') return;
+  await db.query(
+    `insert into cod_confirmations (workspace_id, order_id, contact_id, journey_enrollment_id, state, actor)
+     values ($1, $2, $3, $4, $5::cod_confirmation_state, 'system')
+     on conflict (workspace_id, order_id) do update set state = excluded.state, state_changed_at = now(),
+            journey_enrollment_id = excluded.journey_enrollment_id, actor = excluded.actor
+      where $6::text[] is null or cod_confirmations.state::text = any($6::text[])`,
+    [workspaceId, e.trigger_ref_id, e.contact_id, e.id, state, onlyFrom ?? null],
+  );
+}
+
+/** A send node: gate, then prepare the message (the provider call happens outside). */
+async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull, node: JourneyNode, run: StepRun): Promise<StepResult> {
+  const skip = async (reason: string) => {
+    await finishStep(db, run.id, 'skipped', `skipped_${reason}`);
+    return moveOn(db, e, node);
+  };
+
+  // A message already exists for this step: follow it instead of sending again.
+  if (run.message_id) {
+    const m = await db.query<{ status: string; stale: boolean; error_code: string | null; channel_account_id: string; to_address: string | null; rendered: Record<string, unknown> | null; provider: string | null }>(
+      `select m.status::text, m.updated_at < now() - make_interval(mins => $2) as stale, m.error_code, m.channel_account_id, m.to_address, m.rendered, a.provider
+         from messages m left join channel_accounts a on a.id = m.channel_account_id where m.id = $1`,
+      [run.message_id, STALE_SEND_MINUTES],
+    );
+    const msg = m.rows[0];
+    if (!msg) return skip('missing_variable');
+    if (['sent', 'delivered', 'read'].includes(msg.status)) {
+      await finishStep(db, run.id, 'succeeded', 'sent');
+      const first = !(await db.query(`select 1 from cod_confirmations where order_id = $1`, [e.trigger_ref_id])).rowCount;
+      if (!node.config.session_text) await codState(db, workspaceId, e, first ? 'sent' : 'reminded', first ? undefined : ['sent', 'pending']);
+      return moveOn(db, e, node);
+    }
+    if (msg.status === 'failed') {
+      await finishStep(db, run.id, 'failed', `failed_${msg.error_code ?? 'unknown'}`);
+      return moveOn(db, e, node); // send failures do not stop the journey
+    }
+    if (msg.status === 'sending' && msg.stale) {
+      await db.query(
+        `update messages set status = 'failed', error_code = 'outcome_unknown', failed_at = now(), updated_at = now() where id = $1 and status = 'sending'`,
+        [run.message_id],
+      );
+      await finishStep(db, run.id, 'failed', 'failed_outcome_unknown');
+      return moveOn(db, e, node);
+    }
+    if (msg.status === 'queued' && msg.provider && msg.to_address && msg.rendered) {
+      await db.query(`update messages set status = 'sending', updated_at = now() where id = $1 and status = 'queued'`, [run.message_id]);
+      await db.query(`update journey_enrollments set next_run_at = now() + make_interval(mins => $2) where id = $1`, [e.id, STALE_SEND_MINUTES]);
+      const r = msg.rendered;
+      return {
+        kind: 'send',
+        send: {
+          messageId: run.message_id,
+          provider: msg.provider,
+          to: msg.to_address,
+          kind: r.kind === 'session' ? 'session' : 'template',
+          templateName: r.template_name as string | undefined,
+          language: r.language as string | undefined,
+          components: r.components as unknown[] | undefined,
+          text: r.text as string | undefined,
+        },
+      };
+    }
+    // In flight: look again when the lease ends.
+    await db.query(`update journey_enrollments set next_run_at = now() + make_interval(mins => $2) where id = $1`, [e.id, STALE_SEND_MINUTES]);
+    return { kind: 'idle' };
+  }
+
+  const contact = await contactRow(db, e.contact_id);
+  if (!contact?.live || !contact.phone_e164) return skip('invalid_recipient');
+  const suppressed = await db.query(
+    `select 1 from contact_identities i join suppression_list s on s.address_hmac = i.value_hmac and s.channel = 'whatsapp'
+        and (s.expires_at is null or s.expires_at > now())
+      where i.contact_id = $1 and i.type = 'phone' and i.value = $2 limit 1`,
+    [contact.id, contact.phone_e164],
+  );
+  if (suppressed.rowCount) return skip('suppressed');
+
+  const session = typeof node.config.session_text === 'string';
+  const lookup = objectLookup({ context: e.context, contact: { first_name: contact.first_name } });
+  let tpl: Awaited<ReturnType<typeof approvedTemplate>> = null;
+  let purpose: 'marketing' | 'transactional' | 'service';
+  if (session) {
+    // Free-form replies are only allowed within 24 hours of the customer's last message.
+    const recent = await db.query(
+      `select 1 from inbound_messages where contact_id = $1 and received_at > now() - interval '24 hours' limit 1`,
+      [contact.id],
+    );
+    if (!recent.rowCount) return skip('outside_session_window');
+    purpose = 'service';
+    const marketing = await consentState(db, contact.id, 'marketing');
+    const transactional = await consentState(db, contact.id, 'transactional');
+    if (transactional === 'withdrawn' && marketing !== 'granted') return skip('no_consent');
+  } else {
+    tpl = isUuid(node.config.template_id) ? await approvedTemplate(db, node.config.template_id) : null;
+    if (!tpl?.approved) return skip('template_not_approved');
+    const category = tpl.approved.category;
+    purpose = category === 'marketing' ? 'marketing' : 'transactional';
+    const marketing = await consentState(db, contact.id, 'marketing');
+    if (purpose === 'marketing') {
+      if (!consentAllows('marketing', marketing)) return skip('no_consent');
+    } else {
+      // Order updates: transactional consent, or a marketing opt-in (which covers more);
+      // a transactional withdrawal always wins.
+      const transactional = await consentState(db, contact.id, 'transactional');
+      if (transactional === 'withdrawn' || !(consentAllows('transactional', transactional) || marketing === 'granted')) return skip('no_consent');
+    }
+    const settings = e.definition.settings ?? {};
+    const pol = await messagingPolicies(db);
+    if (purpose === 'marketing' && settings.respect_frequency_caps !== false && pol.cap > 0) {
+      const c = await db.query<{ n: number }>(
+        `select count(*)::int as n from messages where contact_id = $1 and channel = 'whatsapp' and purpose = 'marketing'
+            and status in ('sending', 'sent', 'delivered', 'read') and created_at > now() - interval '24 hours'`,
+        [contact.id],
+      );
+      if (c.rows[0]!.n >= pol.cap) return skip('frequency_cap');
+    }
+    if (purpose === 'marketing' && settings.respect_quiet_hours !== false && inQuietHours(new Date(), pol.quiet)) {
+      const at = nextSendableTime(new Date(), pol.quiet);
+      const maxDelay = parseDuration(node.config.max_delay);
+      if (maxDelay != null && at.getTime() > run.started_at.getTime() + maxDelay) return skip('max_delay');
+      await waitUntil(db, e, run.id, at, 'deferred');
+      return { kind: 'idle' };
+    }
+  }
+
+  const acc = await db.query<{ id: string; provider: string }>(
+    `select id, provider from channel_accounts where channel = 'whatsapp' and status = 'active'
+      order by (id = $1) desc, created_at limit 1`,
+    [tpl?.approved?.channelAccountId ?? null],
+  );
+  const account = acc.rows[0];
+  if (!account) return skip('channel_paused');
+
+  const ins = await db.query<{ id: string; created_at: Date }>(
+    `insert into messages (workspace_id, channel, channel_account_id, contact_id, to_address, purpose, template_id, template_version_id,
+                           journey_id, journey_enrollment_id, idempotency_key, status, pricing_category)
+     values ($1, 'whatsapp', $2, $3, $4, $5, $6, $7, $8, $9, $10, 'sending', $11)
+     returning id, created_at`,
+    [workspaceId, account.id, contact.id, contact.phone_e164, purpose, tpl?.approved?.templateId ?? null, tpl?.approved?.versionId ?? null,
+     e.journey_id, e.id, `jsr:${run.id}`, session ? 'service' : null],
+  );
+  const msgId = ins.rows[0]!.id;
+  // Link the step to its message in SQL (the partition key keeps its microseconds there).
+  await db.query(
+    `update journey_step_runs s set message_id = m.id, message_created_at = m.created_at from messages m where s.id = $1 and m.id = $2`,
+    [run.id, msgId],
+  );
+
+  let rendered: Record<string, unknown>;
+  let pending: PendingSend;
+  if (session) {
+    const text = renderPlaceholders(String(node.config.session_text), lookup).trim().slice(0, 4096);
+    rendered = { kind: 'session', text };
+    pending = { messageId: msgId, provider: account.provider, to: contact.phone_e164, kind: 'session', text };
+  } else {
+    const approved = tpl!.approved!;
+    const d = approved.draft;
+    const needsLink = Object.entries(d.variables).some(([slot, v]) => slot.startsWith('button.') && (v.binding === 'link.tracked' || v.binding === 'checkout.recovery_url'));
+    let linkCode: string | null = null;
+    if (needsLink) {
+      const dest = await linkDestination(db, e);
+      if (dest) {
+        linkCode = newLinkCode();
+        const utm = { source: 'whatsapp', medium: 'nudgely_journey', campaign: utmSlug(e.journey_name), id: e.journey_id.slice(-12) };
+        await db.query(
+          `insert into short_links (workspace_id, code, message_id, message_created_at, destination_url, expires_at, source_type, source_id, node_id)
+           select $1, $2, m.id, m.created_at, $3, now() + make_interval(days => $4), 'journey', $5, $6 from messages m where m.id = $7`,
+          [workspaceId, linkCode, trackedDestination(dest, utm, linkCode), LINK_DAYS, e.journey_id, node.id, msgId],
+        );
+      }
+    }
+    const payloads = (node.config.button_payloads ?? {}) as Record<string, string>;
+    const quickReplyPayloads: Record<number, string> = {};
+    for (const [i, choice] of Object.entries(payloads))
+      quickReplyPayloads[Number(i)] = formatButtonPayload(e.short_id, replyNodeFor(e.definition, node), choice, macFor(e.id, e.short_id, replyNodeFor(e.definition, node), choice));
+    const order = (e.context.order ?? {}) as Record<string, unknown>;
+    const checkout = (e.context.checkout ?? {}) as Record<string, unknown>;
+    const { components, missing } = buildSendComponents(d, {
+      firstName: contact.first_name,
+      fullName: [contact.first_name, contact.last_name].filter(Boolean).join(' '),
+      shopName: (await db.query<{ name: string }>(`select name from workspaces where id = $1`, [workspaceId])).rows[0]?.name ?? '',
+      linkCode,
+      orderName: (order.name as string | null) ?? null,
+      orderTotal: formatInr(order.total),
+      paymentMethod: order.payment_method === 'cod' ? 'Cash on delivery' : order.payment_method === 'prepaid' ? 'Prepaid' : null,
+      checkoutRecoveryUrl: (checkout.recovery_url as string | null) ?? null,
+      checkoutTotal: formatInr(checkout.total),
+      checkoutFirstItem: (checkout.first_item_title as string | null) ?? null,
+      quickReplyPayloads,
+    });
+    if (missing.length) {
+      await db.query(
+        `update messages set status = 'failed', error_code = 'missing_variable', error_message = $2, failed_at = now(), updated_at = now() where id = $1`,
+        [msgId, `No value for ${missing.join(', ')}`],
+      );
+      await finishStep(db, run.id, 'skipped', 'skipped_missing_variable');
+      return moveOn(db, e, node);
+    }
+    const buttons = d.buttons.map((b, i) => (b.type === 'quick_reply' ? { text: b.text, payload: quickReplyPayloads[i] ?? null } : { text: 'text' in b ? b.text : '' }));
+    rendered = { kind: 'template', template_name: approved.name, language: approved.language, components, buttons };
+    pending = { messageId: msgId, provider: account.provider, to: contact.phone_e164, kind: 'template', templateName: approved.name, language: approved.language, components };
+  }
+  await db.query(`update messages set rendered = $2 where id = $1`, [msgId, rendered]);
+  await db.query(`update journey_enrollments set next_run_at = now() + make_interval(mins => $2) where id = $1`, [e.id, STALE_SEND_MINUTES]);
+  return { kind: 'send', send: pending };
+}
+
+/** Quick replies to a send are answered at the reply wait that follows it. */
+function replyNodeFor(def: JourneyDefinition, send: JourneyNode): string {
+  const next = nodeById(def, nextNodeId(def, send.id));
+  return next?.type === 'wait_until_event' ? next.id : send.id;
+}
+
+async function linkDestination(db: Queryable, e: EnrollmentRowFull): Promise<string | null> {
+  const checkout = (e.context.checkout ?? {}) as Record<string, unknown>;
+  const url = typeof checkout.recovery_url === 'string' ? checkout.recovery_url : null;
+  if (url && /^https:\/\//.test(url)) return url;
+  const s = await db.query<{ shop_domain: string }>(`select shop_domain::text from stores where uninstalled_at is null order by created_at limit 1`);
+  return s.rows[0] ? `https://${s.rows[0].shop_domain}/` : null;
+}
+
+async function runNode(db: Queryable, workspaceId: string, e: EnrollmentRowFull, node: JourneyNode): Promise<StepResult> {
+  const run = await stepRunFor(db, workspaceId, e, node);
+  if (['succeeded', 'skipped', 'failed', 'cancelled'].includes(run.status)) return moveOn(db, e, node); // already done
+  const c = node.config;
+  switch (node.type) {
+    case 'send_whatsapp':
+      return runSend(db, workspaceId, e, node, run);
+
+    case 'wait_delay': {
+      const base = c.relative_to === 'enrollment_start' ? e.entered_at : run.started_at;
+      const at = new Date(base.getTime() + (parseDuration(c.duration) ?? 0));
+      if (at.getTime() > Date.now()) {
+        await waitUntil(db, e, run.id, at, 'waiting');
+        return { kind: 'idle' };
+      }
+      await finishStep(db, run.id, 'succeeded', 'done');
+      return moveOn(db, e, node);
+    }
+
+    case 'wait_until_event': {
+      const t = await db.query<{ id: string; expires_at: Date; completed_at: Date | null }>(
+        `select id, expires_at, completed_at from journey_wait_tokens where enrollment_id = $1 and node_id = $2 order by created_at desc limit 1`,
+        [e.id, node.id],
+      );
+      const token = t.rows[0];
+      const choice = typeof run.output?.choice === 'string' ? run.output.choice : null;
+      if (choice) {
+        await finishStep(db, run.id, 'succeeded', `choice:${choice}`);
+        return moveOn(db, e, node, `choice:${choice}`);
+      }
+      if (!token) {
+        const at = new Date(Date.now() + (parseDuration(c.timeout) ?? 0));
+        await db.query(
+          `insert into journey_wait_tokens (workspace_id, enrollment_id, node_id, kind, event_type, match, trigger_token_id, expires_at)
+           values ($1, $2, $3, 'event', $4, $5, $6, $7)`,
+          [workspaceId, e.id, node.id, String(c.event ?? 'button_reply'), { choices: c.choices ?? [] }, `local:${e.id}:${node.id}`, at],
+        );
+        await waitUntil(db, e, run.id, at, 'waiting', 'waiting');
+        return { kind: 'idle' };
+      }
+      if (!token.completed_at && token.expires_at.getTime() > Date.now()) {
+        await waitUntil(db, e, run.id, token.expires_at, 'waiting', 'waiting');
+        return { kind: 'idle' };
+      }
+      await db.query(`update journey_wait_tokens set completed_at = coalesce(completed_at, now()) where id = $1`, [token.id]);
+      await finishStep(db, run.id, 'succeeded', 'timeout');
+      return moveOn(db, e, node, 'timeout');
+    }
+
+    case 'condition': {
+      const settings = await workspaceSettings(db);
+      const contact = await contactRow(db, e.contact_id);
+      const ok = evaluateRules(c.if as never, objectLookup({ context: e.context, contact: contact ?? {}, workspace: { settings }, enrollment: { contact_id: e.contact_id } }));
+      await finishStep(db, run.id, 'succeeded', ok ? 'branch:true' : 'branch:false');
+      return moveOn(db, e, node, ok ? 'true' : 'false');
+    }
+
+    case 'update_contact': {
+      const lookup = objectLookup({ context: e.context, enrollment: { contact_id: e.contact_id } });
+      const tags = Array.isArray(c.add_tags) ? (c.add_tags as unknown[]).map(String).filter((t) => /^[a-z0-9_:-]{1,64}$/i.test(t)) : [];
+      const attrs: Record<string, string> = {};
+      if (c.set_attributes && typeof c.set_attributes === 'object')
+        for (const [k, v] of Object.entries(c.set_attributes as Record<string, unknown>))
+          if (/^[a-z0-9_]{1,64}$/.test(k)) attrs[k] = renderPlaceholders(String(v ?? ''), lookup).slice(0, 500);
+      await db.query(
+        `update contacts set tags = (select coalesce(array_agg(distinct t order by t), '{}') from unnest(tags || $2::text[]) t),
+                             attributes = attributes || $3::jsonb, updated_at = now()
+          where id = $1`,
+        [e.contact_id, tags, attrs],
+      );
+      await finishStep(db, run.id, 'succeeded', 'done');
+      return moveOn(db, e, node);
+    }
+
+    case 'commerce_action': {
+      const orderId = e.trigger_ref_type === 'order' ? e.trigger_ref_id : ((e.context.order as Record<string, unknown> | undefined)?.id as string | undefined);
+      const tag = String(c.value ?? '').slice(0, 64);
+      if (c.action !== 'add_order_tag' || !isUuid(orderId) || !/^[a-z0-9_:-]{1,64}$/i.test(tag)) {
+        await finishStep(db, run.id, 'skipped', c.action !== 'add_order_tag' ? 'skipped_not_available' : 'skipped_no_order');
+        return moveOn(db, e, node);
+      }
+      await db.query(
+        `update orders set tags = (select coalesce(array_agg(distinct t order by t), '{}') from unnest(tags || array[$2]::text[]) t),
+                           cod_status = case
+                             when $2 = 'cod_confirmed' and cod_status in ('pending_confirmation', 'unconfirmed_timeout') then 'confirmed'::cod_status
+                             when $2 = 'cod_unconfirmed' and cod_status = 'pending_confirmation' then 'unconfirmed_timeout'::cod_status
+                             else cod_status end
+          where id = $1`,
+        [orderId, tag],
+      );
+      const state = { cod_confirmed: 'confirmed', cod_cancel_requested: 'cancel_requested', cod_address_change: 'address_change_requested', cod_unconfirmed: 'unconfirmed' }[tag];
+      if (state) await codState(db, workspaceId, e, state);
+      await finishStep(db, run.id, 'succeeded', `tag:${tag}`);
+      return moveOn(db, e, node);
+    }
+
+    case 'exit':
+      await finishStep(db, run.id, 'succeeded', 'done');
+      await exitEnrollment(db, e.id, 'completed', typeof c.reason === 'string' ? c.reason.slice(0, 60) : 'completed');
+      return { kind: 'idle' };
+
+    default:
+      // send_email / send_sms / webhook_call (and anything unknown): passed over, recorded.
+      await finishStep(db, run.id, 'skipped', 'skipped_not_available');
+      return moveOn(db, e, node);
+  }
+}
+
+/** One node of one enrollment, in its own transaction. */
+async function stepOnce(pool: Pool, workspaceId: string, enrollmentId: string): Promise<StepResult> {
+  return withWorkspace(pool, sys(workspaceId), async (db) => {
+    const r = await db.query<EnrollmentRowFull>(
+      `select e.id, e.journey_id, j.name as journey_name, j.status as journey_status, j.trigger_type, e.contact_id, e.short_id, e.status,
+              e.current_node_id, e.context, e.entered_at, e.trigger_ref_type, e.trigger_ref_id, v.definition
+         from journey_enrollments e join journeys j on j.id = e.journey_id join journey_versions v on v.id = e.journey_version_id
+        where e.id = $1 and e.status in ('active', 'waiting') and e.next_run_at <= now()
+        for update of e skip locked`,
+      [enrollmentId],
+    );
+    const e = r.rows[0];
+    if (!e) return { kind: 'idle' };
+    if (e.journey_status !== 'active') {
+      // Held while the journey is paused; turning it back on wakes it.
+      await db.query(`update journey_enrollments set next_run_at = null where id = $1`, [e.id]);
+      return { kind: 'idle' };
+    }
+    const maxAge = parseDuration(e.definition.settings?.max_enrollment_age);
+    if (maxAge != null && e.entered_at.getTime() + maxAge < Date.now()) {
+      await exitEnrollment(db, e.id, 'exited', 'expired');
+      return { kind: 'idle' };
+    }
+    let node = nodeById(e.definition, e.current_node_id);
+    if (!node) {
+      const first = nodeById(e.definition, nextNodeId(e.definition, 'trigger'));
+      if (!first) {
+        await exitEnrollment(db, e.id, 'failed', 'invalid_definition');
+        return { kind: 'idle' };
+      }
+      await db.query(`update journey_enrollments set current_node_id = $2 where id = $1`, [e.id, first.id]);
+      node = first;
+    }
+    return runNode(db, workspaceId, e, node);
+  });
+}
+
+async function recordSend(pool: Pool, workspaceId: string, s: PendingSend, out: SendOutcome): Promise<{ providerMessageId: string; sentAt: Date } | null> {
+  return withWorkspace(pool, sys(workspaceId), async (db) => {
+    let sent: { providerMessageId: string; sentAt: Date } | null = null;
+    if (out.ok) {
+      const r = await db.query<{ sent_at: Date }>(
+        `with u as (
+           update messages set status = 'sent', provider_message_id = $2, pricing_category = coalesce($3, pricing_category), sent_at = now(), updated_at = now()
+            where id = $1 and status = 'sending' returning id, created_at, sent_at),
+         ev as (
+           insert into message_events (workspace_id, occurred_at, message_id, message_created_at, event_type, provider_status)
+           select $4, now(), id, created_at, 'sent', 'accepted' from u)
+         select sent_at from u`,
+        [s.messageId, out.providerMessageId, out.pricingCategory ?? null, workspaceId],
+      );
+      if (r.rows[0]) sent = { providerMessageId: out.providerMessageId!, sentAt: r.rows[0].sent_at };
+    } else if (out.retryable) {
+      await db.query(`update messages set status = 'queued', updated_at = now() where id = $1 and status = 'sending'`, [s.messageId]);
+    } else {
+      await db.query(
+        `with u as (
+           update messages set status = 'failed', error_code = $2, error_message = $3, failed_at = now(), updated_at = now()
+            where id = $1 and status = 'sending' returning id, created_at)
+         insert into message_events (workspace_id, occurred_at, message_id, message_created_at, event_type, error_code)
+         select $4, now(), id, created_at, 'failed', $2 from u`,
+        [s.messageId, out.errorKind ?? 'unknown', out.errorCode ?? null, workspaceId],
+      );
+    }
+    // Look at the enrollment again now (or after the provider's back-off).
+    const delayMs = out.ok || !out.retryable ? 0 : Math.min(out.retryAfterMs ?? 30_000, 15 * 60_000);
+    await db.query(
+      `update journey_enrollments e set next_run_at = now() + make_interval(secs => $2)
+         from journey_step_runs s where s.message_id = $1 and e.id = s.enrollment_id and e.status in ('active', 'waiting')`,
+      [s.messageId, delayMs / 1000],
+    );
+    return sent;
+  });
+}
+
+export interface AdvanceResult {
+  enrollments: number;
+  steps: number;
+  sent: Array<{ provider: string; providerMessageId: string; sentAt: Date }>;
+}
+
+/** Advance every due enrollment of one workspace (worker task `journeys-advance`). */
+export async function advanceDueEnrollments(
+  pool: Pool,
+  workspaceId: string,
+  sender: JourneySender,
+  opts: { limit?: number; deadlineMs?: number } = {},
+): Promise<AdvanceResult> {
+  const due = await withWorkspace(pool, sys(workspaceId), async (db) =>
+    (
+      await db.query<{ id: string }>(
+        `select id from journey_enrollments where status in ('active', 'waiting') and next_run_at <= now() order by next_run_at limit $1`,
+        [Math.min(Math.max(opts.limit ?? 100, 1), 1000)],
+      )
+    ).rows.map((x) => x.id),
+  );
+  const started = Date.now();
+  const result: AdvanceResult = { enrollments: 0, steps: 0, sent: [] };
+  for (const id of due) {
+    if (opts.deadlineMs && Date.now() - started > opts.deadlineMs) break;
+    result.enrollments++;
+    for (let i = 0; i < MAX_STEPS_PER_CALL; i++) {
+      const r = await stepOnce(pool, workspaceId, id);
+      result.steps++;
+      if (r.kind === 'idle') break;
+      if (r.kind === 'send') {
+        let out: SendOutcome;
+        try {
+          out =
+            r.send.kind === 'session'
+              ? await sender.session(r.send.provider, { messageId: r.send.messageId, to: r.send.to, text: r.send.text ?? '' })
+              : await sender.template(r.send.provider, {
+                  messageId: r.send.messageId,
+                  to: r.send.to,
+                  templateName: r.send.templateName ?? '',
+                  language: r.send.language ?? 'en',
+                  components: r.send.components ?? [],
+                });
+        } catch (err) {
+          out = { ok: false, errorKind: 'unknown', errorCode: String((err as Error)?.message ?? err).slice(0, 60), retryable: false };
+        }
+        const sent = await recordSend(pool, workspaceId, r.send, out);
+        if (sent) result.sent.push({ provider: r.send.provider, ...sent });
+        if (!out.ok && out.retryable) break;
+      }
+    }
+  }
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Replies → waiting enrollments (called inside inbound processing)
+// ---------------------------------------------------------------------------
+/**
+ * Route an inbound reply to the enrollment waiting for it (doc 08 §11): a journey quick-reply
+ * payload first (verified against the enrollment and its contact), else a typed answer that
+ * matches exactly one choice of exactly one waiting enrollment of this contact.
+ */
+export async function routeJourneyReply(
+  db: Queryable,
+  contactId: string,
+  reply: { payload?: string | null; text?: string | null; intent: string },
+): Promise<{ enrollmentId: string; choice: string } | null> {
+  const p = parseButtonPayload(reply.payload);
+  let hit: { enrollmentId: string; nodeId: string; choice: string; via: string } | null = null;
+  if (p) {
+    const e = await db.query<{ id: string }>(
+      `select id from journey_enrollments where short_id = $1 and contact_id = $2 and status = 'waiting'`,
+      [p.shortId, contactId],
+    );
+    const id = e.rows[0]?.id;
+    if (id && macFor(id, p.shortId, p.nodeId, p.choice) === p.mac) hit = { enrollmentId: id, nodeId: p.nodeId, choice: p.choice, via: 'button' };
+  } else if (reply.intent === 'free_text' || reply.intent === 'other') {
+    const open = await db.query<{ enrollment_id: string; node_id: string; match: { choices?: WaitChoice[] } }>(
+      `select t.enrollment_id, t.node_id, t.match from journey_wait_tokens t join journey_enrollments e on e.id = t.enrollment_id
+        where e.contact_id = $1 and e.status = 'waiting' and t.completed_at is null and t.expires_at > now() and t.kind = 'event'`,
+      [contactId],
+    );
+    const matches = open.rows
+      .map((t) => ({ t, choice: matchTextChoice(t.match.choices ?? [], reply.text) }))
+      .filter((x) => x.choice);
+    if (matches.length === 1) hit = { enrollmentId: matches[0]!.t.enrollment_id, nodeId: matches[0]!.t.node_id, choice: matches[0]!.choice!, via: 'text' };
+  }
+  if (!hit) return null;
+  const tok = await db.query<{ id: string; match: { choices?: WaitChoice[] } }>(
+    `update journey_wait_tokens set completed_at = now()
+      where enrollment_id = $1 and node_id = $2 and completed_at is null and expires_at > now() returning id, match`,
+    [hit.enrollmentId, hit.nodeId],
+  );
+  if (!tok.rows[0]) return null;
+  if (!(tok.rows[0].match.choices ?? []).some((c) => c.id === hit.choice)) return null;
+  await db.query(
+    `update journey_step_runs set output = jsonb_build_object('choice', $3::text, 'via', $4::text) where enrollment_id = $1 and node_id = $2 and attempt = 1`,
+    [hit.enrollmentId, hit.nodeId, hit.choice, hit.via],
+  );
+  await db.query(`update journey_enrollments set status = 'active', next_run_at = now() where id = $1 and status = 'waiting'`, [hit.enrollmentId]);
+  return { enrollmentId: hit.enrollmentId, choice: hit.choice };
+}
+
+/** Workspaces with events to dispatch or enrollments due (worker sweep). */
+export async function workspacesWithJourneyWork(pool: Pool, limit = 200): Promise<string[]> {
+  return withRole(pool, 'app_user', async (db) => {
+    const r = await db.query<{ out_workspace_id: string }>(`select out_workspace_id from app.workspaces_with_journey_work($1)`, [limit]);
+    return r.rows.map((x) => x.out_workspace_id);
+  });
+}

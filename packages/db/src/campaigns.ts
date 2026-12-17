@@ -59,12 +59,12 @@ const STALE_SENDING_MINUTES = 10;
 // ---------------------------------------------------------------------------
 // Shared lookups
 // ---------------------------------------------------------------------------
-interface Policies {
+export interface Policies {
   quiet: QuietHours;
   cap: number;
 }
 
-async function policies(db: Queryable): Promise<Policies> {
+export async function messagingPolicies(db: Queryable): Promise<Policies> {
   const r = await db.query<{ q: { start?: string; end?: string } | null; cap: string | null }>(
     `select quiet_hours->'marketing' as q, freq_caps->'marketing'->'whatsapp'->>'max' as cap from messaging_policies limit 1`,
   );
@@ -75,7 +75,7 @@ async function policies(db: Queryable): Promise<Policies> {
   return { quiet, cap };
 }
 
-interface ApprovedTemplate {
+export interface ApprovedTemplate {
   templateId: string;
   versionId: string;
   name: string;
@@ -87,7 +87,7 @@ interface ApprovedTemplate {
 }
 
 /** The template's latest approved version (a newer draft or submission may exist). */
-async function approvedTemplate(db: Queryable, templateId: string): Promise<{ status: string; name: string; approved: ApprovedTemplate | null } | null> {
+export async function approvedTemplate(db: Queryable, templateId: string): Promise<{ status: string; name: string; approved: ApprovedTemplate | null } | null> {
   const t = await db.query<{ status: string; name: string; language: string; category: TemplateCategory; channel_account_id: string | null }>(
     `select status, name, language, category, channel_account_id from templates where id = $1 and channel = 'whatsapp'`,
     [templateId],
@@ -289,7 +289,7 @@ interface CampaignRow {
 }
 
 async function reviewIn(db: Queryable, c: CampaignRow, now: Date): Promise<CampaignReview & { approved: ApprovedTemplate | null }> {
-  const pol = await policies(db);
+  const pol = await messagingPolicies(db);
   const problems: string[] = [];
   const warnings: string[] = [];
   const out: CampaignReview & { approved: ApprovedTemplate | null } = {
@@ -769,7 +769,7 @@ export async function sendRunBatch(
       await finishCampaign(db, run.campaign_id, 'failed', 'The template stopped being approved during the send; the rest was not sent.');
       return { stop: true as const };
     }
-    const pol = await policies(db);
+    const pol = await messagingPolicies(db);
     const now = new Date();
     if (!run.quiet_hours_override && tpl.approved.category === 'marketing' && inQuietHours(now, pol.quiet)) {
       return { defer: nextSendableTime(now, pol.quiet), campaignId: run.campaign_id };

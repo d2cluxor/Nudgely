@@ -1,0 +1,234 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { can } from '@nudgely/core';
+import { getJourney, skipLabel } from '@nudgely/db';
+import { setJourneyStatusAction } from '@/app/journey-actions';
+import { AutoRefresh } from '@/components/campaign-forms';
+import { ActionButton } from '@/components/forms';
+import { EnrollmentStatusBadge, JourneyStatusBadge } from '@/components/journey-status';
+import { TopBar } from '@/components/top-bar';
+import { appPool } from '@/lib/db';
+import { requireMembership } from '@/lib/session';
+
+export const metadata: Metadata = { title: 'Journey' };
+
+const timeFmt = new Intl.DateTimeFormat('en-IN', {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+  timeZone: 'Asia/Kolkata',
+});
+const n = (v: number) => v.toLocaleString('en-IN');
+
+const OUTCOME_LABELS: Record<string, string> = {
+  'choice:confirm': 'Confirmed',
+  'choice:cancel': 'Asked to cancel',
+  'choice:change_address': 'Asked to change address',
+  timeout: 'No reply in time',
+  'branch:true': 'Yes',
+  'branch:false': 'No',
+};
+const outcomeLabel = (o: string) =>
+  OUTCOME_LABELS[o] ?? (o.startsWith('tag:') ? `Tagged ${o.slice(4)}` : o.replace(/_/g, ' '));
+
+function exitLabel(reason: string | null): string {
+  if (!reason) return '';
+  if (reason.startsWith('goal:')) return 'Goal reached';
+  return (
+    {
+      completed: 'Reached the end',
+      sequence_completed: 'Reached the end',
+      expired: 'Took too long',
+      invalid_definition: 'Journey error',
+    }[reason] ?? reason.replace(/_/g, ' ')
+  );
+}
+
+export default async function JourneyPage({
+  params,
+}: {
+  params: Promise<{ slug: string; id: string }>;
+}) {
+  const { slug, id } = await params;
+  const { user, membership } = await requireMembership(slug);
+  if (!can(membership.role, 'journeys.read')) notFound();
+  const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
+  const j = await getJourney(appPool(), actor, id);
+  if (!j) notFound();
+  const canPublish = can(membership.role, 'journeys.publish');
+
+  return (
+    <>
+      <TopBar title={j.name} />
+      {j.status === 'active' && j.totals.inProgress ? <AutoRefresh seconds={10} /> : null}
+      <main className="max-w-6xl space-y-6 p-4 lg:p-6">
+        <p className="text-sm">
+          <Link href={`/w/${slug}/journeys`} className="text-primary hover:underline">
+            ← Journeys
+          </Link>
+        </p>
+        <section
+          aria-labelledby="state-title"
+          className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface p-5"
+        >
+          <h2 id="state-title" className="sr-only">
+            Status
+          </h2>
+          <JourneyStatusBadge status={j.status} />
+          <p className="text-sm text-fg-muted">Starts when: {j.trigger}</p>
+          <div className="ml-auto">
+            {canPublish && j.status !== 'active' ? (
+              <ActionButton
+                action={setJourneyStatusAction.bind(null, slug, j.id, 'active')}
+                label={j.status === 'paused' ? 'Turn back on' : 'Turn on'}
+              />
+            ) : null}
+            {canPublish && j.status === 'active' ? (
+              <ActionButton
+                action={setJourneyStatusAction.bind(null, slug, j.id, 'paused')}
+                label="Pause"
+                confirmText="Pause this journey? Nobody new starts it, and people in it wait where they are until you turn it back on."
+              />
+            ) : null}
+          </div>
+        </section>
+
+        {j.problems.length && j.status !== 'active' ? (
+          <section
+            aria-labelledby="problems-title"
+            className="rounded-lg border border-warning bg-warning-bg p-5"
+          >
+            <h2 id="problems-title" className="font-semibold text-warning">
+              Fix before turning on
+            </h2>
+            <ul className="mt-2 list-disc space-y-1 pl-5 text-sm">
+              {j.problems.map((p) => (
+                <li key={p.message}>{p.message}</li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
+
+        <section aria-labelledby="totals-title">
+          <h2 id="totals-title" className="sr-only">
+            Totals
+          </h2>
+          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+            {[
+              ['Started', j.totals.entered],
+              ['In progress', j.totals.inProgress],
+              ['Goal reached', j.totals.goalMet],
+              ['Reached the end', j.totals.completed],
+              ['Left early', j.totals.exited],
+            ].map(([label, value]) => (
+              <div key={label} className="rounded-lg border border-border bg-surface p-3">
+                <dt className="text-xs text-fg-muted">{label}</dt>
+                <dd className="text-xl font-semibold tabular-nums">{n(value as number)}</dd>
+              </div>
+            ))}
+          </dl>
+          {j.goals.length ? (
+            <p className="mt-2 text-sm text-fg-muted">
+              Leaves early when: {j.goals.join(' or ').toLowerCase()}.
+            </p>
+          ) : null}
+        </section>
+
+        <section aria-labelledby="steps-title">
+          <h2 id="steps-title" className="mb-2 font-semibold">
+            Steps
+          </h2>
+          <ol className="space-y-2">
+            {j.steps.map((s, i) => (
+              <li key={s.id} className="rounded-lg border border-border bg-surface p-4">
+                <div className="flex flex-wrap items-baseline gap-x-3">
+                  <span className="text-xs text-fg-muted tabular-nums">{i + 1}</span>
+                  <span className="font-medium">{s.label}</span>
+                  <span className="text-xs text-fg-muted">{s.typeLabel}</span>
+                </div>
+                <p className="mt-1 text-sm text-fg-muted">{s.summary}</p>
+                <p className="mt-1 text-sm">
+                  {[
+                    s.here ? `${n(s.here)} here now` : null,
+                    s.type === 'send_whatsapp'
+                      ? `${n(s.sent)} sent`
+                      : s.done
+                        ? `${n(s.done)} done`
+                        : null,
+                    ...s.skipped.map((k) => `${n(k.count)} skipped (${skipLabel(k.reason)})`),
+                    s.failed ? `${n(s.failed)} failed` : null,
+                    ...s.outcomes.map((o) => `${outcomeLabel(o.outcome)}: ${n(o.count)}`),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ') || 'Nobody has reached this step yet.'}
+                </p>
+              </li>
+            ))}
+          </ol>
+          {j.notes.length ? (
+            <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-fg-muted">
+              {j.notes.map((x) => (
+                <li key={x}>{x}</li>
+              ))}
+            </ul>
+          ) : null}
+        </section>
+
+        <section aria-labelledby="people-title">
+          <h2 id="people-title" className="mb-2 font-semibold">
+            Latest people
+          </h2>
+          {j.enrollments.length ? (
+            <table className="w-full text-left text-sm">
+              <thead className="text-fg-muted">
+                <tr>
+                  <th scope="col" className="py-2 pr-4 font-medium">
+                    Contact
+                  </th>
+                  <th scope="col" className="py-2 pr-4 font-medium">
+                    Status
+                  </th>
+                  <th scope="col" className="py-2 pr-4 font-medium">
+                    Step
+                  </th>
+                  <th scope="col" className="py-2 font-medium">
+                    Started
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {j.enrollments.map((e) => (
+                  <tr key={e.id}>
+                    <td className="py-2 pr-4">
+                      <Link
+                        href={`/w/${slug}/audience/${e.contactId}`}
+                        className="text-primary hover:underline"
+                      >
+                        {e.contact}
+                      </Link>
+                    </td>
+                    <td className="py-2 pr-4">
+                      <EnrollmentStatusBadge status={e.status} />
+                    </td>
+                    <td className="py-2 pr-4 text-fg-muted">
+                      {e.status === 'active' || e.status === 'waiting'
+                        ? `${e.step ?? 'Starting'}${e.waitingUntil ? ` until ${timeFmt.format(e.waitingUntil)}` : ''}`
+                        : exitLabel(e.exitReason)}
+                    </td>
+                    <td className="py-2 text-fg-muted">{timeFmt.format(e.enteredAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <p className="text-sm text-fg-muted">
+              {j.status === 'active'
+                ? 'Nobody has started this journey yet.'
+                : 'Nobody starts this journey until it is turned on.'}
+            </p>
+          )}
+        </section>
+      </main>
+    </>
+  );
+}

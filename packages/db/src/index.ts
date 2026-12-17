@@ -15,3 +15,4 @@ export * from './attribution';
 export * from './replies';
 export * from './shopify-sync';
 export * from './stores';
+export * from './journeys';

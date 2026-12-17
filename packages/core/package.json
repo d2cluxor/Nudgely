@@ -13,7 +13,8 @@
     "./campaigns": "./src/campaigns.ts",
     "./links": "./src/links.ts",
     "./replies": "./src/replies.ts",
-    "./shopify": "./src/shopify.ts"
+    "./shopify": "./src/shopify.ts",
+    "./journeys": "./src/journeys.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

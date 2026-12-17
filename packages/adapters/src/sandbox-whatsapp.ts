@@ -16,7 +16,8 @@ import {
  *
  * Deterministic behaviour for tests:
  * - recipients ending in 0000 fail as `invalid_recipient` (not retryable);
- * - about 60% of delivered messages are read (by message id hash).
+ * - about 60% of delivered messages are read (by message id hash);
+ * - session (free-form) messages are text only.
  * The web app only offers sandbox numbers when ENABLE_SANDBOX_CHANNEL=1.
  */
 const unsupported = (what: string) =>
@@ -72,8 +73,20 @@ export class SandboxWhatsAppProvider implements WhatsAppProvider {
       pricingHint: { category: 'marketing', billable: true },
     };
   }
-  async sendSessionMessage(): Promise<never> {
-    throw unsupported('session_message');
+  /** Free-form text inside the 24-hour window (the caller checks the window). */
+  async sendSessionMessage(
+    ctx: AdapterContext,
+    msg: { to: string; body: { type: string; payload: unknown }; clientReference: string },
+  ): Promise<SendResult> {
+    if (ctx.signal?.aborted) throw new ProviderError('provider_unavailable', true, 'aborted');
+    if (msg.body.type !== 'text') throw unsupported('session_message');
+    if (!/^\+[1-9]\d{7,14}$/.test(msg.to) || msg.to.endsWith('0000'))
+      throw new ProviderError('invalid_recipient', false, '131026');
+    return {
+      providerMessageId: `sbx.${randomUUID()}`,
+      acceptedAt: new Date(),
+      pricingHint: { category: 'service', billable: false },
+    };
   }
   async uploadMedia(): Promise<never> {
     throw unsupported('media');

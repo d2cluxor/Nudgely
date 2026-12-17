@@ -1,0 +1,127 @@
+'use server';
+
+import { randomUUID } from 'node:crypto';
+import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+import { whatsAppProviderFor } from '@nudgely/adapters';
+import {
+  JourneyError,
+  TemplateError,
+  createStarterTemplates,
+  installPlaybook,
+  listChannelAccounts,
+  setJourneyStatus,
+  submitTemplate,
+} from '@nudgely/db';
+import { appPool } from '@/lib/db';
+import { linkBase } from '@/lib/links';
+import { requireMembership } from '@/lib/session';
+import type { FormState } from './actions';
+
+async function actorFor(slug: string) {
+  const { user, membership } = await requireMembership(slug);
+  return { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
+}
+
+function friendly(err: unknown): string | null {
+  if (err instanceof JourneyError || err instanceof TemplateError) return err.message;
+  if (err instanceof Error && err.name === 'ForbiddenError') return 'Your role cannot do this.';
+  return null;
+}
+
+/** Create the playbook's starter templates and submit every draft one for approval. */
+export async function prepareTemplatesAction(
+  slug: string,
+  key: string,
+  _prev: FormState,
+): Promise<FormState> {
+  const actor = await actorFor(slug);
+  const counts = { created: 0, submitted: 0 };
+  try {
+    const accounts = await listChannelAccounts(appPool(), actor);
+    const account = accounts.find((a) => a.channel === 'whatsapp' && a.status === 'active');
+    if (!account) return { error: 'Connect a WhatsApp number in Settings → Channels first.' };
+    const r = await createStarterTemplates(appPool(), actor, key, linkBase());
+    counts.created = r.created;
+    for (const id of r.drafts) {
+      await submitTemplate(appPool(), actor, id, account.id, (input) =>
+        whatsAppProviderFor(account.provider).submitTemplate(
+          {
+            workspaceId: actor.workspaceId,
+            channelAccountId: account.id,
+            requestId: randomUUID(),
+            credentials: { use: () => Promise.reject(new Error('no credentials configured')) },
+          },
+          input,
+        ),
+      );
+      counts.submitted++;
+    }
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/journeys/new`);
+  revalidatePath(`/w/${slug}/templates`);
+  const { created, submitted } = counts;
+  return {
+    ok: true,
+    values: {
+      result:
+        created || submitted
+          ? `Created ${created} template${created === 1 ? '' : 's'}; submitted ${submitted} for approval.`
+          : 'All templates already exist and were submitted before.',
+    },
+  };
+}
+
+export async function installPlaybookAction(
+  slug: string,
+  key: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const actor = await actorFor(slug);
+  const templates: Record<string, string> = {};
+  const sessionTexts: Record<string, string> = {};
+  const values: Record<string, string> = {};
+  for (const [k, v] of form.entries()) {
+    if (typeof v !== 'string') continue;
+    values[k] = v;
+    if (k.startsWith('tpl:')) templates[k.slice(4)] = v;
+    if (k.startsWith('text:')) sessionTexts[k.slice(5)] = v;
+  }
+  let id: string;
+  try {
+    id = await installPlaybook(appPool(), actor, key, {
+      name: String(form.get('name') ?? ''),
+      templates,
+      sessionTexts,
+    });
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg, values };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/journeys`);
+  redirect(`/w/${slug}/journeys/${id}`);
+}
+
+export async function setJourneyStatusAction(
+  slug: string,
+  id: string,
+  status: 'active' | 'paused',
+  _prev: FormState,
+): Promise<FormState> {
+  try {
+    await setJourneyStatus(appPool(), await actorFor(slug), id, status);
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/journeys`);
+  revalidatePath(`/w/${slug}/journeys/${id}`);
+  return { ok: true };
+}

@@ -1,0 +1,500 @@
+import { normaliseKeyword } from './replies';
+
+/**
+ * Journey definitions (doc 08, schema_version 1.0): a graph of nodes joined by edges, a
+ * trigger, goals that end an enrollment early, and re-entry rules. This module is pure: types,
+ * ISO-8601 durations, the validator, the rule evaluator and the quick-reply payload format.
+ * The runner that executes a definition lives in @nudgely/db (journeys.ts).
+ */
+
+export type JourneyStatus = 'draft' | 'active' | 'paused' | 'archived';
+export type EnrollmentStatus =
+  'active' | 'waiting' | 'completed' | 'exited' | 'failed' | 'cancelled';
+
+export type RuleOperator =
+  | 'eq'
+  | 'neq'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'in'
+  | 'not_in'
+  | 'is_true'
+  | 'is_false'
+  | 'exists'
+  | 'not_exists'
+  | 'contains';
+
+export interface Rule {
+  field: string;
+  operator: RuleOperator;
+  value?: unknown;
+}
+export interface RuleGroup {
+  op: 'and' | 'or';
+  rules: Array<Rule | RuleGroup>;
+}
+
+export interface JourneyNode {
+  id: string;
+  type: string;
+  label?: string;
+  config: Record<string, unknown>;
+}
+export interface JourneyEdge {
+  from: string;
+  to: string;
+  port?: string;
+}
+export interface JourneyGoal {
+  id: string;
+  event: string;
+  match?: RuleGroup;
+  action?: string;
+  within?: string;
+  counts_as_conversion?: boolean;
+}
+export interface JourneyDefinition {
+  schema_version: string;
+  trigger: { type: string; filters?: RuleGroup; abandon_after?: string };
+  entry?: { require_channel_reachable?: string[] };
+  goals?: JourneyGoal[];
+  nodes: JourneyNode[];
+  edges: JourneyEdge[];
+  reentry?: {
+    mode?: string;
+    entry_key?: string;
+    cooldown?: string;
+    on_retrigger_while_active?: string;
+  };
+  settings?: {
+    max_enrollment_age?: string;
+    respect_quiet_hours?: boolean;
+    respect_frequency_caps?: boolean;
+    conversion_window?: string;
+    timezone_strategy?: string;
+  };
+}
+
+/** Node types the runner executes. */
+export const RUNNABLE_NODE_TYPES = [
+  'send_whatsapp',
+  'wait_delay',
+  'wait_until_event',
+  'condition',
+  'update_contact',
+  'commerce_action',
+  'exit',
+] as const;
+/**
+ * Node types the runner passes over (recorded as skipped, then the next step runs): their
+ * channel or integration is not built yet. A journey that uses one says so on its page.
+ */
+export const PASS_THROUGH_NODE_TYPES = ['send_email', 'send_sms', 'webhook_call'] as const;
+
+export const NODE_TYPE_LABELS: Record<string, string> = {
+  send_whatsapp: 'Send WhatsApp',
+  send_email: 'Send email',
+  send_sms: 'Send SMS',
+  wait_delay: 'Wait',
+  wait_until_event: 'Wait for reply',
+  condition: 'Check',
+  split_random: 'Random split',
+  update_contact: 'Update contact',
+  commerce_action: 'Tag order',
+  webhook_call: 'Call webhook',
+  exit: 'Finish',
+};
+
+export const TRIGGER_LABELS: Record<string, string> = {
+  checkout_abandoned: 'Cart abandoned',
+  order_created: 'Order placed',
+  order_cod_created: 'Cash-on-delivery order placed',
+  order_paid: 'Order paid',
+  fulfillment_created: 'Order shipped',
+  fulfillment_status_changed: 'Delivery status changed',
+  customer_created: 'New customer',
+  marketing_consent_granted: 'Subscribed to marketing',
+};
+
+/** Domain event type (outbox) → journey trigger type. */
+export const EVENT_TRIGGERS: Record<string, string> = {
+  'checkout.abandoned': 'checkout_abandoned',
+  'order.created': 'order_created',
+  'order.cod_created': 'order_cod_created',
+  'order.paid': 'order_paid',
+  'fulfillment.created': 'fulfillment_created',
+  'fulfillment.status_changed': 'fulfillment_status_changed',
+  'customer.created': 'customer_created',
+  'consent.marketing_granted': 'marketing_consent_granted',
+};
+
+/**
+ * Domain event type → goal event names it satisfies. `custom_event` goals match on
+ * `event.name` (the COD playbook ends on "order_cancelled").
+ */
+export const EVENT_GOALS: Record<string, { event: string; name?: string }[]> = {
+  'order.created': [{ event: 'order_created' }],
+  'order.paid': [{ event: 'order_paid' }],
+  'order.cancelled': [
+    { event: 'custom_event', name: 'order_cancelled' },
+    { event: 'order_cancelled' },
+  ],
+  'checkout.recovered': [{ event: 'checkout_completed' }],
+};
+
+// ---------------------------------------------------------------------------
+// Durations
+// ---------------------------------------------------------------------------
+const DURATION_RE = /^P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/;
+
+/** ISO-8601 duration (weeks, days, hours, minutes, seconds) in milliseconds, or null. */
+export function parseDuration(iso: unknown): number | null {
+  if (typeof iso !== 'string') return null;
+  const m = DURATION_RE.exec(iso);
+  if (!m || iso === 'P' || iso.endsWith('T')) return null;
+  const [w, d, h, min, s] = m.slice(1).map((x) => Number(x ?? 0));
+  return ((((w! * 7 + d!) * 24 + h!) * 60 + min!) * 60 + s!) * 1000;
+}
+
+/** "PT12H" → "12 hours", "P1D" → "1 day". */
+export function describeDuration(iso: unknown): string {
+  const ms = parseDuration(iso);
+  if (ms == null) return String(iso ?? '');
+  const units: Array<[number, string]> = [
+    [86_400_000, 'day'],
+    [3_600_000, 'hour'],
+    [60_000, 'minute'],
+    [1000, 'second'],
+  ];
+  for (const [size, name] of units)
+    if (ms >= size && ms % size === 0) {
+      const n = ms / size;
+      return `${n} ${name}${n === 1 ? '' : 's'}`;
+    }
+  return `${Math.round(ms / 1000)} seconds`;
+}
+
+// ---------------------------------------------------------------------------
+// Graph helpers
+// ---------------------------------------------------------------------------
+export const TRIGGER_NODE = 'trigger';
+
+/** The node an edge from `from` leads to on `port` (a missing port means the default edge). */
+export function nextNodeId(
+  def: JourneyDefinition,
+  from: string,
+  port?: string | null,
+): string | null {
+  const out = def.edges.filter((e) => e.from === from);
+  const hit = port ? out.find((e) => e.port === port) : out.find((e) => !e.port);
+  return (hit ?? (port ? null : out[0]))?.to ?? null;
+}
+
+export function nodeById(
+  def: JourneyDefinition,
+  id: string | null | undefined,
+): JourneyNode | null {
+  return (id && def.nodes.find((n) => n.id === id)) || null;
+}
+
+/** Nodes in the order a reader follows them: breadth-first from the trigger. */
+export function orderedNodes(def: JourneyDefinition): JourneyNode[] {
+  const seen = new Set<string>();
+  const order: JourneyNode[] = [];
+  const queue = [TRIGGER_NODE];
+  while (queue.length) {
+    const id = queue.shift()!;
+    for (const e of def.edges.filter((x) => x.from === id)) {
+      if (seen.has(e.to)) continue;
+      seen.add(e.to);
+      const n = nodeById(def, e.to);
+      if (n) order.push(n);
+      queue.push(e.to);
+    }
+  }
+  for (const n of def.nodes) if (!seen.has(n.id)) order.push(n);
+  return order;
+}
+
+export interface WaitChoice {
+  id: string;
+  payloads?: string[];
+  text_intents?: string[];
+}
+
+/** Ports a node must have (and may have) outgoing edges for. */
+function requiredPorts(n: JourneyNode): string[] {
+  switch (n.type) {
+    case 'exit':
+      return [];
+    case 'condition':
+      return ['true', 'false'];
+    case 'wait_until_event': {
+      const choices = Array.isArray(n.config.choices) ? (n.config.choices as WaitChoice[]) : [];
+      return [...choices.map((c) => `choice:${c.id}`), 'timeout'];
+    }
+    default:
+      return [''];
+  }
+}
+
+export interface DefinitionProblem {
+  nodeId?: string;
+  message: string;
+}
+
+/**
+ * Structural checks (doc 08 §6, V1–V10, the subset that applies to what the runner executes).
+ * Template approval and mapping are checked by the database layer, which can see templates.
+ */
+export function validateDefinition(def: JourneyDefinition): DefinitionProblem[] {
+  const p: DefinitionProblem[] = [];
+  if (!def || typeof def !== 'object' || !Array.isArray(def.nodes) || !Array.isArray(def.edges))
+    return [{ message: 'The journey definition is malformed.' }];
+  if (def.schema_version !== '1.0')
+    p.push({ message: `Unsupported schema version ${String(def.schema_version)}.` });
+  if (!def.trigger || !TRIGGER_LABELS[def.trigger.type])
+    p.push({ message: 'The trigger is missing or not supported.' });
+
+  const ids = new Set<string>();
+  for (const n of def.nodes) {
+    if (!n || typeof n.id !== 'string' || !/^[a-z0-9_]{1,40}$/.test(n.id)) {
+      p.push({ message: 'A step has an invalid id.' });
+      continue;
+    }
+    if (n.id === TRIGGER_NODE || ids.has(n.id))
+      p.push({ nodeId: n.id, message: `Step id "${n.id}" is used twice.` });
+    ids.add(n.id);
+    if (!n.config || typeof n.config !== 'object') n.config = {};
+    const runnable = (RUNNABLE_NODE_TYPES as readonly string[]).includes(n.type);
+    const passThrough = (PASS_THROUGH_NODE_TYPES as readonly string[]).includes(n.type);
+    if (!runnable && !passThrough)
+      p.push({
+        nodeId: n.id,
+        message: `${NODE_TYPE_LABELS[n.type] ?? n.type} steps are not supported yet.`,
+      });
+    if (n.type === 'wait_delay' && parseDuration(n.config.duration) == null)
+      p.push({ nodeId: n.id, message: 'The wait has no valid duration.' });
+    if (n.type === 'wait_until_event') {
+      if (parseDuration(n.config.timeout) == null)
+        p.push({ nodeId: n.id, message: 'The reply wait has no valid timeout.' });
+      const choices = n.config.choices;
+      if (
+        !Array.isArray(choices) ||
+        !choices.length ||
+        choices.some((c: WaitChoice) => !c?.id || !/^[a-z0-9_]{1,24}$/.test(c.id))
+      )
+        p.push({ nodeId: n.id, message: 'The reply wait needs choices.' });
+    }
+    if (
+      n.type === 'send_whatsapp' &&
+      n.config.max_delay != null &&
+      parseDuration(n.config.max_delay) == null
+    )
+      p.push({ nodeId: n.id, message: 'The send has an invalid latest-send window.' });
+    if (n.type === 'condition' && !isRuleGroup(n.config.if))
+      p.push({ nodeId: n.id, message: 'The check has no rule.' });
+  }
+
+  const starts = def.edges.filter((e) => e.from === TRIGGER_NODE);
+  if (starts.length !== 1) p.push({ message: 'The journey must have exactly one first step.' });
+  for (const e of def.edges) {
+    if (e.from !== TRIGGER_NODE && !ids.has(e.from))
+      p.push({ message: `A link starts at unknown step "${e.from}".` });
+    if (!ids.has(e.to)) p.push({ message: `A link points to unknown step "${e.to}".` });
+  }
+
+  // Every step has the outgoing links it needs.
+  for (const n of def.nodes) {
+    if (!ids.has(n.id)) continue;
+    const ports = new Set(def.edges.filter((e) => e.from === n.id).map((e) => e.port ?? ''));
+    for (const port of requiredPorts(n))
+      if (!ports.has(port))
+        p.push({
+          nodeId: n.id,
+          message: port
+            ? `"${n.label ?? n.id}" has no path for ${port}.`
+            : `"${n.label ?? n.id}" leads nowhere.`,
+        });
+  }
+
+  // Reachable from the trigger, and no loops (every path ends at a finish step).
+  const visited = new Set<string>();
+  const queue = [TRIGGER_NODE];
+  while (queue.length) {
+    const id = queue.shift()!;
+    for (const e of def.edges.filter((x) => x.from === id))
+      if (!visited.has(e.to)) {
+        visited.add(e.to);
+        queue.push(e.to);
+      }
+  }
+  for (const n of def.nodes)
+    if (ids.has(n.id) && !visited.has(n.id))
+      p.push({ nodeId: n.id, message: `"${n.label ?? n.id}" can never be reached.` });
+  if (hasCycle(def)) p.push({ message: 'The journey loops back on itself.' });
+
+  for (const k of ['max_enrollment_age', 'conversion_window'] as const) {
+    const v = def.settings?.[k];
+    if (v != null && parseDuration(v) == null)
+      p.push({ message: `Setting ${k} is not a valid duration.` });
+  }
+  return p;
+}
+
+function hasCycle(def: JourneyDefinition): boolean {
+  const state = new Map<string, 1 | 2>();
+  const visit = (id: string): boolean => {
+    if (state.get(id) === 1) return true;
+    if (state.get(id) === 2) return false;
+    state.set(id, 1);
+    for (const e of def.edges.filter((x) => x.from === id)) if (visit(e.to)) return true;
+    state.set(id, 2);
+    return false;
+  };
+  return visit(TRIGGER_NODE);
+}
+
+// ---------------------------------------------------------------------------
+// Rules and placeholders
+// ---------------------------------------------------------------------------
+export type Lookup = (path: string) => unknown;
+
+/** A lookup over a nested object: "context.order.total" → obj.context.order.total. */
+export function objectLookup(root: Record<string, unknown>): Lookup {
+  return (path) => {
+    let cur: unknown = root;
+    for (const part of path.split('.')) {
+      if (cur == null || typeof cur !== 'object') return undefined;
+      cur = (cur as Record<string, unknown>)[part];
+    }
+    return cur;
+  };
+}
+
+/** Replaces {{path}} placeholders; missing values become "". */
+export function renderPlaceholders(text: string, lookup: Lookup): string {
+  return text.replace(/\{\{\s*([a-z0-9_.]+)\s*\}\}/gi, (_, path: string) => {
+    const v = lookup(path);
+    return v == null ? '' : String(v);
+  });
+}
+
+function isRuleGroup(v: unknown): v is RuleGroup {
+  return !!v && typeof v === 'object' && Array.isArray((v as RuleGroup).rules);
+}
+
+function resolveValue(v: unknown, lookup: Lookup): unknown {
+  if (typeof v === 'string') {
+    const whole = /^\{\{\s*([a-z0-9_.]+)\s*\}\}$/i.exec(v);
+    return whole ? lookup(whole[1]!) : renderPlaceholders(v, lookup);
+  }
+  return v;
+}
+
+const num = (v: unknown): number | null => {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))) return Number(v);
+  return null;
+};
+
+function evalRule(r: Rule, lookup: Lookup): boolean {
+  const actual = lookup(r.field);
+  const expected = resolveValue(r.value, lookup);
+  switch (r.operator) {
+    case 'eq':
+      return actual != null && String(actual) === String(expected);
+    case 'neq':
+      return actual == null || String(actual) !== String(expected);
+    case 'gt':
+    case 'gte':
+    case 'lt':
+    case 'lte': {
+      const a = num(actual);
+      const b = num(expected);
+      if (a == null || b == null) return false;
+      return r.operator === 'gt'
+        ? a > b
+        : r.operator === 'gte'
+          ? a >= b
+          : r.operator === 'lt'
+            ? a < b
+            : a <= b;
+    }
+    case 'in':
+    case 'not_in': {
+      const list = Array.isArray(expected) ? expected.map(String) : [];
+      const hit = actual != null && list.includes(String(actual));
+      return r.operator === 'in' ? hit : !hit;
+    }
+    case 'is_true':
+      return actual === true || actual === 'true';
+    case 'is_false':
+      return !(actual === true || actual === 'true');
+    case 'exists':
+      return actual != null && actual !== '';
+    case 'not_exists':
+      return actual == null || actual === '';
+    case 'contains':
+      return Array.isArray(actual)
+        ? actual.map(String).includes(String(expected))
+        : String(actual ?? '').includes(String(expected));
+    default:
+      return false;
+  }
+}
+
+/** Evaluates a rule group. An empty or missing group passes. Unknown operators fail. */
+export function evaluateRules(group: RuleGroup | undefined | null, lookup: Lookup): boolean {
+  if (!isRuleGroup(group) || !group.rules.length) return true;
+  const results = group.rules.map((r) =>
+    isRuleGroup(r) ? evaluateRules(r, lookup) : evalRule(r as Rule, lookup),
+  );
+  return group.op === 'or' ? results.some(Boolean) : results.every(Boolean);
+}
+
+// ---------------------------------------------------------------------------
+// Replies
+// ---------------------------------------------------------------------------
+/**
+ * Quick-reply payload (doc 08 §11): `j1.<enrollment short id>.<node>.<choice>.<mac>`. The
+ * mac (4 hex) is computed by the caller from a secret the payload does not carry, so a typed
+ * or forwarded payload cannot steer someone else's enrollment.
+ */
+export function formatButtonPayload(
+  shortId: string,
+  nodeId: string,
+  choice: string,
+  mac: string,
+): string {
+  return `j1.${shortId}.${nodeId}.${choice}.${mac}`;
+}
+
+export function parseButtonPayload(
+  payload: string | null | undefined,
+): { shortId: string; nodeId: string; choice: string; mac: string } | null {
+  const m = /^j1\.([0-9a-f]{10})\.([a-z0-9_]{1,40})\.([a-z0-9_]{1,24})\.([0-9a-f]{4})$/.exec(
+    payload ?? '',
+  );
+  return m ? { shortId: m[1]!, nodeId: m[2]!, choice: m[3]!, mac: m[4]! } : null;
+}
+
+/** The choice a typed reply means, if exactly one choice's intents match the whole message. */
+export function matchTextChoice(
+  choices: WaitChoice[],
+  text: string | null | undefined,
+): string | null {
+  const t = normaliseKeyword(text ?? '');
+  if (!t) return null;
+  const hits = choices.filter((c) => (c.text_intents ?? []).some((i) => normaliseKeyword(i) === t));
+  return hits.length === 1 ? hits[0]!.id : null;
+}
+
+/** "₹1,299" style amounts for message variables. */
+export function formatInr(amount: unknown): string {
+  const n = num(amount);
+  if (n == null) return '';
+  return `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 2, minimumFractionDigits: Number.isInteger(n) ? 0 : 2 })}`;
+}

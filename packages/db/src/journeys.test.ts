@@ -1,0 +1,295 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { LocalKeyProvider } from '@nudgely/crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  IdentityHasher,
+  abandonCheckouts,
+  addSandboxWhatsApp,
+  advanceDueEnrollments,
+  changeConsentManually,
+  connectTestStore,
+  createPool,
+  createTemplate,
+  createWorkspace,
+  dispatchDomainEvents,
+  getJourney,
+  installPlaybook,
+  listJourneys,
+  listPlaybooks,
+  playbookSetup,
+  processShopifyEvents,
+  saveTemplate,
+  sendTestStoreEvent,
+  setJourneyStatus,
+  simulateSandboxReply,
+  starterTemplates,
+  submitTemplate,
+  upsertContact,
+  workspacesWithJourneyWork,
+  type JourneySender,
+  type Membership,
+  type SendRequest,
+} from './index';
+
+const url = process.env.DATABASE_URL_TEST;
+
+describe.skipIf(!url)('journeys against Postgres', () => {
+  const pool = createPool(url ?? '');
+  const hasher = new IdentityHasher(new LocalKeyProvider(randomBytes(32).toString('base64')));
+  const run = randomUUID().slice(0, 8);
+  const owner = { id: randomUUID(), email: `j-owner-${run}@example.test` };
+  let ws: Membership;
+  let accountId = '';
+  const as = (role: Membership['role'] = 'owner') => ({ workspaceId: ws.workspaceId, userId: owner.id, role });
+  const templates: Record<string, string> = {};
+  const journeys: Record<string, string> = {};
+  const contacts: Record<string, string> = {};
+
+  const sentTemplates: SendRequest[] = [];
+  const sentSessions: Array<{ to: string; text: string }> = [];
+  const sender: JourneySender = {
+    template: async (_p, req) => {
+      sentTemplates.push(req);
+      return { ok: true, providerMessageId: `test.${req.messageId}`, pricingCategory: 'utility' };
+    },
+    session: async (_p, req) => {
+      sentSessions.push(req);
+      return { ok: true, providerMessageId: `test.${req.messageId}` };
+    },
+  };
+
+  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) =>
+    (await pool.query<T>(sql, [ws.workspaceId, ...params])).rows;
+  const tick = async () => {
+    await processShopifyEvents(pool, hasher, ws.workspaceId);
+    await abandonCheckouts(pool, ws.workspaceId, 30);
+    const d = await dispatchDomainEvents(pool, ws.workspaceId);
+    const a = await advanceDueEnrollments(pool, ws.workspaceId, sender);
+    return { ...d, ...a };
+  };
+  /** Pretend `hours` passed for every enrollment of this workspace. */
+  const shift = async (hours: number) => {
+    const iv = `${hours} hours`;
+    await pool.query(
+      `update journey_enrollments set entered_at = entered_at - $2::interval, next_run_at = next_run_at - $2::interval where workspace_id = $1`,
+      [ws.workspaceId, iv],
+    );
+    await pool.query(
+      `update journey_step_runs set started_at = started_at - $2::interval, scheduled_for = scheduled_for - $2::interval where workspace_id = $1`,
+      [ws.workspaceId, iv],
+    );
+    await pool.query(`update journey_wait_tokens set expires_at = expires_at - $2::interval where workspace_id = $1`, [ws.workspaceId, iv]);
+  };
+  const enrollmentsOf = (journey: string) =>
+    q<{ id: string; contact_id: string; status: string; current_node_id: string | null; exit_reason: string | null; trigger_ref_id: string }>(
+      `select id, contact_id, status, current_node_id, exit_reason, trigger_ref_id from journey_enrollments where workspace_id = $1 and journey_id = $2 order by entered_at`,
+      [journeys[journey]],
+    );
+  const latestOrder = async () =>
+    (await q<{ id: string; tags: string[]; cod_status: string }>(`select id, tags, cod_status::text from orders where workspace_id = $1 order by created_at desc limit 1`))[0]!;
+
+  beforeAll(async () => {
+    await pool.query('insert into users (id, email) values ($1, $2)', [owner.id, owner.email]);
+    ws = await createWorkspace(pool, owner.id, { name: 'Chai Co', slug: `jrn-${run}` });
+    await pool.query(
+      `insert into messaging_policies (workspace_id, quiet_hours) values ($1, '{"marketing": {"start": "00:00", "end": "00:00"}}')
+       on conflict (workspace_id) do update set quiet_hours = excluded.quiet_hours`,
+      [ws.workspaceId],
+    );
+    accountId = (await addSandboxWhatsApp(pool, as())).id;
+    await connectTestStore(pool, as());
+    contacts.asha = (await upsertContact(pool, hasher, as(), { firstName: 'Asha', phone: '9876543210', source: 'manual' })).contactId;
+    await changeConsentManually(pool, as(), contacts.asha!, { channel: 'whatsapp', purpose: 'marketing', action: 'grant', note: 'Signed up in store' });
+    contacts.chitra = (await upsertContact(pool, hasher, as(), { firstName: 'Chitra', phone: '9876543213', source: 'manual' })).contactId;
+    for (const [key, draft] of Object.entries(starterTemplates('https://go.nudgely.test'))) {
+      const { id } = await createTemplate(pool, as(), { name: key, category: draft.category, language: 'en' });
+      await saveTemplate(pool, as(), id, draft);
+      templates[key] = id;
+    }
+  });
+  afterAll(async () => {
+    await pool.end();
+  });
+
+  it('installs playbooks with the workspace templates and blocks turning on until approved', async () => {
+    const list = await listPlaybooks(pool, as('analyst'));
+    expect(list.map((p) => p.key)).toEqual(['abandoned_cart_3_step', 'cod_confirmation']);
+    const setup = await playbookSetup(pool, as(), 'cod_confirmation');
+    expect(setup.slots.map((s) => [s.key, s.kind])).toEqual([
+      ['cod_confirm', 'template'],
+      ['cod_confirm_reminder', 'template'],
+      ['session:cod_confirmed_ack', 'session'],
+      ['session:cod_address_ack', 'session'],
+      ['session:cod_cancel_ack', 'session'],
+    ]);
+    expect(setup.slots[0]).toMatchObject({ suggestedTemplateId: templates.cod_confirm, buttons: ['Confirm', 'Cancel', 'Change address'] });
+    expect(setup.notes.join(' ')).toContain('webhooks');
+
+    await expect(installPlaybook(pool, as('analyst'), 'cod_confirmation', { templates })).rejects.toThrow();
+    await expect(installPlaybook(pool, as(), 'cod_confirmation', { templates: {} })).rejects.toMatchObject({ code: 'invalid' });
+    await expect(installPlaybook(pool, as(), 'welcome_series', { templates })).rejects.toMatchObject({ code: 'not_found' });
+    journeys.cod = await installPlaybook(pool, as('marketer'), 'cod_confirmation', { templates });
+    journeys.cart = await installPlaybook(pool, as(), 'abandoned_cart_3_step', { templates });
+    await expect(installPlaybook(pool, as(), 'cod_confirmation', { templates })).rejects.toMatchObject({ code: 'exists' });
+
+    const before = (await getJourney(pool, as(), journeys.cod!))!;
+    expect(before.status).toBe('draft');
+    expect(before.problems.map((p) => p.message)).toContain('Template cod_confirm for "Ask to confirm COD" is not approved yet.');
+    await expect(setJourneyStatus(pool, as(), journeys.cod!, 'active')).rejects.toMatchObject({ code: 'blocked' });
+    await expect(setJourneyStatus(pool, as('analyst'), journeys.cod!, 'active')).rejects.toThrow();
+
+    for (const id of Object.values(templates))
+      await submitTemplate(pool, as(), id, accountId, async () => ({ externalTemplateId: `x_${id}`, status: 'APPROVED' }));
+    expect((await getJourney(pool, as(), journeys.cod!))!.problems).toEqual([]);
+    await setJourneyStatus(pool, as(), journeys.cod!, 'active');
+    await setJourneyStatus(pool, as(), journeys.cart!, 'active');
+    expect((await listJourneys(pool, as())).map((j) => j.status)).toEqual(['active', 'active']);
+  });
+
+  it('runs the cart journey: reminder now, the next after a day, and stops on an order', async () => {
+    await sendTestStoreEvent(pool, as(), { kind: 'checkout', phone: '9876543210', firstName: 'Asha', amount: 1299, quietMinutes: 45 });
+    await sendTestStoreEvent(pool, as(), { kind: 'checkout', phone: '9876543213', firstName: 'Chitra', amount: 499, quietMinutes: 45 });
+    const t = await tick();
+    expect(t.enrolled).toBe(2);
+    expect(await workspacesWithJourneyWork(pool, 1000)).not.toContain(ws.workspaceId);
+    const cart = await enrollmentsOf('cart');
+    const asha = cart.find((x) => x.contact_id === contacts.asha);
+    const chitra = cart.find((x) => x.contact_id === contacts.chitra);
+    expect(asha).toMatchObject({ contact_id: contacts.asha!, status: 'active', current_node_id: 'n_wait2' });
+    // Chitra has no WhatsApp consent: the send is skipped and the journey carries on.
+    expect(chitra).toMatchObject({ contact_id: contacts.chitra!, current_node_id: 'n_wait2' });
+    expect(sentTemplates).toHaveLength(1);
+    expect(sentTemplates[0]!.templateName).toBe('cart_reminder_1');
+    const body = JSON.stringify(sentTemplates[0]!.components);
+    expect(body).toContain('Asha');
+    expect(body).toContain('Sample product');
+    const [link] = await q<{ code: string; destination_url: string; source_type: string; node_id: string }>(
+      `select l.code, l.destination_url, l.source_type, l.node_id from short_links l join messages m on m.id = l.message_id
+        where l.workspace_id = $1 and m.journey_id = $2`,
+      [journeys.cart!],
+    );
+    expect(link).toMatchObject({ source_type: 'journey', node_id: 'n_cart1' });
+    expect(body).toContain(link!.code);
+    expect(link!.destination_url).toMatch(/\/recover\?utm_source=whatsapp&utm_medium=nudgely_journey&utm_campaign=abandoned-cart-recovery-1-2-3&utm_id=\w+&ndg_ct=/);
+
+    // Nothing more until a day has passed since the journey started.
+    await tick();
+    expect(sentTemplates).toHaveLength(1);
+    await shift(25);
+    expect(await workspacesWithJourneyWork(pool, 1000)).toContain(ws.workspaceId);
+    await tick();
+    expect(sentTemplates.map((s) => s.templateName)).toEqual(['cart_reminder_1', 'cart_reminder_2_offer']);
+    expect((await enrollmentsOf('cart')).find((x) => x.contact_id === contacts.asha)!.current_node_id).toBe('n_wait3');
+
+    // Asha orders: her enrollment ends on the goal; Chitra's continues.
+    await sendTestStoreEvent(pool, as(), { kind: 'order', phone: '9876543210', amount: 1299 });
+    const g = await tick();
+    expect(g.goals).toBe(1);
+    const after = await enrollmentsOf('cart');
+    expect(after.find((x) => x.contact_id === contacts.asha)).toMatchObject({ status: 'exited', exit_reason: 'goal:g_order' });
+    expect(after.find((x) => x.contact_id === contacts.chitra)!.status).toBe('active');
+
+    const d = (await getJourney(pool, as('analyst'), journeys.cart!))!;
+    expect(d.totals).toMatchObject({ entered: 2, inProgress: 1, goalMet: 1 });
+    const step1 = d.steps.find((s) => s.id === 'n_cart1')!;
+    expect(step1).toMatchObject({ sent: 1, skipped: [{ reason: 'no_consent', count: 1 }] });
+    expect(d.enrollments.find((e) => e.contactId === contacts.chitra!)!.contact).toContain('••');
+  });
+
+  it('confirms a COD order from a quick-reply tap and acknowledges it in the chat', async () => {
+    sentTemplates.length = 0;
+    await sendTestStoreEvent(pool, as(), { kind: 'cod_order', phone: '9876543210', firstName: 'Asha', amount: 1299 });
+    await tick();
+    const order = await latestOrder();
+    expect(order.cod_status).toBe('pending_confirmation');
+    const [e] = await enrollmentsOf('cod');
+    expect(e).toMatchObject({ status: 'waiting', current_node_id: 'n_wait1', trigger_ref_id: order.id });
+    expect(sentTemplates.map((s) => s.templateName)).toEqual(['cod_confirm']);
+    const comps = sentTemplates[0]!.components as Array<{ type: string; sub_type?: string; parameters: Array<{ text?: string; payload?: string }> }>;
+    expect(comps[0]!.parameters.map((p) => p.text)).toEqual(['Asha', expect.stringMatching(/^#\d+$/), '₹1,299']);
+    const payloads = comps.filter((c) => c.sub_type === 'quick_reply').map((c) => c.parameters[0]!.payload!);
+    expect(payloads).toHaveLength(3);
+    expect(payloads[0]).toMatch(/^j1\.[0-9a-f]{10}\.n_wait1\.confirm\.[0-9a-f]{4}$/);
+    expect((await q<{ state: string }>(`select state::text from cod_confirmations where workspace_id = $1 and order_id = $2`, [order.id]))[0]!.state).toBe('sent');
+
+    // A forged payload (wrong mac) does nothing.
+    const forged = payloads[0]!.replace(/\.[0-9a-f]{4}$/, '.0000');
+    const { processInboundMessage } = await import('./replies');
+    const f = await processInboundMessage(pool, ws.workspaceId, {
+      channelAccountId: accountId, providerMessageId: `in.${randomUUID()}`, from: '+919876543210', type: 'button', text: 'Confirm order', payload: forged, receivedAt: new Date(),
+    });
+    expect(f.journey).toBeNull();
+
+    const r = await simulateSandboxReply(pool, as(), { phone: '9876543210', text: 'Confirm order', button: true });
+    expect(r.journey).toMatchObject({ enrollmentId: e!.id, choice: 'confirm' });
+    await tick();
+    expect((await enrollmentsOf('cod'))[0]).toMatchObject({ status: 'completed' });
+    const o = await latestOrder();
+    expect(o).toMatchObject({ tags: ['cod_confirmed'], cod_status: 'confirmed' });
+    expect((await q<{ state: string }>(`select state::text from cod_confirmations where workspace_id = $1 and order_id = $2`, [order.id]))[0]!.state).toBe('confirmed');
+    expect(sentSessions.at(-1)!.text).toMatch(/^Thank you! Your order #\d+ is confirmed/);
+  });
+
+  it('handles a typed cancel, a reply timeout and the paid goal', async () => {
+    // Typed "nahi" → cancel request; the webhook step is passed over.
+    await sendTestStoreEvent(pool, as(), { kind: 'cod_order', phone: '9876543210', amount: 799 });
+    await tick();
+    const r = await simulateSandboxReply(pool, as(), { phone: '9876543210', text: 'Nahi', button: false });
+    expect(r.journey?.choice).toBe('cancel');
+    await tick();
+    expect((await latestOrder()).tags).toEqual(['cod_cancel_requested']);
+    expect(sentSessions.at(-1)!.text).toContain('cancel order');
+
+    // No reply: a reminder after 12 hours, then tagged unconfirmed after 12 more.
+    sentTemplates.length = 0;
+    await sendTestStoreEvent(pool, as(), { kind: 'cod_order', phone: '9876543210', amount: 599 });
+    await tick();
+    await shift(13);
+    await tick();
+    expect(sentTemplates.map((s) => s.templateName)).toEqual(['cod_confirm', 'cod_confirm_reminder']);
+    const third = (await enrollmentsOf('cod'))[2]!;
+    expect(third.current_node_id).toBe('n_wait2');
+    await shift(13);
+    await tick();
+    expect((await enrollmentsOf('cod'))[2]!.status).toBe('completed');
+    expect(await latestOrder()).toMatchObject({ tags: ['cod_unconfirmed'], cod_status: 'unconfirmed_timeout' });
+
+    // Paid before replying → the enrollment ends on the goal.
+    await sendTestStoreEvent(pool, as(), { kind: 'cod_order', phone: '9876543210', amount: 399 });
+    await tick();
+    const paid = await latestOrder();
+    await pool.query(
+      `insert into domain_events (workspace_id, event_type, aggregate_type, aggregate_id, contact_id, payload) values ($1, 'order.paid', 'order', $2, $3, '{}')`,
+      [ws.workspaceId, paid.id, contacts.asha!],
+    );
+    await tick();
+    expect((await enrollmentsOf('cod'))[3]).toMatchObject({ status: 'exited', exit_reason: 'goal:g_paid' });
+
+    const d = (await getJourney(pool, as(), journeys.cod!))!;
+    expect(d.steps.find((s) => s.id === 'n_wait1')!.outcomes).toEqual(
+      expect.arrayContaining([{ outcome: 'choice:confirm', count: 1 }, { outcome: 'choice:cancel', count: 1 }, { outcome: 'timeout', count: 1 }]),
+    );
+    expect(d.steps.find((s) => s.id === 'n_cancel_hook')!.skipped).toEqual([{ reason: 'not_available', count: 1 }]);
+  });
+
+  it('holds enrollments while paused and resumes them', async () => {
+    await sendTestStoreEvent(pool, as(), { kind: 'cod_order', phone: '9876543210', amount: 299 });
+    await tick();
+    const waiting = (await enrollmentsOf('cod'))[4]!;
+    expect(waiting.status).toBe('waiting');
+    await setJourneyStatus(pool, as(), journeys.cod!, 'paused');
+    await sendTestStoreEvent(pool, as(), { kind: 'cod_order', phone: '9876543210', amount: 199 });
+    await shift(13);
+    const t = await tick();
+    expect(t.enrolled).toBe(0); // paused journeys enroll nobody
+    expect((await enrollmentsOf('cod'))).toHaveLength(5);
+    const [held] = await q<{ next_run_at: Date | null; current_node_id: string }>(
+      `select next_run_at, current_node_id from journey_enrollments where workspace_id = $1 and id = $2`,
+      [waiting.id],
+    );
+    expect(held).toEqual({ next_run_at: null, current_node_id: 'n_wait1' });
+    await setJourneyStatus(pool, as(), journeys.cod!, 'active');
+    await tick();
+    expect((await enrollmentsOf('cod'))[4]!.current_node_id).toBe('n_wait2');
+  });
+});

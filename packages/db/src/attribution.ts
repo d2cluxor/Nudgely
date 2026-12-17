@@ -42,7 +42,7 @@ export async function processLinkClicks(pool: Pool, workspaceId: string, limit =
          update link_clicks c set processed_at = now() from k where c.id = k.id returning c.id),
        j as (
          select k.occurred_at, k.link_id, m.id as message_id, m.created_at as message_created_at, m.contact_id,
-                m.campaign_id, m.channel, lag(k.occurred_at) over (partition by m.id order by k.occurred_at) as prev
+                m.campaign_id, m.journey_id, m.channel, lag(k.occurred_at) over (partition by m.id order by k.occurred_at) as prev
            from k join messages m on m.id = k.message_id and m.created_at = k.message_created_at
           where not k.bot_suspected and m.contact_id is not null),
        fresh as (
@@ -57,8 +57,8 @@ export async function processLinkClicks(pool: Pool, workspaceId: string, limit =
          select $2, occurred_at, message_id, message_created_at, 'clicked' from fresh),
        tc as (
          insert into attribution_touches (workspace_id, contact_id, channel, touch_type, message_id, message_created_at,
-                                          campaign_id, short_link_id, occurred_at)
-         select $2, contact_id, channel, 'click', message_id, message_created_at, campaign_id, link_id, occurred_at from fresh
+                                          campaign_id, journey_id, short_link_id, occurred_at)
+         select $2, contact_id, channel, 'click', message_id, message_created_at, campaign_id, journey_id, link_id, occurred_at from fresh
          returning 1)
        select (select count(*) from mk)::int as processed, (select count(*) from tc)::int as touches`,
       [Math.min(Math.max(limit, 1), 5000), workspaceId, CLICK_DEDUPE_SECONDS],

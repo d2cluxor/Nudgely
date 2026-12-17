@@ -42,6 +42,12 @@ const FILTER_LABEL: Record<ReplyFilter, string> = {
 };
 
 // Icon + word, never colour alone (doc 09 §6).
+const CHOICE: Record<string, string> = {
+  confirm: 'Confirmed',
+  cancel: 'Cancel',
+  change_address: 'Change address',
+};
+
 const INTENT: Record<InboundIntent, { label: string; icon: LucideIcon; className: string }> = {
   stop: { label: 'Opted out', icon: CircleSlash, className: 'bg-danger-bg text-danger' },
   start: { label: 'Opted in', icon: RotateCcw, className: 'bg-success-bg text-success' },
@@ -191,6 +197,20 @@ export default async function RepliesPage({
                         >
                           {r.campaignName}
                         </Link>
+                      ) : r.journeyId ? (
+                        <>
+                          <Link
+                            href={`/w/${slug}/journeys/${r.journeyId}`}
+                            className="text-primary hover:underline"
+                          >
+                            {r.journeyName}
+                          </Link>
+                          {r.journeyChoice ? (
+                            <span className="block text-xs text-fg-muted">
+                              Answered: {CHOICE[r.journeyChoice] ?? r.journeyChoice}
+                            </span>
+                          ) : null}
+                        </>
                       ) : (
                         <span className="text-fg-muted">—</span>
                       )}

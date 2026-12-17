@@ -10,3 +10,4 @@ export * from './campaigns';
 export * from './links';
 export * from './replies';
 export * from './shopify';
+export * from './journeys';

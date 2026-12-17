@@ -6,6 +6,7 @@ import {
   workspacesWithPendingShopify,
 } from '@nudgely/db';
 import { defineTask, uuidPayload, type ScheduleDef } from '../task';
+import { journeysAdvance } from './journeys';
 
 /** `normalize-inbound` for Shopify (doc 04 §7): one workspace's pending webhooks, oldest first. */
 export const shopifyEventsProcess = defineTask<{ workspaceId: string }>({
@@ -29,6 +30,8 @@ export const shopifyEventsProcess = defineTask<{ workspaceId: string }>({
       if (r.processed + r.ignored + r.failed < 200) break;
       if (Date.now() - started >= 50_000) enqueue(shopifyEventsProcess, p, { delayMs: 1000 });
     }
+    // New orders and carts may start or end journeys: look now rather than at the next sweep.
+    if (total.processed) enqueue(journeysAdvance, { workspaceId: p.workspaceId });
     if (total.processed + total.ignored + total.failed)
       log(total.failed ? 'warn' : 'info', 'shopify events processed', {
         workspaceId: p.workspaceId,
@@ -44,8 +47,9 @@ export const checkoutsAbandon = defineTask<{ workspaceId: string }>({
   concurrencyKey: (p) => p.workspaceId,
   idempotencyKey: (p) => `checkouts-abandon:${p.workspaceId}`,
   parse: uuidPayload('workspaceId'),
-  async run(p, { pool, log }) {
+  async run(p, { pool, log, enqueue }) {
     const r = await abandonCheckouts(pool, p.workspaceId, ABANDON_AFTER_MINUTES);
+    if (r.abandoned + r.completed) enqueue(journeysAdvance, { workspaceId: p.workspaceId });
     if (r.abandoned + r.completed)
       log('info', 'checkouts closed', { workspaceId: p.workspaceId, ...r });
   },

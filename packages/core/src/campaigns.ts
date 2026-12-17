@@ -129,6 +129,16 @@ export interface SendValues {
   shopName?: string | null;
   /** Short-link code for a tracked-link button (one per message). */
   linkCode?: string | null;
+  // Journey sends: values from the order or cart that started the journey.
+  orderName?: string | null;
+  orderTotal?: string | null;
+  paymentMethod?: string | null;
+  trackingUrl?: string | null;
+  checkoutRecoveryUrl?: string | null;
+  checkoutTotal?: string | null;
+  checkoutFirstItem?: string | null;
+  /** Payload per button index for quick-reply buttons (journey replies). */
+  quickReplyPayloads?: Record<number, string>;
 }
 
 function valueFor(d: TemplateDraft, slot: string, v: SendValues): string {
@@ -150,6 +160,28 @@ function valueFor(d: TemplateDraft, slot: string, v: SendValues): string {
       break;
     case 'link.tracked':
       value = v.linkCode?.trim() ?? '';
+      break;
+    case 'order.name':
+      value = v.orderName?.trim() ?? '';
+      break;
+    case 'order.total':
+      value = v.orderTotal?.trim() ?? '';
+      break;
+    case 'order.payment_method':
+      value = v.paymentMethod?.trim() ?? '';
+      break;
+    case 'order.tracking_url':
+      value = v.trackingUrl?.trim() ?? '';
+      break;
+    case 'checkout.recovery_url':
+      // In a URL button the parameter is the tracked short-link code; in text, the full link.
+      value = (slot.startsWith('button.') ? v.linkCode : v.checkoutRecoveryUrl)?.trim() ?? '';
+      break;
+    case 'checkout.total':
+      value = v.checkoutTotal?.trim() ?? '';
+      break;
+    case 'checkout.first_item':
+      value = v.checkoutFirstItem?.trim() ?? '';
       break;
     default:
       value = '';
@@ -191,6 +223,14 @@ export function buildSendComponents(
         parameters: [{ type: 'text', text }],
       });
     }
+    const payload = v.quickReplyPayloads?.[i];
+    if (b.type === 'quick_reply' && payload)
+      components.push({
+        type: 'button',
+        sub_type: 'quick_reply',
+        index: String(i),
+        parameters: [{ type: 'payload', payload }],
+      });
   });
   return { components, missing };
 }

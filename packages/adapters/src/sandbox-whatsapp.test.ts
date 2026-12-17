@@ -49,6 +49,23 @@ describe('sandbox WhatsApp', () => {
     expect(err).toMatchObject({ kind: 'invalid_recipient', retryable: false });
   });
 
+  it('sends text session messages only', async () => {
+    const p = new SandboxWhatsAppProvider();
+    const r = await p.sendSessionMessage(ctx, {
+      to: '+919876543210',
+      body: { type: 'text', payload: { body: 'Thanks!' } },
+      clientReference: 'm2',
+    });
+    expect(r.providerMessageId).toMatch(/^sbx\./);
+    await expect(
+      p.sendSessionMessage(ctx, {
+        to: '+919876543210',
+        body: { type: 'image', payload: {} },
+        clientReference: 'm3',
+      }),
+    ).rejects.toBeInstanceOf(ProviderError);
+  });
+
   it('has no real adapter yet', () => {
     expect(() => whatsAppProviderFor('meta_cloud')).toThrow(ProviderError);
   });
