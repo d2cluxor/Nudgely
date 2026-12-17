@@ -233,3 +233,26 @@ describe('describeRules', () => {
     expect(describeRules(undefined)).toBe('Always');
   });
 });
+
+describe('orderedNodes', () => {
+  it('lists a step after every step that leads to it', () => {
+    const def = {
+      schema_version: '1.0',
+      trigger: { type: 'marketing_consent_granted' },
+      nodes: ['a', 'check', 'yes', 'no', 'tag', 'end'].map((id) => ({
+        id,
+        type: 'exit',
+        config: {},
+      })),
+      edges: [
+        { from: 'trigger', to: 'a' },
+        { from: 'a', to: 'check' },
+        { from: 'check', to: 'tag', port: 'true' },
+        { from: 'check', to: 'no', port: 'false' },
+        { from: 'no', to: 'tag' },
+        { from: 'tag', to: 'end' },
+      ],
+    } as unknown as JourneyDefinition;
+    expect(orderedNodes(def).map((n) => n.id)).toEqual(['a', 'check', 'no', 'tag', 'end', 'yes']);
+  });
+});

@@ -201,24 +201,40 @@ export function nodeById(
 
 /** Nodes in the order a reader follows them: breadth-first from the trigger. */
 export function orderedNodes(def: JourneyDefinition): JourneyNode[] {
-  const seen = new Set<string>();
+  // Steps in flow order: a step comes after every step that leads to it (definitions are
+  // acyclic, see validateDefinition), branches in edge order, so shared steps such as a
+  // common "Finish" come after both branches. Unreachable steps go last.
+  const reachable = new Set<string>();
+  const stack = [TRIGGER_NODE];
+  while (stack.length) {
+    const id = stack.pop()!;
+    for (const e of def.edges)
+      if (e.from === id && !reachable.has(e.to)) {
+        reachable.add(e.to);
+        stack.push(e.to);
+      }
+  }
+  const indegree = new Map<string, number>();
+  for (const e of def.edges)
+    if (reachable.has(e.to) && (e.from === TRIGGER_NODE || reachable.has(e.from)))
+      indegree.set(e.to, (indegree.get(e.to) ?? 0) + 1);
   const order: JourneyNode[] = [];
   const queue = [TRIGGER_NODE];
+  const placed = new Set<string>();
   while (queue.length) {
     const id = queue.shift()!;
     for (const e of def.edges.filter((x) => x.from === id)) {
-      if (seen.has(e.to)) continue;
-      seen.add(e.to);
+      const left = (indegree.get(e.to) ?? 1) - 1;
+      indegree.set(e.to, left);
+      if (left > 0 || placed.has(e.to)) continue;
+      placed.add(e.to);
       const n = nodeById(def, e.to);
       if (n) order.push(n);
       queue.push(e.to);
     }
   }
-  for (const n of def.nodes) if (!seen.has(n.id)) order.push(n);
-  // A shared "Finish" that several branches lead to reads best at the end.
-  const sharedEnd = (n: JourneyNode) =>
-    n.type === 'exit' && def.edges.filter((e) => e.to === n.id).length > 1;
-  return [...order.filter((n) => !sharedEnd(n)), ...order.filter(sharedEnd)];
+  for (const n of def.nodes) if (!placed.has(n.id)) order.push(n);
+  return order;
 }
 
 /** Plain-language names for the fields playbook conditions test. */

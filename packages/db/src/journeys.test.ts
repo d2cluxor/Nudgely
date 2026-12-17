@@ -115,7 +115,7 @@ describe.skipIf(!url)('journeys against Postgres', () => {
 
   it('installs playbooks with the workspace templates and blocks turning on until approved', async () => {
     const list = await listPlaybooks(pool, as('analyst'));
-    expect(list.map((p) => p.key)).toEqual(['abandoned_cart_3_step', 'cod_confirmation', 'order_status_updates']);
+    expect(list.map((p) => p.key)).toEqual(['abandoned_cart_3_step', 'cod_confirmation', 'order_status_updates', 'welcome_series']);
     const setup = await playbookSetup(pool, as(), 'cod_confirmation');
     expect(setup.slots.map((s) => [s.key, s.kind])).toEqual([
       ['cod_confirm', 'template'],
@@ -129,7 +129,7 @@ describe.skipIf(!url)('journeys against Postgres', () => {
 
     await expect(installPlaybook(pool, as('analyst'), 'cod_confirmation', { templates })).rejects.toThrow();
     await expect(installPlaybook(pool, as(), 'cod_confirmation', { templates: {} })).rejects.toMatchObject({ code: 'invalid' });
-    await expect(installPlaybook(pool, as(), 'welcome_series', { templates })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(installPlaybook(pool, as(), 'browse_abandonment', { templates })).rejects.toMatchObject({ code: 'not_found' });
     journeys.cod = await installPlaybook(pool, as('marketer'), 'cod_confirmation', { templates });
     journeys.cart = await installPlaybook(pool, as(), 'abandoned_cart_3_step', { templates });
     await expect(installPlaybook(pool, as(), 'cod_confirmation', { templates })).rejects.toMatchObject({ code: 'exists' });
@@ -387,5 +387,55 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     expect(sentTemplates).toHaveLength(3);
     const d = (await getJourney(pool, as(), journeys.status!))!;
     expect(d.steps.find((x) => x.id === 'n_delivered')).toMatchObject({ sent: 1, skipped: [{ reason: 'no_consent', count: 1 }] });
+  });
+
+  it('welcomes new subscribers once, skips imported lists and stops when they buy', async () => {
+    const setup = await playbookSetup(pool, as(), 'welcome_series');
+    expect(setup.asksAboutImports).toBe(true);
+    expect(setup.notes.join(' ')).toContain('Email fallback');
+    journeys.welcome = await installPlaybook(pool, as(), 'welcome_series', { templates });
+    await setJourneyStatus(pool, as(), journeys.welcome!, 'active');
+    sentTemplates.length = 0;
+
+    const person = async (firstName: string, phone: string) =>
+      (await upsertContact(pool, hasher, as(), { firstName, phone, source: 'manual' })).contactId;
+    const dev = await person('Dev', '9876543220');
+    const esha = await person('Esha', '9876543221');
+    const farah = await person('Farah', '9876543222');
+    const grant = (id: string, note = 'Asked to join') =>
+      changeConsentManually(pool, as(), id, { channel: 'whatsapp', purpose: 'marketing', action: 'grant', note });
+    await grant(dev);
+    await grant(farah);
+    // Esha came from a CSV import with declared consent: not welcomed by default.
+    await pool.query(
+      `insert into consent_events (workspace_id, contact_id, channel, purpose, action, notice_version, source, actor_type, evidence)
+       values ($1, $2, 'whatsapp', 'marketing', 'grant', 'import', 'csv_import_declared', 'user', '{}')`,
+      [ws.workspaceId, esha],
+    );
+    const t = await tick();
+    expect(t.enrolled).toBe(2);
+    expect(sentTemplates.map((x) => `${x.templateName} ${x.to}`).sort()).toEqual(['welcome_offer +919876543220', 'welcome_offer +919876543222']);
+    expect(JSON.stringify(sentTemplates[0]!.components)).toContain('Chai Co');
+
+    // Farah buys on day 1: her series ends on the goal.
+    await sendTestStoreEvent(pool, as(), { kind: 'order', phone: '9876543222', amount: 999 });
+    await tick();
+    const byContact = async () => Object.fromEntries((await enrollmentsOf('welcome')).map((x) => [x.contact_id, x]));
+    expect((await byContact())[farah]).toMatchObject({ status: 'exited', exit_reason: 'goal:g_first_order' });
+
+    // Dev: after three days with no order, the email step is skipped (not available yet) and he is tagged.
+    await shift(73);
+    await tick();
+    expect((await byContact())[dev]).toMatchObject({ status: 'completed' });
+    const [tags] = await q<{ tags: string[] }>(`select tags from contacts where workspace_id = $1 and id = $2`, [dev]);
+    expect(tags!.tags).toContain('welcomed');
+
+    // Opting out and back in later does not start the series again (re-entry: never).
+    await changeConsentManually(pool, as(), dev, { channel: 'whatsapp', purpose: 'marketing', action: 'withdraw', note: 'Asked to stop' });
+    await grant(dev, 'Changed their mind');
+    expect((await tick()).enrolled).toBe(0);
+    expect(sentTemplates).toHaveLength(2);
+    const [ev] = await q<{ n: number }>(`select count(*)::int as n from domain_events where workspace_id = $1 and event_type = 'consent.marketing_granted' and contact_id = $2`, [dev]);
+    expect(ev!.n).toBe(2);
   });
 });

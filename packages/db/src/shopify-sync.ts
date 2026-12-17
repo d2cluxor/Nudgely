@@ -255,7 +255,7 @@ async function applyEmailMarketing(
      values ($1, $2, 'email', 'marketing', $3, 'shopify', $4, 'contact', $2, $5, $6)`,
     [c.workspaceId, contactId, m.state === 'granted' ? 'grant' : 'withdraw', source, { ...evidence, store_id: c.store.id }, at],
   );
-  if (m.state === 'granted') await domainEvent(c, 'consent.marketing_granted', 'contact', contactId, contactId, { channel: 'email' });
+  // The consent trigger writes consent.marketing_granted for every source (migration 024).
 }
 
 /**

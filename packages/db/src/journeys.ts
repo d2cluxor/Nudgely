@@ -77,7 +77,7 @@ const isUuid = (v: unknown): v is string =>
   typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 
 /** Playbooks this release can install (both run on WhatsApp with the test store). */
-export const INSTALLABLE_PLAYBOOKS = ['abandoned_cart_3_step', 'cod_confirmation', 'order_status_updates'] as const;
+export const INSTALLABLE_PLAYBOOKS = ['abandoned_cart_3_step', 'cod_confirmation', 'order_status_updates', 'welcome_series'] as const;
 /** A send whose outcome was never recorded for this long is marked failed, never re-sent. */
 const STALE_SEND_MINUTES = 10;
 /** Steps one advance call may run for one enrollment (guards against runaway graphs). */
@@ -162,7 +162,12 @@ export interface PlaybookSetup {
   slots: SetupSlot[];
   templates: TemplateOption[];
   notes: string[];
+  /** Welcome-style journeys: offer to include contacts whose consent came from a CSV import. */
+  asksAboutImports: boolean;
 }
+
+/** Consent sources a welcome journey skips unless the merchant opts in (F-11D rule 5). */
+const IMPORT_CONSENT_SOURCES = ['csv_import_declared'];
 
 /** Names for steps the playbook leaves unlabelled, by template key. */
 const SESSION_LABELS: Record<string, string> = {
@@ -257,6 +262,7 @@ export async function playbookSetup(pool: Pool, actor: Actor, key: string): Prom
       })),
       templates,
       notes: installNotes(p.default_definition),
+      asksAboutImports: p.trigger_type === 'marketing_consent_granted',
     };
   });
 }
@@ -325,6 +331,19 @@ export function starterTemplates(linkBase: string): Record<string, TemplateDraft
         { type: 'quick_reply', text: 'Change address' },
       ],
       variables: { 'body.1': { sample: '#1001', binding: 'order.name' } },
+    },
+    welcome_offer: {
+      ...base,
+      name: 'welcome_offer',
+      category: 'marketing',
+      body: 'Hi {{1}}, welcome to {{2}}! Thank you for subscribing. Tap below to see what is new in the store.',
+      footer: 'Reply STOP to opt out',
+      buttons: [{ type: 'url', text: 'Shop now', url: `${linkBase}/l/{{1}}` }],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: 'Chai Co', binding: 'shop.name' },
+        'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'link.tracked' },
+      },
     },
     order_shipped: {
       ...base,
@@ -396,6 +415,8 @@ export interface InstallInput {
   templates: Record<string, string>;
   /** Session message key → text. Missing keys use the default text. */
   sessionTexts?: Record<string, string>;
+  /** Welcome journeys: also welcome contacts imported from a file (off by default). */
+  includeImported?: boolean;
 }
 
 export async function installPlaybook(pool: Pool, actor: Actor, key: string, input: InstallInput): Promise<string> {
@@ -420,6 +441,11 @@ export async function installPlaybook(pool: Pool, actor: Actor, key: string, inp
           throw new JourneyError('invalid', `Choose a WhatsApp template for "${n.label ?? SESSION_LABELS[tk] ?? n.id}".`);
         n.config.template_id = id;
       }
+    }
+    if (p.trigger_type === 'marketing_consent_granted' && !input.includeImported) {
+      // Importing an old list must not set off a welcome blast (AC-11D-03).
+      const skip = { field: 'event.source', operator: 'not_in' as const, value: IMPORT_CONSENT_SOURCES };
+      def.trigger.filters = def.trigger.filters?.rules?.length ? { op: 'and', rules: [def.trigger.filters, skip] } : { op: 'and', rules: [skip] };
     }
     const name = (input.name ?? p.name).trim().replace(/\s+/g, ' ').slice(0, 120) || p.name;
     const j = await db.query<{ id: string }>(
@@ -885,7 +911,7 @@ async function enroll(db: Queryable, workspaceId: string, ev: DomainEventRow): P
   if (!c) return 0;
   const idKey = ev.aggregate_type === 'checkout' ? 'checkout_id' : ev.aggregate_type === 'order' ? 'order_id' : `${ev.aggregate_type}_id`;
   const event = { ...ev.payload, [idKey]: ev.aggregate_id, contact_id: ev.contact_id };
-  const lookup = objectLookup({ context, ...context, event });
+  const lookup = objectLookup({ context, ...context, event, enrollment: { contact_id: ev.contact_id } });
   let n = 0;
   for (const j of journeys.rows) {
     const def = j.definition;
@@ -1032,8 +1058,12 @@ async function workspaceSettings(db: Queryable): Promise<Record<string, unknown>
 }
 
 async function contactRow(db: Queryable, contactId: string) {
-  const r = await db.query<{ id: string; first_name: string | null; last_name: string | null; phone_e164: string | null; live: boolean }>(
-    `select id, first_name, last_name, phone_e164, (deleted_at is null and pseudonymised_at is null) as live from contacts where id = $1`,
+  // orders_count is live (contacts.total_orders is refreshed nightly with RFM): real, not
+  // cancelled orders, so a welcome series can tell whether someone has bought yet.
+  const r = await db.query<{ id: string; first_name: string | null; last_name: string | null; phone_e164: string | null; live: boolean; orders_count: number }>(
+    `select id, first_name, last_name, phone_e164, (deleted_at is null and pseudonymised_at is null) as live,
+            (select count(*)::int from orders o where o.contact_id = contacts.id and o.cancelled_at is null and not o.is_test) as orders_count
+       from contacts where id = $1`,
     [contactId],
   );
   return r.rows[0] ?? null;

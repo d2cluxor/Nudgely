@@ -97,6 +97,7 @@ export default async function NewJourneyPage({
             defaultName={setup.name}
             slots={setup.slots}
             templates={setup.templates}
+            asksAboutImports={setup.asksAboutImports}
           />
           <p className="mt-3 text-xs text-fg-muted">
             Saving does not turn the journey on. You can review the steps first.

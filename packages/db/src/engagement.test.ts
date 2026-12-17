@@ -225,7 +225,8 @@ describe.skipIf(!url)('clicks, attribution and replies against Postgres', () => 
     expect(texts).toHaveLength(4);
     const after = await pool.query(`select count(*)::int as n from messages where workspace_id = $1 and idempotency_key like 'auto:%' and status = 'sent'`, [ws.workspaceId]);
     expect(after.rows[0]).toEqual({ n: 4 });
-    expect(await workspacesWithJourneyWork(pool)).not.toContain(ws.workspaceId);
+    const queued = await pool.query(`select count(*)::int as n from messages where workspace_id = $1 and idempotency_key like 'auto:%' and status = 'queued'`, [ws.workspaceId]);
+    expect(queued.rows[0]).toEqual({ n: 0 });
   });
 
   it('lets admins edit or turn off the confirmation replies', async () => {

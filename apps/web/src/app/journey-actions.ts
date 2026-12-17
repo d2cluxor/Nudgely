@@ -98,6 +98,7 @@ export async function installPlaybookAction(
       name: String(form.get('name') ?? ''),
       templates,
       sessionTexts,
+      includeImported: form.get('includeImported') === 'on',
     });
   } catch (err) {
     const msg = friendly(err);

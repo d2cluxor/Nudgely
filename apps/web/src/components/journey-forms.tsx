@@ -71,11 +71,13 @@ export function PlaybookSetupForm({
   defaultName,
   slots,
   templates,
+  asksAboutImports = false,
 }: {
   action: Action;
   defaultName: string;
   slots: SlotView[];
   templates: TemplateView[];
+  asksAboutImports?: boolean;
 }) {
   const [state, formAction, pending] = useActionState(action, {});
   const v = state.values ?? {};
@@ -151,6 +153,24 @@ export function PlaybookSetupForm({
           ),
         )}
       </fieldset>
+      {asksAboutImports ? (
+        <div>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              name="includeImported"
+              className="mt-1"
+              aria-describedby="j-imported-hint"
+              defaultChecked={v.includeImported === 'on'}
+            />
+            <span>Also welcome contacts I import from a file</span>
+          </label>
+          <p id="j-imported-hint" className="ml-6 text-xs text-fg-muted">
+            Off by default, so importing an old list does not send everyone a welcome at once.
+            People who subscribe in your store or reply START are always welcomed.
+          </p>
+        </div>
+      ) : null}
       <ErrorText state={state} />
       <button
         type="submit"
