@@ -7,7 +7,13 @@ import {
   utmSlug,
   LINK_CODE_RE,
 } from './links';
-import { DEFAULT_KEYWORD_RULES, classifyInbound } from './replies';
+import {
+  AUTO_REPLY_DEFAULTS,
+  DEFAULT_KEYWORD_RULES,
+  autoReplySettings,
+  autoReplyText,
+  classifyInbound,
+} from './replies';
 import { emptyDraft, lintTemplate } from './templates';
 import { buildSendComponents, usesTrackedLink, broadcastBindingProblems } from './campaigns';
 
@@ -115,5 +121,23 @@ describe('inbound keywords', () => {
         { matchType: 'exact', pattern: 'No more', action: 'optout_marketing' },
       ]),
     ).toMatchObject({ action: 'optout_marketing' });
+  });
+});
+
+describe('keyword confirmation replies', () => {
+  it('fills in defaults, keeps edits and can be turned off', () => {
+    const d = autoReplySettings(null);
+    expect(d.enabled).toBe(true);
+    expect(autoReplyText(d, 'optout_marketing', 'Kapda Co')).toMatch(
+      /^You won't get offers from Kapda Co on WhatsApp anymore\./,
+    );
+    const s = autoReplySettings({
+      texts: { optin_marketing: '  Welcome back to {brand}!  ', optout_all: '', bogus: 'x' },
+    });
+    expect(autoReplyText(s, 'optin_marketing', 'Kapda Co')).toBe('Welcome back to Kapda Co!');
+    expect(s.texts.optout_all).toBe(AUTO_REPLY_DEFAULTS.optout_all);
+    expect(
+      autoReplyText(autoReplySettings({ enabled: false }), 'optout_all', 'Kapda Co'),
+    ).toBeNull();
   });
 });

@@ -1,8 +1,14 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import type { KeywordAction, KeywordMatch } from '@nudgely/core';
-import { ReplyError, addKeywordRule, deleteKeywordRule, simulateSandboxReply } from '@nudgely/db';
+import { AUTO_REPLY_ACTIONS, type KeywordAction, type KeywordMatch } from '@nudgely/core';
+import {
+  ReplyError,
+  addKeywordRule,
+  deleteKeywordRule,
+  saveAutoReplies,
+  simulateSandboxReply,
+} from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { sandboxChannelEnabled } from '@/lib/flags';
 import { requireMembership } from '@/lib/session';
@@ -51,7 +57,15 @@ export async function simulateReplyAction(
         ...values,
         result: r.action
           ? r.consentChanged
-            ? `${who} ${ACTION_LABEL[r.action]}.`
+            ? [
+                `${who} ${ACTION_LABEL[r.action]}.`,
+                r.journeysEnded
+                  ? `${r.journeysEnded === 1 ? 'A running journey' : `${r.journeysEnded} running journeys`} ended.`
+                  : '',
+                r.confirmationQueued ? 'A confirmation reply goes out within a minute.' : '',
+              ]
+                .filter(Boolean)
+                .join(' ')
             : `Keyword recognised; consent was already in that state.`
           : r.journey
             ? `Answered a journey (${r.journey.choice.replace('_', ' ')}). It continues within a minute.`
@@ -106,4 +120,26 @@ export async function deleteKeywordAction(
   }
   revalidatePath(`/w/${slug}/inbox`);
   return { ok: true };
+}
+
+export async function saveAutoRepliesAction(
+  slug: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const actor = await actorFor(slug);
+  const values: Record<string, string> = { enabled: form.get('enabled') === 'on' ? 'on' : '' };
+  for (const a of AUTO_REPLY_ACTIONS) values[a] = String(form.get(a) ?? '');
+  try {
+    await saveAutoReplies(appPool(), actor, {
+      enabled: values.enabled === 'on',
+      texts: Object.fromEntries(AUTO_REPLY_ACTIONS.map((a) => [a, values[a] ?? ''])),
+    });
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg, values };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/inbox`);
+  return { ok: true, values: { ...values, result: 'Saved.' } };
 }

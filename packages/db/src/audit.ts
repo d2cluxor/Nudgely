@@ -136,6 +136,8 @@ export function summarise(action: string, before: Record<string, unknown> | null
       return `Keyword “${a.pattern}” added (${String(a.action).replace(/_/g, ' ')})`;
     case 'keyword.removed':
       return `Keyword “${a.pattern}” removed`;
+    case 'auto_replies.updated':
+      return a.enabled === false ? 'Confirmation replies turned off' : 'Confirmation replies updated';
     case 'store.test_connected':
       return `Test store connected (${a.shop_domain})`;
     case 'store.test_disconnected':

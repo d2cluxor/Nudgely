@@ -6,6 +6,10 @@ import {
   IdentityHasher,
   addKeywordRule,
   addSandboxWhatsApp,
+  advanceDueEnrollments,
+  getAutoReplies,
+  saveAutoReplies,
+  workspacesWithJourneyWork,
   attributeOrder,
   campaignResults,
   changeConsentManually,
@@ -190,6 +194,53 @@ describe.skipIf(!url)('clicks, attribution and replies against Postgres', () => 
     await expect(listReplies(pool, as('analyst'))).rejects.toMatchObject({ name: 'ForbiddenError' });
     const replyTouch = await pool.query(`select 1 from attribution_touches where campaign_id = $1 and touch_type = 'reply'`, [campaignId]);
     expect(replyTouch.rowCount).toBe(1);
+
+    // Each change of consent queued one confirmation (STOP, START, STOP ALL, Stop promotions);
+    // the repeated STOP did not.
+    const conf = await pool.query<{ to_address: string; action: string; text: string; purpose: string; status: string }>(
+      `select to_address, rendered->>'action' as action, rendered->>'text' as text, purpose::text, status::text
+         from messages where workspace_id = $1 and idempotency_key like 'auto:%' order by created_at`,
+      [ws.workspaceId],
+    );
+    expect(conf.rows.map((r) => `${r.to_address} ${r.action}`)).toEqual([
+      '+919876543212 optout_marketing',
+      '+919876543212 optin_marketing',
+      '+919876543211 optout_all',
+      '+919876543210 optout_marketing',
+    ]);
+    expect(conf.rows.every((r) => r.purpose === 'service' && r.status === 'queued')).toBe(true);
+    expect(conf.rows[0]!.text).toMatch(/^You won't get offers from .+ on WhatsApp anymore\. Order updates will still come\./);
+    expect(await workspacesWithJourneyWork(pool)).toContain(ws.workspaceId);
+
+    // The worker sends them as session messages.
+    const texts: string[] = [];
+    const r = await advanceDueEnrollments(pool, ws.workspaceId, {
+      template: () => Promise.reject(new Error('no templates here')),
+      session: async (_p, req) => {
+        texts.push(req.text);
+        return { ok: true, providerMessageId: `wamid.${req.messageId}`, pricingCategory: 'service' };
+      },
+    });
+    expect(r).toMatchObject({ autoReplies: 4 });
+    expect(texts).toHaveLength(4);
+    const after = await pool.query(`select count(*)::int as n from messages where workspace_id = $1 and idempotency_key like 'auto:%' and status = 'sent'`, [ws.workspaceId]);
+    expect(after.rows[0]).toEqual({ n: 4 });
+    expect(await workspacesWithJourneyWork(pool)).not.toContain(ws.workspaceId);
+  });
+
+  it('lets admins edit or turn off the confirmation replies', async () => {
+    expect((await getAutoReplies(pool, as('support'))).enabled).toBe(true);
+    await expect(saveAutoReplies(pool, as('marketer'), { enabled: false, texts: {} })).rejects.toMatchObject({ name: 'ForbiddenError' });
+    await saveAutoReplies(pool, as(), { enabled: true, texts: { optout_marketing: 'Done, {brand} will stop offers.', optin_marketing: '  ' } });
+    const v = await getAutoReplies(pool, as());
+    expect(v.texts.optout_marketing).toBe('Done, {brand} will stop offers.');
+    expect(v.texts.optin_marketing).toBe(v.defaults.optin_marketing);
+    await saveAutoReplies(pool, as(), { enabled: false, texts: {} });
+    const res = await processInboundMessage(pool, ws.workspaceId, {
+      channelAccountId: accountId, providerMessageId: `in.${randomUUID()}`, from: '+919876543212', type: 'text', text: 'stop', receivedAt: new Date(),
+    });
+    expect(res).toMatchObject({ consentChanged: true, confirmationQueued: false });
+    await saveAutoReplies(pool, as(), { enabled: true, texts: {} });
   });
 
   it('lets admins add their own keywords', async () => {

@@ -28,10 +28,10 @@ packages/
               normaliser + store settings, journeys (install, enroll, runner), job sweeps
   jobs/       Runtime-agnostic task + schedule definitions, cron, in-process LocalRunner
 db/
-  migrations/ 001–022 SQL (forced RLS on every tenant table; 013 = auth tables + app_auth role,
+  migrations/ 001–023 SQL (forced RLS on every tenant table; 013 = auth tables + app_auth role,
               014 = audit actor email, 015 imports, 016 template drafts, 017 segment names,
               018 job sweeps + RFM snapshots, 019 campaigns, 020 links/attribution, 021 Shopify sync,
-              022 journey runner)
+              022 journey runner, 023 keyword confirmation replies)
   seed/       Plans, playbooks, roles, feature flags
   tests/      run_validation.sh + rls_isolation_test.sql
 docs/plan/    Planning pack (docs 00–17, research)
@@ -124,6 +124,8 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 | 37  | Consent for order updates (utility templates)     | Doc 07 §8.4: transactional consent, derivation OPEN with counsel                                                                            | Transactional consent granted, or WhatsApp marketing consent; a transactional withdrawal always blocks                           |
 | 38  | Steps that can't run yet (webhook, email, SMS)    | COD playbook has a `webhook_call`; cart playbook has email fallback                                                                         | Recorded as skipped ("not available yet") and the journey continues; the journey page says so                                    |
 | 39  | Who can overturn a COD decision by hand           | PRD lists confirm/cancel actions for support, not what happens on a stale page                                                              | Only open orders (waiting or no reply, or needing action) can be confirmed or cancelled; a decided order is changed in Shopify   |
+| 40  | Which journeys an opt-out ends                    | Doc 07 §4: STOP cancels active marketing journey enrollments                                                                                | STOP ends journeys from cart-recovery and lifecycle playbooks; STOP ALL ends every journey for that contact; reason `opted_out`  |
+| 41  | When to send the opt-out confirmation             | AC-07-02: “a confirmation message is sent once”                                                                                             | Only when the keyword changed consent, so a repeated STOP gets no second reply; text editable, can be turned off                 |
 
 ## Contacts and consent notes
 
@@ -280,6 +282,12 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 - **Store → COD orders** (`/w/<slug>/cod`) lists the last 30 days of COD orders (test orders left out) in five views: _Needs action_ (the customer asked to cancel or change the address), _Waiting for reply_, _No reply_ (the journey timed out), _Confirmed_ and _Cancelled_. Each row shows the customer's latest message since the order; the message text and phone need `contacts.read_pii`.
 - Support (`cod.act`) can **Confirm** or **Mark cancelled** an open order. Either one sets the order's COD status, adds the `cod_confirmed` / `cod_cancelled` tag, records the decision as made by a member, ends the order's running COD journey (`handled_manually`) and writes an audit entry.
 - An order that is already confirmed or cancelled can't be changed here, so a page that is out of date can't overturn a decision. Cancelling a confirmed order happens in Shopify, and the order sync records it. Tags are kept in Nudgely until order tags are written to Shopify.
+
+## Opt-out confirmation notes
+
+- When STOP, STOP ALL, START (or the “Stop promotions” button) changes someone’s consent, a free-form confirmation reply is queued as a `service` message (`idempotency_key = auto:<inbound id>`). The journey worker sends it within a minute: the customer just wrote, so the 24-hour window is open. A reply not sent within a day is failed, not sent late.
+- Replies → **Confirmation replies** turns them on or off and edits the three texts (`messaging_policies.auto_replies`; `{brand}` = workspace name). Defaults are doc 07’s text. The quick-reply “Resubscribe” button from doc 07 waits for interactive session messages in the adapter (the sandbox sends text only).
+- An opt-out also ends the contact’s running marketing journeys (STOP) or all journeys (STOP ALL); queued sends were already re-checked by the send gate.
 
 ## Background jobs and RFM notes
 

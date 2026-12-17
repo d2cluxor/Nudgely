@@ -1,6 +1,10 @@
 import {
+  AUTO_REPLY_ACTIONS,
+  AUTO_REPLY_MAX,
   DEFAULT_KEYWORD_RULES,
   assertCan,
+  autoReplySettings,
+  autoReplyText,
   can,
   classifyInbound,
   maskPhone,
@@ -13,7 +17,7 @@ import {
   type KeywordRule,
   type WorkspaceRole,
 } from '@nudgely/core';
-import { routeJourneyReply } from './journeys';
+import { exitContactEnrollments, routeJourneyReply } from './journeys';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -63,6 +67,10 @@ export interface InboundResult {
   consentChanged: boolean;
   /** Set when the reply answered a journey waiting for it. */
   journey?: { enrollmentId: string; choice: string } | null;
+  /** A confirmation reply was queued (sent by the worker within a minute). */
+  confirmationQueued?: boolean;
+  /** Journeys ended because of an opt-out. */
+  journeysEnded?: number;
 }
 
 async function activeRules(db: Queryable): Promise<KeywordRule[]> {
@@ -142,6 +150,15 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
         }
       }
     }
+    // Opt-out ends running journeys (marketing ones for STOP, all for STOP ALL), and any
+    // change of consent is confirmed to the customer once (FR-INB-003, AC-07-02).
+    let confirmationQueued = false;
+    let journeysEnded = 0;
+    if (contactId && cls.action && consentChanged) {
+      if (cls.action !== 'optin_marketing')
+        journeysEnded = await exitContactEnrollments(db, contactId, cls.action === 'optout_all' ? 'all' : 'marketing', 'opted_out');
+      confirmationQueued = await queueConfirmation(db, workspaceId, { inboundId: id, contactId, to: msg.from, channelAccountId: msg.channelAccountId, action: cls.action });
+    }
     // Doc 08 §11 routing order: opt-out/opt-in keywords first (above), then journey replies.
     let journey: { enrollmentId: string; choice: string } | null = null;
     if (contactId && !cls.action) {
@@ -153,7 +170,70 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
         );
     }
     await db.query(`update inbound_messages set processed_at = now() where id = $1`, [id]);
-    return { duplicate: false, intent: cls.intent, action: cls.action, contactId, consentChanged, journey };
+    return { duplicate: false, intent: cls.intent, action: cls.action, contactId, consentChanged, journey, confirmationQueued, journeysEnded };
+  });
+}
+
+async function queueConfirmation(
+  db: Queryable,
+  workspaceId: string,
+  m: { inboundId: string; contactId: string; to: string; channelAccountId: string; action: KeywordAction },
+): Promise<boolean> {
+  const s = await db.query<{ auto_replies: unknown; brand: string }>(
+    `select (select auto_replies from messaging_policies limit 1) as auto_replies, w.name as brand from workspaces w where w.id = $1`,
+    [workspaceId],
+  );
+  const text = autoReplyText(autoReplySettings(s.rows[0]?.auto_replies), m.action, s.rows[0]?.brand ?? '');
+  if (!text) return false;
+  const r = await db.query(
+    `insert into messages (workspace_id, channel, channel_account_id, contact_id, to_address, purpose, idempotency_key, status, pricing_category, rendered)
+     select $1, 'whatsapp', $2, $3, $4, 'service', $5, 'queued', 'service', $6
+      where not exists (select 1 from messages where idempotency_key = $5)`,
+    [workspaceId, m.channelAccountId, m.contactId, m.to, `auto:${m.inboundId}`, { kind: 'keyword_confirmation', action: m.action, text }],
+  );
+  return (r.rowCount ?? 0) > 0;
+}
+
+export interface AutoReplyView {
+  enabled: boolean;
+  texts: Record<KeywordAction, string>;
+  defaults: Record<KeywordAction, string>;
+}
+
+/** Confirmation reply settings for Replies → Settings (anyone who can see the Replies page). */
+export async function getAutoReplies(pool: Pool, actor: Actor): Promise<AutoReplyView> {
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const r = await db.query<{ auto_replies: unknown }>(`select auto_replies from messaging_policies limit 1`);
+    const s = autoReplySettings(r.rows[0]?.auto_replies);
+    return { ...s, defaults: autoReplySettings({}).texts };
+  });
+}
+
+/** Turn confirmation replies on/off and edit their text (workspace.settings.edit). Empty text = default. */
+export async function saveAutoReplies(
+  pool: Pool,
+  actor: Actor,
+  input: { enabled: boolean; texts: Partial<Record<KeywordAction, string>> },
+): Promise<void> {
+  assertCan(actor.role, 'workspace.settings.edit');
+  const texts: Partial<Record<KeywordAction, string>> = {};
+  for (const a of AUTO_REPLY_ACTIONS) {
+    const t = (input.texts[a] ?? '').trim();
+    if (t.length > AUTO_REPLY_MAX) throw new ReplyError('invalid', `Keep each reply under ${AUTO_REPLY_MAX} characters.`);
+    if (t) texts[a] = t;
+  }
+  const value = { enabled: input.enabled, texts };
+  await withWorkspace(pool, ctx(actor), async (db) => {
+    await db.query(
+      `insert into messaging_policies (workspace_id, auto_replies, updated_by, updated_at) values ($1, $2, $3, now())
+       on conflict (workspace_id) do update set auto_replies = excluded.auto_replies, updated_by = excluded.updated_by, updated_at = now()`,
+      [actor.workspaceId, value, actor.userId],
+    );
+    await db.query(
+      `insert into audit_logs (workspace_id, actor_type, actor_id, actor_label, action, target_type, after)
+       values ($1, 'user', $2, (select email::text from users where id = $2), 'auto_replies.updated', 'messaging_policies', $3)`,
+      [actor.workspaceId, actor.userId, value],
+    );
   });
 }
 
@@ -299,7 +379,7 @@ export async function deleteKeywordRule(pool: Pool, actor: Actor, id: string): P
 
 /**
  * Dev/demo only: pretend a customer replied to the sandbox number. A button reply answers the
- * latest message sent to that number. Goes through exactly the same processing as a real one.
+ * latest message sent to that number (not a keyword confirmation, which has no buttons). Goes through exactly the same processing as a real one.
  */
 export async function simulateSandboxReply(
   pool: Pool,
@@ -316,7 +396,8 @@ export async function simulateSandboxReply(
     const m = input.button
       ? await db.query<{ provider_message_id: string; buttons: Array<{ text?: string; payload?: string | null }> | null }>(
           `select provider_message_id, rendered->'buttons' as buttons from messages
-            where to_address = $1 and provider_message_id is not null order by created_at desc limit 1`,
+            where to_address = $1 and provider_message_id is not null and idempotency_key not like 'auto:%'
+            order by created_at desc limit 1`,
           [phone.e164],
         )
       : null;

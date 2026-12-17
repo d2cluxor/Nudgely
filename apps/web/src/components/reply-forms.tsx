@@ -134,3 +134,73 @@ export function AddKeywordForm({ action }: { action: Action }) {
     </form>
   );
 }
+
+const AUTO_REPLY_LABELS: Array<{
+  key: 'optout_marketing' | 'optout_all' | 'optin_marketing';
+  label: string;
+}> = [
+  { key: 'optout_marketing', label: 'After an opt-out from promotions (STOP)' },
+  { key: 'optout_all', label: 'After an opt-out from everything (STOP ALL)' },
+  { key: 'optin_marketing', label: 'After subscribing again (START)' },
+];
+
+export function AutoRepliesForm({
+  action,
+  enabled,
+  texts,
+  defaults,
+  canEdit,
+}: {
+  action: Action;
+  enabled: boolean;
+  texts: Record<string, string>;
+  defaults: Record<string, string>;
+  canEdit: boolean;
+}) {
+  const [state, formAction, pending] = useActionState(action, {});
+  const v = state.values;
+  return (
+    <form action={formAction} className="space-y-3" aria-label="Confirmation replies">
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          name="enabled"
+          disabled={!canEdit}
+          defaultChecked={v ? v.enabled === 'on' : enabled}
+        />
+        Send a confirmation reply when someone opts out or subscribes again
+      </label>
+      {AUTO_REPLY_LABELS.map(({ key, label }) => (
+        <div key={key}>
+          <label htmlFor={`ar-${key}`} className="block text-sm font-medium">
+            {label}
+          </label>
+          <textarea
+            id={`ar-${key}`}
+            name={key}
+            rows={3}
+            maxLength={600}
+            disabled={!canEdit}
+            placeholder={defaults[key]}
+            defaultValue={v ? v[key] : texts[key] === defaults[key] ? '' : texts[key]}
+            className="mt-1 block w-full rounded-md border border-border-input bg-bg px-3 py-2 text-sm shadow-xs"
+          />
+        </div>
+      ))}
+      <p className="text-xs text-fg-muted">
+        Leave a box empty to use the suggested text shown in it. {'{brand}'} becomes your workspace
+        name.
+      </p>
+      <Feedback state={state} />
+      {canEdit ? (
+        <button
+          type="submit"
+          disabled={pending}
+          className="min-h-11 rounded-md border border-border-input px-4 font-medium hover:bg-surface-2 disabled:opacity-60"
+        >
+          {pending ? 'Saving…' : 'Save replies'}
+        </button>
+      ) : null}
+    </form>
+  );
+}

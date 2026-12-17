@@ -11,15 +11,21 @@ import {
 import { can, type InboundIntent, type KeywordAction } from '@nudgely/core';
 import {
   REPLY_FILTERS,
+  getAutoReplies,
   listChannelAccounts,
   listKeywordRules,
   listReplies,
   type ReplyFilter,
 } from '@nudgely/db';
-import { addKeywordAction, deleteKeywordAction, simulateReplyAction } from '@/app/reply-actions';
+import {
+  addKeywordAction,
+  deleteKeywordAction,
+  saveAutoRepliesAction,
+  simulateReplyAction,
+} from '@/app/reply-actions';
 import { EmptyState } from '@/components/empty-state';
 import { ActionButton } from '@/components/forms';
-import { AddKeywordForm, SimulateReplyForm } from '@/components/reply-forms';
+import { AddKeywordForm, AutoRepliesForm, SimulateReplyForm } from '@/components/reply-forms';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { sandboxChannelEnabled } from '@/lib/flags';
@@ -87,7 +93,7 @@ export default async function RepliesPage({
     ? (rawFilter as ReplyFilter)
     : 'all';
   const canManageKeywords = can(membership.role, 'workspace.settings.edit');
-  const [replies, keywords, accounts] = await Promise.all([
+  const [replies, keywords, accounts, autoReplies] = await Promise.all([
     listReplies(appPool(), actor, { filter }),
     can(membership.role, 'consents.read')
       ? listKeywordRules(appPool(), actor)
@@ -95,6 +101,9 @@ export default async function RepliesPage({
     can(membership.role, 'channels.read')
       ? listChannelAccounts(appPool(), actor)
       : Promise.resolve([]),
+    can(membership.role, 'consents.read')
+      ? getAutoReplies(appPool(), actor)
+      : Promise.resolve(null),
   ]);
   const offerSimulate =
     sandboxChannelEnabled() &&
@@ -275,6 +284,28 @@ export default async function RepliesPage({
               {canManageKeywords ? (
                 <AddKeywordForm action={addKeywordAction.bind(null, slug)} />
               ) : null}
+            </section>
+          ) : null}
+
+          {autoReplies ? (
+            <section
+              aria-labelledby="auto-replies-title"
+              className="space-y-3 rounded-lg border border-border bg-surface p-5"
+            >
+              <h2 id="auto-replies-title" className="font-semibold">
+                Confirmation replies
+              </h2>
+              <p className="text-sm text-fg-muted">
+                When a keyword changes someone’s consent, we reply once on WhatsApp so they know it
+                worked. It is a free reply inside the 24-hour window that their message opened.
+              </p>
+              <AutoRepliesForm
+                action={saveAutoRepliesAction.bind(null, slug)}
+                enabled={autoReplies.enabled}
+                texts={autoReplies.texts}
+                defaults={autoReplies.defaults}
+                canEdit={canManageKeywords}
+              />
             </section>
           ) : null}
 

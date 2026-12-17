@@ -55,7 +55,7 @@ export function journeySender(workspaceId: string): JourneySender {
 
 /**
  * `journeys-advance` (doc 08 §5): dispatch the workspace's new domain events (goals, then
- * enrollments), then run every enrollment that is due. Sandbox sends get simulated receipts.
+ * enrollments), send queued keyword confirmation replies, then run every enrollment that is due. Sandbox sends get simulated receipts.
  */
 export const journeysAdvance = defineTask<{ workspaceId: string }>({
   name: 'journeys-advance',
@@ -76,7 +76,7 @@ export const journeysAdvance = defineTask<{ workspaceId: string }>({
         for (const ev of sandbox.receiptsFor(s.providerMessageId, s.sentAt))
           await recordMessageStatus(pool, p.workspaceId, ev);
     if (d.events === 500 || a.enrollments === 200) enqueue(journeysAdvance, p, { delayMs: 1000 }); // more waiting: keep going
-    if (d.events || a.enrollments)
+    if (d.events || a.enrollments || a.autoReplies)
       log('info', 'journeys advanced', {
         workspaceId: p.workspaceId,
         events: d.events,
@@ -85,6 +85,7 @@ export const journeysAdvance = defineTask<{ workspaceId: string }>({
         enrollments: a.enrollments,
         steps: a.steps,
         sent: a.sent.length,
+        autoReplies: a.autoReplies,
         ms: Date.now() - started,
       });
   },

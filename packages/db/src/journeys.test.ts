@@ -196,6 +196,17 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     const step1 = d.steps.find((s) => s.id === 'n_cart1')!;
     expect(step1).toMatchObject({ sent: 1, skipped: [{ reason: 'no_consent', count: 1 }] });
     expect(d.enrollments.find((e) => e.contactId === contacts.chitra!)!.contact).toContain('••');
+
+    // Chitra replies STOP: her cart journey ends and she gets one confirmation.
+    const { processInboundMessage } = await import('./replies');
+    const stop = await processInboundMessage(pool, ws.workspaceId, {
+      channelAccountId: accountId, providerMessageId: `in.${randomUUID()}`, from: '+919876543213', type: 'text', text: 'STOP', receivedAt: new Date(),
+    });
+    expect(stop).toMatchObject({ action: 'optout_marketing', consentChanged: true, journeysEnded: 1, confirmationQueued: true });
+    expect((await enrollmentsOf('cart')).find((x) => x.contact_id === contacts.chitra)).toMatchObject({ status: 'exited', exit_reason: 'opted_out' });
+    const before = sentSessions.length;
+    await tick();
+    expect(sentSessions.slice(before).map((x) => x.to)).toEqual(['+919876543213']);
   });
 
   it('confirms a COD order from a quick-reply tap and acknowledges it in the chat', async () => {

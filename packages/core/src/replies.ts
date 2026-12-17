@@ -130,3 +130,52 @@ export function classifyInbound(msg: InboundInput, rules: KeywordRule[]): Classi
   if (msg.type === 'text') return { intent: 'free_text', action: null, matched: null };
   return { intent: 'other', action: null, matched: null };
 }
+
+/**
+ * Confirmation replies after an opt-out / opt-in keyword (FR-INB-003, doc 07 §4). Sent as a
+ * free-form service message: the customer has just written, so the 24-hour window is open.
+ * `{brand}` is the workspace name. Defaults are doc 07's text; merchants can edit or turn off.
+ */
+export const AUTO_REPLY_ACTIONS: KeywordAction[] = [
+  'optout_marketing',
+  'optout_all',
+  'optin_marketing',
+];
+export const AUTO_REPLY_DEFAULTS: Record<KeywordAction, string> = {
+  optout_marketing:
+    "You won't get offers from {brand} on WhatsApp anymore. Order updates will still come. Reply START to subscribe again.",
+  optout_all:
+    "You won't get any more WhatsApp messages from {brand}, including order updates. Reply START to get offers again.",
+  optin_marketing:
+    "You're subscribed to offers from {brand} on WhatsApp again. Reply STOP any time to opt out.",
+};
+export const AUTO_REPLY_MAX = 600;
+
+export interface AutoReplySettings {
+  enabled: boolean;
+  texts: Record<KeywordAction, string>;
+}
+
+/** Read the stored `messaging_policies.auto_replies` value, filling in defaults. */
+export function autoReplySettings(raw: unknown): AutoReplySettings {
+  const o =
+    raw && typeof raw === 'object'
+      ? (raw as { enabled?: unknown; texts?: Record<string, unknown> })
+      : {};
+  const texts = { ...AUTO_REPLY_DEFAULTS };
+  for (const a of AUTO_REPLY_ACTIONS) {
+    const t = o.texts?.[a];
+    if (typeof t === 'string' && t.trim()) texts[a] = t.trim().slice(0, AUTO_REPLY_MAX);
+  }
+  return { enabled: o.enabled !== false, texts };
+}
+
+/** The text to send, or null when replies are off. */
+export function autoReplyText(
+  settings: AutoReplySettings,
+  action: KeywordAction,
+  brand: string,
+): string | null {
+  if (!settings.enabled) return null;
+  return settings.texts[action].replace(/\{brand\}/g, brand.trim() || 'us');
+}

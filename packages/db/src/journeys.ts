@@ -713,6 +713,25 @@ async function exitEnrollment(db: Queryable, enrollmentId: string, status: Enrol
   );
 }
 
+/** Playbook categories whose journeys send marketing; an opt-out ends them (doc 07 §4). */
+const MARKETING_PLAYBOOK_CATEGORIES = ['cart_recovery', 'lifecycle'];
+
+/**
+ * End a contact's running journeys after an opt-out keyword: marketing journeys for STOP,
+ * every journey for STOP ALL. Sends already queued are re-checked by the send gate anyway.
+ */
+export async function exitContactEnrollments(db: Queryable, contactId: string, scope: 'marketing' | 'all', reason: string): Promise<number> {
+  const r = await db.query<{ id: string }>(
+    `select e.id from journey_enrollments e join journeys j on j.id = e.journey_id
+       left join playbooks p on p.key = j.playbook_key
+      where e.contact_id = $1 and e.status in ('active', 'waiting')
+        and ($2 = 'all' or p.category = any($3::text[]))`,
+    [contactId, scope, MARKETING_PLAYBOOK_CATEGORIES],
+  );
+  for (const x of r.rows) await exitEnrollment(db, x.id, 'exited', reason);
+  return r.rowCount ?? 0;
+}
+
 async function applyGoals(db: Queryable, ev: DomainEventRow): Promise<number> {
   const goalsFor = EVENT_GOALS[ev.event_type];
   if (!goalsFor || !ev.contact_id) return 0;
@@ -1364,10 +1383,59 @@ async function recordSend(pool: Pool, workspaceId: string, s: PendingSend, out: 
   });
 }
 
+/**
+ * Queued keyword confirmation replies (messages with idempotency_key 'auto:...', written by
+ * inbound processing): claim them as the lease, then send each as a session message. A reply
+ * older than a day, or left 'sending' past the stale limit, is failed instead of sent late.
+ */
+async function sendAutoReplies(pool: Pool, workspaceId: string, sender: JourneySender, result: AdvanceResult) {
+  const claimed = await withWorkspace(pool, sys(workspaceId), async (db) => {
+    await db.query(
+      `with u as (
+         update messages set status = 'failed', error_code = case when status = 'sending' then 'outcome_unknown' else 'expired' end,
+                failed_at = now(), updated_at = now()
+          where idempotency_key like 'auto:%'
+            and ((status = 'sending' and updated_at < now() - make_interval(mins => $1))
+              or (status = 'queued' and created_at < now() - interval '1 day'))
+          returning id, created_at, error_code)
+       insert into message_events (workspace_id, occurred_at, message_id, message_created_at, event_type, error_code)
+       select $2, now(), id, created_at, 'failed', error_code from u`,
+      [STALE_SEND_MINUTES, workspaceId],
+    );
+    const r = await db.query<{ id: string; to_address: string | null; text: string | null; provider: string }>(
+      `with c as (
+         select m.id from messages m
+          where m.status = 'queued' and m.idempotency_key like 'auto:%' and m.created_at > now() - interval '1 day'
+          order by m.created_at limit 50 for update skip locked)
+       update messages m set status = 'sending', updated_at = now()
+         from c, channel_accounts a
+        where m.id = c.id and a.id = m.channel_account_id
+       returning m.id, m.to_address, m.rendered->>'text' as text, a.provider`,
+    );
+    return r.rows;
+  });
+  for (const m of claimed) {
+    const send: PendingSend = { messageId: m.id, provider: m.provider, to: m.to_address ?? '', kind: 'session', text: m.text ?? '' };
+    let out: SendOutcome;
+    if (!m.to_address || !m.text) out = { ok: false, errorKind: 'invalid_request', errorCode: 'no_address', retryable: false };
+    else
+      try {
+        out = await sender.session(m.provider, { messageId: m.id, to: m.to_address, text: m.text });
+      } catch (err) {
+        out = { ok: false, errorKind: 'unknown', errorCode: String((err as Error)?.message ?? err).slice(0, 60), retryable: false };
+      }
+    const sent = await recordSend(pool, workspaceId, send, out);
+    if (sent) result.sent.push({ provider: m.provider, ...sent });
+  }
+  result.autoReplies = claimed.length;
+}
+
 export interface AdvanceResult {
   enrollments: number;
   steps: number;
   sent: Array<{ provider: string; providerMessageId: string; sentAt: Date }>;
+  /** Keyword confirmation replies picked up this run. */
+  autoReplies: number;
 }
 
 /** Advance every due enrollment of one workspace (worker task `journeys-advance`). */
@@ -1386,7 +1454,8 @@ export async function advanceDueEnrollments(
     ).rows.map((x) => x.id),
   );
   const started = Date.now();
-  const result: AdvanceResult = { enrollments: 0, steps: 0, sent: [] };
+  const result: AdvanceResult = { enrollments: 0, steps: 0, sent: [], autoReplies: 0 };
+  await sendAutoReplies(pool, workspaceId, sender, result);
   for (const id of due) {
     if (opts.deadlineMs && Date.now() - started > opts.deadlineMs) break;
     result.enrollments++;
