@@ -12,7 +12,8 @@
     "./rfm": "./src/rfm.ts",
     "./campaigns": "./src/campaigns.ts",
     "./links": "./src/links.ts",
-    "./replies": "./src/replies.ts"
+    "./replies": "./src/replies.ts",
+    "./shopify": "./src/shopify.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

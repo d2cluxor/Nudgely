@@ -13,3 +13,5 @@ export * from './channels';
 export * from './campaigns';
 export * from './attribution';
 export * from './replies';
+export * from './shopify-sync';
+export * from './stores';

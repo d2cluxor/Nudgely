@@ -7,7 +7,7 @@ import { withWorkspace, type Pool, type Queryable } from './with-workspace';
  *
  * One transaction per workspace, run as actor_type 'system':
  * 1. contacts.total_orders / total_spent / first_order_at / last_order_at are recomputed from
- *    `orders` (cancelled orders excluded). The normaliser keeps them current as orders arrive;
+ *    `orders` (cancelled and test orders excluded). The normaliser keeps them current as orders arrive;
  *    this repairs drift.
  * 2. R, F and M are scored 1–5 by percent rank over orders in the trailing window, and the
  *    cohort is looked up in RFM_GRID (@nudgely/core). Rows are only written when a value changes.
@@ -72,16 +72,16 @@ async function score(db: Queryable, windowDays: number, now: Date): Promise<{ co
   const stats = await db.query(
     `update contacts c set total_orders = a.n, total_spent = a.s, first_order_at = a.f, last_order_at = a.l
        from (select contact_id, count(*)::int n, coalesce(sum(total), 0) s, min(placed_at) f, max(placed_at) l
-               from orders where contact_id is not null and cancelled_at is null group by contact_id) a
+               from orders where contact_id is not null and cancelled_at is null and not is_test group by contact_id) a
       where c.id = a.contact_id and ${BASE}
         and (c.total_orders, c.total_spent, c.first_order_at, c.last_order_at) is distinct from (a.n, a.s, a.f, a.l)`,
   );
   const cleared = await db.query(
     `update contacts c set total_orders = 0, total_spent = 0, first_order_at = null, last_order_at = null
       where ${BASE} and (c.total_orders <> 0 or c.total_spent <> 0 or c.last_order_at is not null)
-        and not exists (select 1 from orders o where o.contact_id = c.id and o.cancelled_at is null)`,
+        and not exists (select 1 from orders o where o.contact_id = c.id and o.cancelled_at is null and not o.is_test)`,
   );
-  const inWindow = `o.contact_id is not null and o.cancelled_at is null
+  const inWindow = `o.contact_id is not null and o.cancelled_at is null and not o.is_test
         and o.placed_at >= $1::timestamptz - make_interval(days => $2) and o.placed_at <= $1::timestamptz`;
   const scored = await db.query(
     `with w as (
@@ -124,7 +124,7 @@ async function summarise(db: Queryable, windowDays: number, now: Date) {
     `select c.rfm_segment cohort, count(*)::int contacts, coalesce(sum(w.amt), 0) revenue
        from contacts c
        left join (select contact_id, sum(total) amt from orders
-                   where contact_id is not null and cancelled_at is null
+                   where contact_id is not null and cancelled_at is null and not is_test
                      and placed_at >= $1::timestamptz - make_interval(days => $2) and placed_at <= $1::timestamptz
                    group by contact_id) w on w.contact_id = c.id
       where ${BASE} and c.rfm_segment is not null
@@ -139,7 +139,7 @@ async function summarise(db: Queryable, windowDays: number, now: Date) {
   }
   const customers = await db.query<{ n: number }>(
     `select count(*)::int n from contacts c where ${BASE} and c.rfm_frequency is not null
-        and exists (select 1 from orders o where o.contact_id = c.id and o.cancelled_at is null
+        and exists (select 1 from orders o where o.contact_id = c.id and o.cancelled_at is null and not o.is_test
                      and o.placed_at >= $1::timestamptz - make_interval(days => $2) and o.placed_at <= $1::timestamptz)`,
     [now, windowDays],
   );
@@ -229,7 +229,7 @@ export async function getRfmOverview(pool: Pool, actor: Actor): Promise<RfmOverv
       trigger: 'schedule' | 'manual';
       duration_ms: number | null;
     }>(`select computed_at, window_days, customers, revenue, cohorts, trigger, duration_ms from rfm_snapshots order by computed_at desc limit 1`);
-    const n = await db.query<{ n: number }>(`select count(distinct contact_id)::int n from orders where contact_id is not null and cancelled_at is null`);
+    const n = await db.query<{ n: number }>(`select count(distinct contact_id)::int n from orders where contact_id is not null and cancelled_at is null and not is_test`);
     const s = r.rows[0];
     return {
       orderingContacts: n.rows[0]!.n,

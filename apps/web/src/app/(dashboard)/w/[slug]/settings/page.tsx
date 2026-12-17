@@ -9,9 +9,8 @@ const SECTIONS = [
   {
     href: 'store',
     label: 'Store',
-    description: 'Shopify connection and sync.',
-    live: false,
-    sprint: 'S1–S2',
+    description: 'Shopify connection, sync health and cash-on-delivery names.',
+    live: true,
   },
   {
     href: 'channels',

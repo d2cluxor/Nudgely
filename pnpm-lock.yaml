@@ -127,6 +127,9 @@ importers:
       '@nudgely/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@nudgely/crypto':
+        specifier: workspace:*
+        version: link:../../packages/crypto
       '@nudgely/db':
         specifier: workspace:*
         version: link:../../packages/db

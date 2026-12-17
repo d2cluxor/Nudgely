@@ -5,6 +5,7 @@ export * from './tasks/segments';
 export * from './tasks/rfm';
 export * from './tasks/campaigns';
 export * from './tasks/attribution';
+export * from './tasks/shopify';
 
 import type { AnyTask, ScheduleDef } from './task';
 import {
@@ -16,6 +17,12 @@ import {
 import { campaignSend, campaignStart, campaignsDueSweep } from './tasks/campaigns';
 import { rfmCompute, rfmNightly } from './tasks/rfm';
 import { segmentRefresh, segmentsDueSweep } from './tasks/segments';
+import {
+  checkoutsAbandon,
+  checkoutsAbandonSweep,
+  shopifyEventsProcess,
+  shopifyEventsSweep,
+} from './tasks/shopify';
 
 export const ALL_TASKS: AnyTask[] = [
   segmentRefresh,
@@ -24,6 +31,8 @@ export const ALL_TASKS: AnyTask[] = [
   campaignSend,
   linkClicksProcess,
   orderAttribute,
+  shopifyEventsProcess,
+  checkoutsAbandon,
 ];
 export const ALL_SCHEDULES: ScheduleDef[] = [
   segmentsDueSweep,
@@ -31,6 +40,13 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   campaignsDueSweep,
   linkClicksSweep,
   attributionSweep,
+  shopifyEventsSweep,
+  checkoutsAbandonSweep,
 ];
 /** Local concurrency per queue (doc 04 §7 lists the hosted limits). */
-export const DEFAULT_QUEUES: Record<string, number> = { segments: 4, campaigns: 4, analytics: 2 };
+export const DEFAULT_QUEUES: Record<string, number> = {
+  segments: 4,
+  campaigns: 4,
+  analytics: 2,
+  commerce: 4,
+};

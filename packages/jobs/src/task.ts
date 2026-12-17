@@ -1,4 +1,4 @@
-import type { Pool } from '@nudgely/db';
+import type { IdentityHasher, Pool } from '@nudgely/db';
 
 /**
  * Runtime-agnostic job contract (doc 04 §7). A task is a plain async function plus the queue
@@ -25,11 +25,17 @@ export interface EnqueueOptions {
 export type AnyTask = TaskDef<any>;
 export type Enqueue = <P>(task: TaskDef<P>, payload: P, opts?: EnqueueOptions) => void;
 
+/** Process-wide services some tasks need (keys come from the worker's environment). */
+export interface TaskServices {
+  hasher?: IdentityHasher;
+}
+
 export interface TaskContext {
   pool: Pool;
   log: Logger;
   enqueue: Enqueue;
   attempt: number;
+  services: TaskServices;
 }
 
 export interface TaskDef<P> {

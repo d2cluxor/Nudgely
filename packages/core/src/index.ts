@@ -9,3 +9,4 @@ export * from './rfm';
 export * from './campaigns';
 export * from './links';
 export * from './replies';
+export * from './shopify';

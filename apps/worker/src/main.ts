@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
-import { createPool } from '@nudgely/db';
+import { keyProviderFromEnv } from '@nudgely/crypto';
+import { IdentityHasher, createPool } from '@nudgely/db';
 import {
   ALL_SCHEDULES,
   ALL_TASKS,
@@ -24,8 +25,12 @@ pool.on('error', (err) =>
   log('error', 'idle db client error', { error: err.message.slice(0, 200) }),
 );
 
+// Contact matching hashes phone/email with the workspace key, so the Shopify normaliser needs keys.
+const hasher = new IdentityHasher(keyProviderFromEnv(process.env));
+
 const runner = new LocalRunner({
   pool,
+  services: { hasher },
   tasks: ALL_TASKS,
   schedules: ALL_SCHEDULES,
   queues: { ...DEFAULT_QUEUES, ...config.queues },

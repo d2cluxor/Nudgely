@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@nudgely/core": "workspace:*",
+    "@nudgely/crypto": "workspace:*",
     "@nudgely/db": "workspace:*",
     "@nudgely/jobs": "workspace:*",
     "@nudgely/adapters": "workspace:*"

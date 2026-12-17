@@ -126,6 +126,16 @@ export function summarise(action: string, before: Record<string, unknown> | null
       return `Keyword “${a.pattern}” added (${String(a.action).replace(/_/g, ' ')})`;
     case 'keyword.removed':
       return `Keyword “${a.pattern}” removed`;
+    case 'store.test_connected':
+      return `Test store connected (${a.shop_domain})`;
+    case 'store.test_disconnected':
+      return 'Test store disconnected';
+    case 'store.uninstalled':
+      return `Shopify app uninstalled: ${a.paused_campaigns ?? 0} running campaign(s) paused, ${a.unscheduled_campaigns ?? 0} scheduled campaign(s) moved back to draft`;
+    case 'erasure.requested':
+      return a.origin === 'shopify_shop_redact' ? 'Shopify asked to erase all shop data' : 'Shopify asked to erase a customer’s data';
+    case 'privacy.data_requested':
+      return 'Shopify forwarded a customer’s request for their data';
     case 'subscriptions.insert':
       return `Subscription started (${a.status})`;
     case 'provider_credentials.insert':

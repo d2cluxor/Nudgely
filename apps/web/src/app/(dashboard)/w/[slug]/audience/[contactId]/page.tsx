@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft, Download, TriangleAlert } from 'lucide-react';
 import { can } from '@nudgely/core';
-import { getContact } from '@nudgely/db';
+import { getContact, listContactOrders } from '@nudgely/db';
 import { changeConsentAction } from '@/app/contact-actions';
 import { ConsentChangeForm } from '@/components/contact-forms';
 import { ConsentBadge } from '@/components/status-badge';
@@ -42,6 +42,11 @@ const SOURCE_LABEL: Record<string, string> = {
   inbound_stop: 'Customer replied STOP',
   unsubscribe_link: 'Unsubscribe link',
   shopify_marketing_state: 'Shopify',
+  shopify_customer_accepts_marketing: 'Shopify customer settings',
+  shopify_checkout_marketing_optin: 'Shopify checkout checkbox',
+  order_placed_with_phone: 'Placed an order (order updates notice)',
+  inbound_opt_out_keyword: 'Replied with an opt-out keyword',
+  inbound_opt_in_keyword: 'Replied with an opt-in keyword',
 };
 const NOTICES: Record<string, string> = {
   existing:
@@ -64,6 +69,9 @@ export default async function ContactPage({
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
   const contact = await getContact(appPool(), actor, contactId);
   if (!contact) notFound();
+  const orders = can(membership.role, 'stores.read')
+    ? await listContactOrders(appPool(), actor, contactId, 10)
+    : [];
 
   const name = [contact.firstName, contact.lastName].filter(Boolean).join(' ') || 'Unnamed contact';
   const canGrant = can(membership.role, 'consents.opt_in');
@@ -188,6 +196,40 @@ export default async function ContactPage({
             ))}
           </div>
         </section>
+
+        {orders.length ? (
+          <section aria-labelledby="orders-title">
+            <h2 id="orders-title" className="text-h3 font-semibold">
+              Orders
+            </h2>
+            <ul className="mt-3 divide-y divide-border text-sm">
+              {orders.map((o) => (
+                <li key={o.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
+                  <span className="font-medium">{o.orderNumber ?? 'Order'}</span>
+                  <span className="text-fg-muted">{timeFmt.format(o.placedAt)}</span>
+                  <span className="tabular-nums">
+                    {new Intl.NumberFormat('en-IN', {
+                      style: 'currency',
+                      currency: o.currency,
+                    }).format(Number(o.total))}
+                  </span>
+                  <span className="text-fg-muted">
+                    {o.paymentMethod === 'cod'
+                      ? 'Cash on delivery'
+                      : o.paymentMethod === 'prepaid'
+                        ? 'Paid online'
+                        : ''}
+                  </span>
+                  {o.cancelled ? <span className="text-danger">Cancelled</span> : null}
+                  {o.test ? <span className="text-fg-muted">Test order</span> : null}
+                  {o.attributedCampaign ? (
+                    <span className="text-fg-muted">After campaign “{o.attributedCampaign}”</span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
 
         <section aria-labelledby="history-title">
           <h2 id="history-title" className="text-h3 font-semibold">

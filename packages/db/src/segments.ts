@@ -88,7 +88,7 @@ export function compileSegment(g: SegmentGroup, params: unknown[]): string {
       case 'total_spent':
         return `c.total_spent ${CMP[r.op]} ${p(r.value)}::numeric`;
       default:
-        return `(select count(*) from orders o where o.contact_id = c.id and ${ORDER_COUNTS[r.field]}) ${CMP[r.op]} ${p(r.value)}::int`;
+        return `(select count(*) from orders o where o.contact_id = c.id and not o.is_test and ${ORDER_COUNTS[r.field]}) ${CMP[r.op]} ${p(r.value)}::int`;
     }
   };
   const group = (x: SegmentGroup): string => {

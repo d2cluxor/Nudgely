@@ -1,6 +1,6 @@
 import { claimScheduleSlot, type Pool } from '@nudgely/db';
 import { parseCron, previousSlot, type Cron } from './cron';
-import type { AnyTask, EnqueueOptions, Logger, ScheduleDef, TaskDef } from './task';
+import type { AnyTask, EnqueueOptions, Logger, ScheduleDef, TaskDef, TaskServices } from './task';
 
 /**
  * In-process job runner for local development, tests and a single always-on worker container.
@@ -35,6 +35,7 @@ export interface LocalRunnerOptions {
   tickMs?: number;
   backoffMs?: (attempt: number) => number;
   claim?: (task: string, slot: Date) => Promise<boolean>;
+  services?: TaskServices;
 }
 
 export interface RunnerStats {
@@ -66,6 +67,7 @@ export class LocalRunner {
   private readonly tickMs: number;
   private readonly backoff: (attempt: number) => number;
   private readonly claim: (task: string, slot: Date) => Promise<boolean>;
+  private readonly services: TaskServices;
 
   private queue: Job[] = [];
   private running = new Map<number, Job>();
@@ -98,6 +100,7 @@ export class LocalRunner {
     this.tickMs = opts.tickMs ?? 30_000;
     this.backoff = opts.backoffMs ?? defaultBackoff;
     this.claim = opts.claim ?? ((task, slot) => claimScheduleSlot(this.pool, task, slot));
+    this.services = opts.services ?? {};
   }
 
   /** Queue a run. Payloads are re-parsed here, as a hosted runtime would on receipt. */
@@ -236,6 +239,7 @@ export class LocalRunner {
         log: this.log,
         enqueue: this.enqueue,
         attempt: job.attempt,
+        services: this.services,
       })
       .then(
         () => {

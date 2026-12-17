@@ -73,8 +73,9 @@ export type AttributionResult = 'attributed' | 'unattributed' | 'reversed' | 'mi
 export async function attributeOrder(pool: Pool, workspaceId: string, orderId: string): Promise<AttributionResult> {
   if (!isUuid(orderId)) return 'missing';
   return withWorkspace(pool, sys(workspaceId), async (db) => {
+    // Test orders are kept for the merchant but never attributed (doc 03 F-03 edge cases).
     const o = await db.query<{ cancelled: boolean; landing_site: string | null }>(
-      `select cancelled_at is not null as cancelled, landing_site from orders where id = $1`,
+      `select cancelled_at is not null or is_test as cancelled, landing_site from orders where id = $1`,
       [orderId],
     );
     const order = o.rows[0];

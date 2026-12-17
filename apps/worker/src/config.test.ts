@@ -5,10 +5,10 @@ describe('worker config', () => {
   it('prefers the worker URL and applies defaults', () => {
     expect(readConfig({ DATABASE_URL: 'a', DATABASE_URL_WORKER: 'w' })).toEqual({
       databaseUrl: 'w',
-      poolSize: 12,
+      poolSize: 16,
       healthPort: null,
       shutdownTimeoutMs: 30_000,
-      queues: { segments: 4, campaigns: 4, analytics: 2 },
+      queues: { segments: 4, campaigns: 4, analytics: 2, commerce: 4 },
     });
   });
 
