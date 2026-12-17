@@ -28,10 +28,11 @@ packages/
               normaliser + store settings, journeys (install, enroll, runner), job sweeps
   jobs/       Runtime-agnostic task + schedule definitions, cron, in-process LocalRunner
 db/
-  migrations/ 001–024 SQL (forced RLS on every tenant table; 013 = auth tables + app_auth role,
+  migrations/ 001–025 SQL (forced RLS on every tenant table; 013 = auth tables + app_auth role,
               014 = audit actor email, 015 imports, 016 template drafts, 017 segment names,
               018 job sweeps + RFM snapshots, 019 campaigns, 020 links/attribution, 021 Shopify sync,
-              022 journey runner, 023 keyword confirmation replies, 024 marketing-granted event)
+              022 journey runner, 023 keyword confirmation replies, 024 marketing-granted event,
+              025 outbound webhooks)
   seed/       Plans, playbooks, roles, feature flags
   tests/      run_validation.sh + rls_isolation_test.sql
 docs/plan/    Planning pack (docs 00–17, research)
@@ -131,6 +132,9 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 | 44  | Stale order updates                               | AC-11F-05 / SBR-8: old status messages are not sent late                                                                                    | An event older than the journey's `max_enrollment_age` (1 day for order status) enrolls nobody                                                                              |
 | 45  | Where “subscribed to marketing” comes from        | F-11D rule 1: Shopify signup/checkout opt-in, API, CSV with declared consent                                                                | The consent projection trigger writes `consent.marketing_granted` whenever marketing consent on a channel becomes granted, whatever the source; the journey filters sources |
 | 46  | Welcome for imported contacts                     | F-11D rule 5: CSV imports do not trigger welcome by default; toggle exists                                                                  | An install checkbox (off) adds a trigger filter `event.source not_in [csv_import_declared]`                                                                                 |
+| 47  | Which events webhooks carry                       | Doc 06 §6 lists COD, consent, checkout and reply events; the COD playbook's cancel notice needs one                                         | 11 event types: cart abandoned/recovered, COD confirmed/cancel requested/no reply, any COD change, consent granted/withdrawn, button reply, text reply, keyword opt-out     |
+| 48  | Personal data in webhook payloads                 | Doc 10 data minimisation; receivers often only need ids                                                                                     | Off by default (contact ids only); a per-endpoint switch adds phone, email and message text                                                                                 |
+| 49  | Webhook health rules                              | Doc 06 §6.4–6.6: 12 attempts over ~36 h, auto-pause after sustained failure, 30-day dead-letter list                                        | 410 disables the endpoint; 3 days of failure with 50+ failed attempts pauses it; owners/admins/developers get an in-app notice; paused endpoints keep collecting events     |
 
 ## Contacts and consent notes
 
@@ -310,6 +314,16 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 - When STOP, STOP ALL, START (or the “Stop promotions” button) changes someone’s consent, a free-form confirmation reply is queued as a `service` message (`idempotency_key = auto:<inbound id>`). The journey worker sends it within a minute: the customer just wrote, so the 24-hour window is open. A reply not sent within a day is failed, not sent late.
 - Replies → **Confirmation replies** turns them on or off and edits the three texts (`messaging_policies.auto_replies`; `{brand}` = workspace name). Defaults are doc 07’s text. The quick-reply “Resubscribe” button from doc 07 waits for interactive session messages in the adapter (the sandbox sends text only).
 - An opt-out also ends the contact’s running marketing journeys (STOP) or all journeys (STOP ALL); queued sends were already re-checked by the send gate.
+
+## Webhook notes
+
+- **Settings → Webhooks** (owner, admin, developer): add an HTTPS endpoint (port 443/8443, public address), choose events, and copy the signing secret, which is shown once and stored encrypted in the credential vault. The endpoint page lists recent deliveries and offers **Send test event** (`ping`), **Rotate signing secret** (the old secret also signs for 24 hours), **Pause/Resume**, **Remove** and **Replay** for failed deliveries (one, or all).
+- Every request is a POST of `{id, type, api_version, created_at, workspace_id, livemode, data: {object}}` with `Nudgely-Webhook-Id` (the event id, stable across retries and replays: dedupe on it), `Nudgely-Webhook-Timestamp` and `Nudgely-Signature: t=…,v1=…` (HMAC-SHA256 of `t.body`; reject if more than 5 minutes old). `livemode` is false while the workspace uses the test store or the sandbox number.
+- Events come from `domain_events` (`webhooks_at` marks the fan-out). Migration 025 adds `consent.granted/withdrawn` to the consent trigger and the COD events to a trigger on `cod_confirmations`; replies emit `inbound.*`. An endpoint only gets events from after it was created.
+- The worker's `webhooks-deliver` task (queue `webhooks`, minute sweep) sends due deliveries, at most `max_in_flight` (5) at a time per endpoint, with a 10 s timeout and no redirects. Retries: 30 s, 2 min, 5 min, 15 min, 30 min, 1 h, 2 h, 3 h, 4 h, 5 h, 8 h (±20%), Retry-After honoured up to an hour; after the 12th attempt the delivery goes to the dead-letter list for 30 days.
+- SSRF guard: the URL check refuses private hosts, and the worker checks the DNS answer when it connects, so a name that resolves (or re-resolves) to a private address is refused. `WEBHOOKS_ALLOW_PRIVATE_NETWORK=1` lifts this for local development only (web and worker); with a self-signed receiver also set `NODE_EXTRA_CA_CERTS` for the worker.
+- The audit log records endpoint settings changes and replays, not the health counters updated on every attempt.
+- Not yet: owner email when an endpoint is paused (needs the system email provider), event types for orders in general and journeys, and an API to manage endpoints.
 
 ## Background jobs and RFM notes
 

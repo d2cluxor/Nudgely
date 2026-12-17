@@ -169,6 +169,21 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
           [id, journey.enrollmentId, journey.choice],
         );
     }
+    // For outbound webhooks ("customer replied"): one event per inbound message.
+    const eventType =
+      cls.action === 'optout_marketing' || cls.action === 'optout_all'
+        ? 'inbound.opt_out'
+        : cls.intent === 'button_reply' || cls.intent === 'quick_reply'
+          ? 'inbound.button_reply'
+          : msg.text
+            ? 'inbound.text'
+            : null;
+    if (eventType)
+      await db.query(
+        `insert into domain_events (workspace_id, event_type, aggregate_type, aggregate_id, contact_id, payload)
+         values ($1, $2, 'inbound_message', $3, $4, $5)`,
+        [workspaceId, eventType, id, contactId, { intent: cls.intent, journey_enrollment_id: journey?.enrollmentId ?? null }],
+      );
     await db.query(`update inbound_messages set processed_at = now() where id = $1`, [id]);
     return { duplicate: false, intent: cls.intent, action: cls.action, contactId, consentChanged, journey, confirmationQueued, journeysEnded };
   });

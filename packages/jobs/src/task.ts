@@ -1,4 +1,4 @@
-import type { IdentityHasher, Pool } from '@nudgely/db';
+import type { CredentialVault, IdentityHasher, Pool, WebhookTransport } from '@nudgely/db';
 
 /**
  * Runtime-agnostic job contract (doc 04 §7). A task is a plain async function plus the queue
@@ -28,6 +28,9 @@ export type Enqueue = <P>(task: TaskDef<P>, payload: P, opts?: EnqueueOptions) =
 /** Process-wide services some tasks need (keys come from the worker's environment). */
 export interface TaskServices {
   hasher?: IdentityHasher;
+  vault?: CredentialVault;
+  /** Tests swap in a fake; the worker uses the HTTPS transport. */
+  webhookTransport?: WebhookTransport;
 }
 
 export interface TaskContext {
