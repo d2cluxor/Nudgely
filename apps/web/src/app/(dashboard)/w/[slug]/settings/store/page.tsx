@@ -325,7 +325,10 @@ export default async function StorePage({ params }: { params: Promise<{ slug: st
           </h2>
           <p className="mt-1 mb-3 text-sm text-fg-muted">
             Orders paid with one of these methods are marked cash on delivery, so COD confirmation
-            can run for them.
+            can run for them.{' '}
+            <Link href={`/w/${slug}/cod`} className="text-primary hover:underline">
+              See COD orders
+            </Link>
           </p>
           <CodGatewaysForm
             action={updateCodGatewaysAction.bind(null, slug)}

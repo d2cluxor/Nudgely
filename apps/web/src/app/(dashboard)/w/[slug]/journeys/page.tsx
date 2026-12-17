@@ -38,6 +38,15 @@ export default async function JourneysPage({ params }: { params: Promise<{ slug:
         <p className="text-sm text-fg-muted">
           Automated WhatsApp flows started by what happens in your store. Every message is checked
           for consent, opt-outs and quiet hours when it is sent.
+          {journeys.some((j) => j.playbookKey === 'cod_confirmation') &&
+          can(membership.role, 'cod.read') ? (
+            <>
+              {' '}
+              <Link href={`/w/${slug}/cod`} className="text-primary hover:underline">
+                COD orders that need a person
+              </Link>
+            </>
+          ) : null}
         </p>
 
         {journeys.length ? (

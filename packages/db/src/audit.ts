@@ -122,6 +122,10 @@ export function summarise(action: string, before: Record<string, unknown> | null
       return `Campaign “${a.name}” cancelled; ${a.messages_cancelled ?? 0} messages not sent`;
     case 'campaign.deleted':
       return `Campaign “${a.name}” deleted`;
+    case 'cod.confirmed':
+      return `COD order ${a.order_number ?? ''} confirmed by hand`;
+    case 'cod.cancelled':
+      return `COD order ${a.order_number ?? ''} marked cancelled`;
     case 'journey.installed':
       return `Journey “${a.name}” set up from a playbook`;
     case 'journey.activated':

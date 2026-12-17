@@ -123,6 +123,7 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 | 36  | Which template variables a journey send uses      | Playbook nodes carry their own `variables` map; templates carry bindings too                                                                | The template's own bindings (one place to edit); order/cart bindings now filled at send; the node map is ignored                 |
 | 37  | Consent for order updates (utility templates)     | Doc 07 §8.4: transactional consent, derivation OPEN with counsel                                                                            | Transactional consent granted, or WhatsApp marketing consent; a transactional withdrawal always blocks                           |
 | 38  | Steps that can't run yet (webhook, email, SMS)    | COD playbook has a `webhook_call`; cart playbook has email fallback                                                                         | Recorded as skipped ("not available yet") and the journey continues; the journey page says so                                    |
+| 39  | Who can overturn a COD decision by hand           | PRD lists confirm/cancel actions for support, not what happens on a stale page                                                              | Only open orders (waiting or no reply, or needing action) can be confirmed or cancelled; a decided order is changed in Shopify   |
 
 ## Contacts and consent notes
 
@@ -273,6 +274,12 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
   message. Pausing a journey stops new entries and holds people where they are until it is on again.
 - Not built yet: email fallback, the cancel webhook, tags written to Shopify, the visual editor,
   custom journeys and the other four playbooks.
+
+## COD orders notes
+
+- **Store → COD orders** (`/w/<slug>/cod`) lists the last 30 days of COD orders (test orders left out) in five views: _Needs action_ (the customer asked to cancel or change the address), _Waiting for reply_, _No reply_ (the journey timed out), _Confirmed_ and _Cancelled_. Each row shows the customer's latest message since the order; the message text and phone need `contacts.read_pii`.
+- Support (`cod.act`) can **Confirm** or **Mark cancelled** an open order. Either one sets the order's COD status, adds the `cod_confirmed` / `cod_cancelled` tag, records the decision as made by a member, ends the order's running COD journey (`handled_manually`) and writes an audit entry.
+- An order that is already confirmed or cancelled can't be changed here, so a page that is out of date can't overturn a decision. Cancelling a confirmed order happens in Shopify, and the order sync records it. Tags are kept in Nudgely until order tags are written to Shopify.
 
 ## Background jobs and RFM notes
 

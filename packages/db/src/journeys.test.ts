@@ -5,7 +5,9 @@ import {
   IdentityHasher,
   abandonCheckouts,
   addSandboxWhatsApp,
+  actOnCodOrder,
   advanceDueEnrollments,
+  codQueue,
   changeConsentManually,
   connectTestStore,
   createPool,
@@ -291,5 +293,31 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     await setJourneyStatus(pool, as(), journeys.cod!, 'active');
     await tick();
     expect((await enrollmentsOf('cod'))[4]!.current_node_id).toBe('n_wait2');
+  });
+  it('groups COD orders for support and lets them confirm or cancel by hand', async () => {
+    const q0 = await codQueue(pool, as('support'), 'action');
+    expect(q0.counts).toEqual({ action: 1, waiting: 3, no_reply: 1, confirmed: 1, cancelled: 0 });
+    expect(q0.orders[0]).toMatchObject({ state: 'cancel_requested', lastReply: 'Nahi', contact: '+919876543210' });
+    const masked = await codQueue(pool, as('analyst'), 'action');
+    expect(masked.orders[0]!.contact).toContain('••');
+    expect(masked.orders[0]!.lastReply).toMatch(/hidden/);
+    await expect(actOnCodOrder(pool, as('analyst'), q0.orders[0]!.id, 'cancel')).rejects.toThrow();
+
+    await actOnCodOrder(pool, as('support'), q0.orders[0]!.id, 'cancel');
+    await expect(actOnCodOrder(pool, as('support'), q0.orders[0]!.id, 'confirm')).rejects.toMatchObject({ code: 'conflict' });
+
+    // The order whose journey is still waiting for a reply: confirming ends the journey.
+    const waiting = (await enrollmentsOf('cod'))[4]!;
+    await actOnCodOrder(pool, as('support'), waiting.trigger_ref_id, 'confirm');
+    expect((await enrollmentsOf('cod'))[4]).toMatchObject({ status: 'exited', exit_reason: 'handled_manually' });
+    const [state] = await q<{ state: string; actor: string }>(
+      `select state::text, actor from cod_confirmations where workspace_id = $1 and order_id = $2`,
+      [waiting.trigger_ref_id],
+    );
+    expect(state).toEqual({ state: 'manually_confirmed', actor: 'member' });
+    const q1 = await codQueue(pool, as(), 'confirmed');
+    expect(q1.counts).toEqual({ action: 0, waiting: 2, no_reply: 1, confirmed: 2, cancelled: 1 });
+    expect(q1.orders.map((o) => o.actedBy).sort()).toEqual(['member', 'system']);
+    await expect(actOnCodOrder(pool, as('support'), waiting.trigger_ref_id, 'cancel')).rejects.toMatchObject({ code: 'conflict' });
   });
 });

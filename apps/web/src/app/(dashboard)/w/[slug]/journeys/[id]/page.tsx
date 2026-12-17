@@ -76,6 +76,11 @@ export default async function JourneyPage({
           </h2>
           <JourneyStatusBadge status={j.status} />
           <p className="text-sm text-fg-muted">Starts when: {j.trigger}</p>
+          {j.playbookKey === 'cod_confirmation' && can(membership.role, 'cod.read') ? (
+            <Link href={`/w/${slug}/cod`} className="text-sm text-primary hover:underline">
+              COD orders
+            </Link>
+          ) : null}
           <div className="ml-auto">
             {canPublish && j.status !== 'active' ? (
               <ActionButton
