@@ -86,6 +86,7 @@ export default async function ContactPage({
   const canGrant = can(membership.role, 'consents.opt_in');
   const canWithdraw = can(membership.role, 'consents.opt_out');
   const canExport = can(membership.role, 'contacts.read_pii');
+  const canExportAll = can(membership.role, 'contacts.export_pii');
   const notices = (notice ?? '').split(',').filter((n) => n in NOTICES);
   const action = changeConsentAction.bind(null, slug, contact.id);
   const byChannel = ['whatsapp', 'email'].map((ch) => ({
@@ -292,6 +293,37 @@ export default async function ContactPage({
           )}
           <p className="mt-2 text-xs text-fg-subtle">History cannot be edited or deleted.</p>
         </section>
+
+        {canExportAll ? (
+          <section
+            aria-labelledby="access-title"
+            className="rounded-lg border border-border bg-surface p-5"
+          >
+            <h2 id="access-title" className="text-h3 font-semibold">
+              Copy of their data
+            </h2>
+            <p className="mt-1 text-sm text-fg-muted">
+              When a customer asks what you hold about them. The readable copy covers their details,
+              consent history with the notice they were shown, messages sent and received, orders,
+              checkouts, journeys and lists, and can be sent to them or printed. Each download is
+              recorded in the audit log.
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <a
+                href={`/w/${slug}/audience/${contact.id}/data`}
+                className="inline-flex min-h-11 items-center gap-2 rounded-md border border-border-input px-4 font-medium hover:bg-surface-2"
+              >
+                <Download aria-hidden className="size-4" /> Readable copy
+              </a>
+              <a
+                href={`/w/${slug}/audience/${contact.id}/data?format=json`}
+                className="inline-flex min-h-11 items-center gap-2 rounded-md px-4 font-medium text-primary hover:bg-surface-2"
+              >
+                <Download aria-hidden className="size-4" /> JSON file
+              </a>
+            </div>
+          </section>
+        ) : null}
 
         {canErase ? (
           <section

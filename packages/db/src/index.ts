@@ -23,3 +23,4 @@ export * from './analytics';
 export * from './sending-rules';
 export * from './compliance';
 export * from './erasure';
+export * from './data-access';
