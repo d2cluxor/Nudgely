@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomInt } from 'node:crypto';
+import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import {
   assertCan,
   can,
@@ -335,7 +335,26 @@ export async function disconnectTestStore(pool: Pool, actor: Actor): Promise<voi
   });
 }
 
-export const TEST_EVENT_KINDS = ['order', 'cod_order', 'checkout', 'shipment', 'cancel', 'customer', 'uninstall'] as const;
+export const TEST_EVENT_KINDS = ['order', 'cod_order', 'checkout', 'shipment', 'cancel', 'customer', 'product_view', 'add_to_cart', 'uninstall'] as const;
+
+/** The test store's one product, created the first time a test customer looks at it. */
+export const TEST_PRODUCT_ID = 7_000_000_001;
+const testProductPayload = (shopDomain: string) => {
+  const at = new Date().toISOString();
+  return {
+    id: TEST_PRODUCT_ID,
+    title: 'Masala chai, 250 g',
+    handle: 'masala-chai',
+    status: 'active',
+    product_type: 'Tea',
+    vendor: shopDomain,
+    tags: 'test',
+    image: { src: 'https://cdn.shopify.com/s/files/test/masala-chai.jpg' },
+    variants: [{ id: TEST_PRODUCT_ID + 1, sku: 'CHAI-250', title: 'Default Title', price: '349.00', inventory_quantity: 25 }],
+    created_at: at,
+    updated_at: at,
+  };
+};
 export const TEST_SHIPMENT_STATUSES = ['shipped', 'out_for_delivery', 'delivered'] as const;
 export type TestShipmentStatus = (typeof TEST_SHIPMENT_STATUSES)[number];
 export type TestEventKind = (typeof TEST_EVENT_KINDS)[number];
@@ -434,6 +453,11 @@ export async function sendTestStoreEvent(pool: Pool, actor: Actor, input: TestEv
       };
       break;
     }
+    case 'product_view':
+    case 'add_to_cart':
+      topic = input.kind === 'product_view' ? 'product_viewed' : 'product_added_to_cart';
+      payload = {}; // built below: needs the customer as the store knows them
+      break;
     case 'uninstall':
       topic = 'app/uninstalled';
       payload = { id, name: 'Test store' };
@@ -517,6 +541,32 @@ export async function sendTestStoreEvent(pool: Pool, actor: Actor, input: TestEv
         trackingUrl: input.noTracking ? null : `https://track.example.com/${awb}`,
         lineItems: input.partial ? lines.slice(0, 1) : has(firstPartId) ? lines.slice(1) : lines,
       });
+    }
+    if (input.kind === 'product_view' || input.kind === 'add_to_cart') {
+      // A logged-in shopper: the store's pixel reports their Shopify customer id.
+      const e164 = phone ? normalizePhone(phone) : null;
+      const c = await db.query<{ value: string }>(
+        `select i.value from contacts c join contact_identities i on i.contact_id = c.id and i.type = 'shopify_customer_id'
+          where c.deleted_at is null and ((c.phone_e164 is not null and c.phone_e164 = $1) or (c.email is not null and c.email = $2::citext))
+          order by c.created_at limit 1`,
+        [e164?.ok ? e164.e164 : null, email],
+      );
+      const customer = c.rows[0]?.value;
+      if (!customer) throw new StoreError('not_found', 'The store does not know this customer yet: send a test order or a new customer for them first.');
+      if (input.kind === 'product_view') {
+        const has = await db.query(`select 1 from products where store_id = $1 and external_id = $2`, [store.id, String(TEST_PRODUCT_ID)]);
+        if (!has.rowCount) await db.query(`select app.ingest_test_store_event('products/create', $1)`, [testProductPayload(store.shopDomain)]);
+      }
+      const event = {
+        id: randomUUID(),
+        name: topic,
+        occurred_at: new Date().toISOString(),
+        customer_id: `gid://shopify/Customer/${customer}`,
+        product_id: input.kind === 'product_view' ? `gid://shopify/Product/${TEST_PRODUCT_ID}` : null,
+        consent: { analytics: true, marketing: true },
+      };
+      const r = await db.query<{ id: string }>(`select app.ingest_test_storefront_event($1, $2) as id`, [topic, event]);
+      return { eventId: r.rows[0]!.id, topic };
     }
     const r = await db.query<{ id: string }>(`select app.ingest_test_store_event($1, $2) as id`, [topic, payload]);
     return { eventId: r.rows[0]!.id, topic };

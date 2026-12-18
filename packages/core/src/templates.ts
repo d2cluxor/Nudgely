@@ -53,6 +53,8 @@ export const BINDING_SOURCES = [
   { value: 'payment.amount', label: 'Amount to pay online', group: 'Order' },
   { value: 'payment.saving', label: 'Saving for paying online', group: 'Order' },
   { value: 'checkout.recovery_url', label: 'Cart recovery link', group: 'Cart' },
+  { value: 'product.title', label: 'Viewed product name', group: 'Cart' },
+  { value: 'product.url', label: 'Viewed product link', group: 'Cart' },
   { value: 'checkout.total', label: 'Cart total', group: 'Cart' },
   { value: 'checkout.first_item', label: 'First item in cart', group: 'Cart' },
   { value: 'shop.name', label: 'Store name', group: 'Store' },

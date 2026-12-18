@@ -59,6 +59,10 @@ const SKIPS: Record<string, ReasonInfo> = {
     fix: 'This step needs a feature that is not switched on for your workspace.',
   },
   no_order: { label: 'No order', fix: 'The step needed an order and the customer had none.' },
+  product_unavailable: {
+    label: 'Product no longer for sale',
+    fix: 'The product they looked at was deleted or archived in Shopify, so it was not suggested.',
+  },
   order_closed: {
     label: 'Order no longer open',
     fix: 'The order was cancelled, already paid or the customer asked to cancel it, so no payment link was sent.',

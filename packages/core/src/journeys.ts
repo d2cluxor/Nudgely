@@ -117,6 +117,7 @@ export const TRIGGER_LABELS: Record<string, string> = {
   fulfillment_status_changed: 'Delivery status changed',
   customer_created: 'New customer',
   marketing_consent_granted: 'Subscribed to marketing',
+  product_viewed: 'Viewed a product',
 };
 
 /** Domain event type (outbox) → journey trigger type. */
@@ -130,6 +131,7 @@ export const EVENT_TRIGGERS: Record<string, string> = {
   'fulfillment.status_changed': 'fulfillment_status_changed',
   'customer.created': 'customer_created',
   'consent.marketing_granted': 'marketing_consent_granted',
+  'storefront.product_viewed': 'product_viewed',
 };
 
 /**
@@ -145,6 +147,10 @@ export const EVENT_GOALS: Record<string, { event: string; name?: string }[]> = {
   ],
   'checkout.recovered': [{ event: 'checkout_completed' }],
   'payment_link.paid': [{ event: 'payment_link_paid' }],
+  // Browse abandonment ends when they start buying: the cart journey takes over (AC-11E-02/06).
+  'storefront.cart_updated': [{ event: 'custom_event', name: 'cart_updated' }],
+  'storefront.checkout_started': [{ event: 'custom_event', name: 'checkout_started' }],
+  'checkout.abandoned': [{ event: 'custom_event', name: 'checkout_started' }],
 };
 
 /** Waits that end on a business event rather than a customer's reply: ports "event" and "timeout". */

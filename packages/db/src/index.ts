@@ -28,3 +28,4 @@ export * from './notifications';
 export * from './health';
 export * from './search';
 export * from './home';
+export * from './storefront';

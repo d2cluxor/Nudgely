@@ -16,6 +16,7 @@ import {
 } from '@nudgely/core';
 import { prepareContact, upsertPrepared } from './contacts';
 import type { IdentityHasher } from './identity-hasher';
+import { handleStorefrontEvent } from './storefront';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -53,6 +54,7 @@ export class RetryLater extends Error {
 
 interface InboundRow {
   id: string;
+  provider: string;
   topic: string;
   external_account_id: string;
   payload: unknown;
@@ -87,7 +89,7 @@ export interface ShopifyProcessSummary {
   failed: number;
 }
 
-const PENDING = `provider = 'shopify' and (status = 'received' or (status = 'failed' and attempts < ${MAX_INBOUND_ATTEMPTS}
+const PENDING = `provider in ('shopify', 'storefront_pixel') and (status = 'received' or (status = 'failed' and attempts < ${MAX_INBOUND_ATTEMPTS}
   and coalesce(processed_at, received_at) <= now() - make_interval(mins => attempts * attempts)))`;
 
 /** Process up to `limit` pending Shopify events of one workspace, oldest first. */
@@ -101,7 +103,7 @@ export async function processShopifyEvents(
   for (let i = 0; i < limit; i++) {
     const status = await withWorkspace(pool, sys(workspaceId), async (db) => {
       const r = await db.query<InboundRow>(
-        `select id, topic, external_account_id, payload, attempts from inbound_events
+        `select id, provider::text, topic, external_account_id, payload, attempts from inbound_events
           where ${PENDING} order by received_at, id limit 1 for update skip locked`,
       );
       const ev = r.rows[0];
@@ -109,7 +111,10 @@ export async function processShopifyEvents(
       let outcome: Outcome;
       await db.query('savepoint ev');
       try {
-        outcome = await handleEvent(db, hasher, workspaceId, ev);
+        outcome =
+          ev.provider === 'storefront_pixel'
+            ? await handleStorefrontEvent(db, workspaceId, ev.id, ev.topic, ev.payload)
+            : await handleEvent(db, hasher, workspaceId, ev);
         await db.query('release savepoint ev');
       } catch (err) {
         await db.query('rollback to savepoint ev');
@@ -751,7 +756,12 @@ async function handleDataRequest(c: Ctx, payload: unknown): Promise<Outcome> {
 // ---------------------------------------------------------------------------
 export async function workspacesWithPendingShopify(pool: Pool, limit = 200): Promise<string[]> {
   return withRole(pool, 'app_user', async (db) => {
-    const r = await db.query<{ out_workspace_id: string }>(`select out_workspace_id from app.workspaces_with_pending_inbound('shopify', $1)`, [limit]);
+    // Storefront pixel events (browse abandonment) are processed with the Shopify webhooks.
+    const r = await db.query<{ out_workspace_id: string }>(
+      `select out_workspace_id from app.workspaces_with_pending_inbound('shopify', $1)
+       union select out_workspace_id from app.workspaces_with_pending_inbound('storefront_pixel', $1)`,
+      [limit],
+    );
     return r.rows.map((x) => x.out_workspace_id);
   });
 }

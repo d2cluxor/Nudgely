@@ -70,4 +70,37 @@ describe('campaign rules', () => {
       'Asha Rao',
     );
   });
+
+  it('fills the viewed product name and sends its link through the tracked button', () => {
+    const d: TemplateDraft = {
+      ...emptyDraft('browse_reminder'),
+      body: 'Still thinking about {{1}}?',
+      buttons: [{ type: 'url', text: 'See it again', url: 'https://go.example/l/{{1}}' }],
+      variables: {
+        'body.1': { sample: 'Tea', binding: 'product.title', fallback: 'the product you viewed' },
+        'button.0.1': { sample: 'abc', binding: 'product.url' },
+      },
+    };
+    const sent = buildSendComponents(d, {
+      productTitle: 'Masala chai',
+      productUrl: 'https://shop.example/products/masala-chai',
+      linkCode: 'Ab12Cd',
+    });
+    expect(sent.missing).toEqual([]);
+    expect(sent.components).toEqual([
+      { type: 'body', parameters: [{ type: 'text', text: 'Masala chai' }] },
+      {
+        type: 'button',
+        sub_type: 'url',
+        index: '0',
+        parameters: [{ type: 'text', text: 'Ab12Cd' }],
+      },
+    ]);
+    const fallback = buildSendComponents(d, {});
+    expect(fallback.components[0]).toEqual({
+      type: 'body',
+      parameters: [{ type: 'text', text: 'the product you viewed' }],
+    });
+    expect(fallback.missing).toEqual(['button.0.1']);
+  });
 });

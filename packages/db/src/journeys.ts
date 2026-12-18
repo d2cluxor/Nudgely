@@ -81,6 +81,7 @@ const isUuid = (v: unknown): v is string =>
 /** Playbooks this release can install (both run on WhatsApp with the test store). */
 export const INSTALLABLE_PLAYBOOKS = [
   'abandoned_cart_3_step',
+  'browse_abandonment',
   'cod_confirmation',
   'cod_to_prepaid',
   'order_confirmation',
@@ -292,6 +293,12 @@ function installNotes(def: JourneyDefinition): string[] {
       notes.push(`The "${n.label ?? NODE_TYPE_LABELS[n.type] ?? n.type}" step is skipped until ${n.type === 'webhook_call' ? 'webhooks are' : 'that channel is'} available.`);
   if (def.nodes.some((n) => n.type === 'commerce_action'))
     notes.push('Order tags are saved in Nudgely. Writing them to Shopify needs the Shopify app connection.');
+  if (def.trigger?.type === 'product_viewed')
+    notes.push(
+      'Needs storefront tracking: your store sends product views to Nudgely. Until the Shopify app adds it, try it with the test store (Settings → Store → Send a test event).',
+      'Only people we can recognise: logged-in customers we know, or someone who tapped a link in one of our messages in the last 7 days. Visitors who declined tracking in your cookie banner are left out.',
+      'Sent an hour after they look at a product, at most once a week per person. Adding to cart, starting checkout or ordering stops it, so the cart journey takes over.',
+    );
   if (def.nodes.some(isPaymentLinkStep)) {
     notes.push(
       `Sent 15 minutes after a cash-on-delivery order of ₹${PREPAID_MIN_ORDER} or more, unless the order is cancelled, already paid or the customer asked to cancel it.`,
@@ -465,6 +472,19 @@ export function starterTemplates(linkBase: string): Record<string, TemplateDraft
       footer: 'Reply STOP to opt out',
       buttons: [cartButton('Finish my order')],
       variables: { 'body.1': name, 'button.0.1': link },
+    },
+    browse_reminder: {
+      ...base,
+      name: 'browse_reminder',
+      category: 'marketing',
+      body: 'Hi {{1}}, still thinking about {{2}}? It is waiting for you in our store. Tap below to take another look.',
+      footer: 'Reply STOP to opt out',
+      buttons: [{ type: 'url', text: 'See it again', url: `${linkBase}/l/{{1}}` }],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: 'Masala chai', binding: 'product.title', fallback: 'the product you viewed' },
+        'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'product.url' },
+      },
     },
     cod_confirm: {
       ...base,
@@ -955,6 +975,7 @@ const EXIT_LABELS: Record<string, string> = {
   converted: 'Paid online',
   stayed_cod: 'Stayed cash on delivery',
   order_closed: 'Order no longer open',
+  cart_started: 'Cart journey took over',
 };
 /** Why an enrollment ended, for people. */
 export function exitLabel(reason: string | null): string {
@@ -1082,7 +1103,11 @@ export async function getJourney(pool: Pool, actor: Actor, id: string): Promise<
       notes: row.install_notes,
       problems: await journeyProblems(db, def),
       steps,
-      goals: (def.goals ?? []).map((g) => GOAL_LABELS[g.event] ?? g.event),
+      goals: (def.goals ?? []).map((g) =>
+        g.event === 'custom_event' && JSON.stringify(g.match ?? {}).includes('cart_updated')
+          ? 'They add to cart or start checkout'
+          : (GOAL_LABELS[g.event] ?? g.event),
+      ),
       enrollments: e.rows.map((x) => ({
         id: x.id,
         contactId: x.contact_id,
@@ -1327,7 +1352,28 @@ async function triggerContext(db: Queryable, ev: DomainEventRow): Promise<Record
     const order = await orderContext(db, ev.aggregate_id);
     return order ? { order } : null;
   }
+  if (ev.aggregate_type === 'product' && ev.aggregate_id) {
+    const product = await productContext(db, ev.aggregate_id);
+    return product ? { product } : null;
+  }
   return {};
+}
+
+/** A product from our Shopify copy: its name and its page on the store (built here, never from the event). */
+async function productContext(db: Queryable, productId: string): Promise<Record<string, unknown> | null> {
+  const r = await db.query<{ id: string; title: string; handle: string | null; image_url: string | null; status: string; shop_domain: string }>(
+    `select p.id, p.title, p.handle, p.image_url, p.status, s.shop_domain::text from products p join stores s on s.id = p.store_id where p.id = $1`,
+    [productId],
+  );
+  const p = r.rows[0];
+  if (!p) return null;
+  const handle = p.handle && /^[a-z0-9][a-z0-9-]{0,254}$/i.test(p.handle) ? p.handle : null;
+  return {
+    id: p.id,
+    title: p.title.slice(0, 120),
+    image_url: p.image_url,
+    url: handle ? `https://${p.shop_domain}/products/${handle}` : `https://${p.shop_domain}/`,
+  };
 }
 
 async function enroll(db: Queryable, workspaceId: string, ev: DomainEventRow): Promise<number> {
@@ -1348,6 +1394,7 @@ async function enroll(db: Queryable, workspaceId: string, ev: DomainEventRow): P
   const c = contact.rows[0];
   if (!c) return 0;
   const idKey = ev.aggregate_type === 'checkout' ? 'checkout_id' : ev.aggregate_type === 'order' ? 'order_id' : `${ev.aggregate_type}_id`;
+  // `product_id` is also on the payload; keep the domain id either way.
   const event = { ...ev.payload, [idKey]: ev.aggregate_id, contact_id: ev.contact_id };
   const lookup = objectLookup({ context, ...context, event, enrollment: { contact_id: ev.contact_id } });
   let n = 0;
@@ -1358,6 +1405,29 @@ async function enroll(db: Queryable, workspaceId: string, ev: DomainEventRow): P
     // outage) would only produce a stale message: don't enroll (AC-11F-05).
     const maxAge = parseDuration(def.settings?.max_enrollment_age);
     if (maxAge != null && new Date(ev.occurred_at).getTime() + maxAge < Date.now()) continue;
+    // Browse abandonment (F-11E): one reminder per person at a time, at most once per cooldown.
+    if (trigger === 'product_viewed') {
+      // Still running for this person: the newer event refreshes what the message will say.
+      const running = await db.query<{ id: string }>(
+        `select id from journey_enrollments where journey_id = $1 and contact_id = $2 and status in ('active', 'waiting') limit 1`,
+        [j.id, ev.contact_id],
+      );
+      if (running.rows[0]) {
+        if (def.reentry?.on_retrigger_while_active === 'update_context')
+          await db.query(`update journey_enrollments set context = context || $2::jsonb where id = $1`, [running.rows[0].id, { ...context, trigger_event: event }]);
+        continue;
+      }
+      // At most one message from this journey per person per cooldown (AC-11E-03).
+      const cooldown = parseDuration(def.reentry?.cooldown);
+      if (cooldown != null) {
+        const recent = await db.query(
+          `select 1 from messages where journey_id = $1 and contact_id = $2 and status in ('sending', 'sent', 'delivered', 'read')
+              and created_at > now() - make_interval(secs => $3) limit 1`,
+          [j.id, ev.contact_id, cooldown / 1000],
+        );
+        if (recent.rowCount) continue;
+      }
+    }
     const need = def.entry?.require_channel_reachable ?? [];
     if (need.length && !need.some((ch) => (ch === 'whatsapp' ? !!c.phone_e164 : ch === 'email' ? !!c.email : false))) continue;
     const key = renderPlaceholders(def.reentry?.entry_key ?? `${ev.aggregate_type}:{{event.${idKey}}}`, lookup);
@@ -1585,6 +1655,22 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
     return { kind: 'idle' };
   }
 
+  if (e.trigger_type === 'product_viewed') {
+    const pid = (e.context.product as { id?: unknown } | undefined)?.id;
+    const live = isUuid(pid) ? await db.query(`select 1 from products where id = $1 and status = 'active'`, [pid]) : null;
+    if (!live?.rowCount) return skip('product_unavailable');
+    // The cart journey has priority (AC-11E-06): someone it is already reminding gets nothing here.
+    const cart = await db.query(
+      `select 1 from journey_enrollments e join journeys j on j.id = e.journey_id
+        where e.contact_id = $1 and j.trigger_type = 'checkout_abandoned' and e.status in ('active', 'waiting') limit 1`,
+      [e.contact_id],
+    );
+    if (cart.rowCount) {
+      await finishStep(db, run.id, 'skipped', 'skipped_cart_journey');
+      await exitEnrollment(db, e.id, 'exited', 'cart_started');
+      return { kind: 'idle' };
+    }
+  }
   const contact = await contactRow(db, e.contact_id);
   if (!contact?.live || !contact.phone_e164) return skip('invalid_recipient');
   const suppressed = await db.query(
@@ -1698,7 +1784,7 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
   } else {
     const approved = tpl!.approved!;
     const d = approved.draft;
-    const needsLink = Object.entries(d.variables).some(([slot, v]) => slot.startsWith('button.') && ['link.tracked', 'checkout.recovery_url', 'order.tracking_url', 'payment.url'].includes(v.binding ?? ''));
+    const needsLink = Object.entries(d.variables).some(([slot, v]) => slot.startsWith('button.') && ['link.tracked', 'checkout.recovery_url', 'order.tracking_url', 'payment.url', 'product.url'].includes(v.binding ?? ''));
     let linkCode: string | null = null;
     if (needsLink) {
       const dest = await linkDestination(db, e);
@@ -1720,6 +1806,7 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
     const checkout = (e.context.checkout ?? {}) as Record<string, unknown>;
     const fulfillment = (e.context.fulfillment ?? {}) as Record<string, unknown>;
     const payment = (e.context.payment ?? {}) as Record<string, unknown>;
+    const product = (e.context.product ?? {}) as Record<string, unknown>;
     const { components, missing } = buildSendComponents(d, {
       firstName: contact.first_name,
       fullName: [contact.first_name, contact.last_name].filter(Boolean).join(' '),
@@ -1735,6 +1822,8 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
       checkoutRecoveryUrl: (checkout.recovery_url as string | null) ?? null,
       checkoutTotal: formatInr(checkout.total),
       checkoutFirstItem: (checkout.first_item_title as string | null) ?? null,
+      productTitle: (product.title as string | null) ?? null,
+      productUrl: (product.url as string | null) ?? null,
       paymentUrl: (payment.url as string | null) ?? null,
       paymentAmount: formatInr(payment.amount),
       paymentSaving: Number(payment.saving) > 0 ? formatInr(payment.saving) : null,
@@ -1772,7 +1861,8 @@ async function linkDestination(db: Queryable, e: EnrollmentRowFull): Promise<str
   const fulfillment = (e.context.fulfillment ?? {}) as Record<string, unknown>;
   const order = (e.context.order ?? {}) as Record<string, unknown>;
   const payment = (e.context.payment ?? {}) as Record<string, unknown>;
-  for (const url of [payment.url, fulfillment.tracking_url, checkout.recovery_url, order.status_url])
+  const product = (e.context.product ?? {}) as Record<string, unknown>;
+  for (const url of [payment.url, product.url, fulfillment.tracking_url, checkout.recovery_url, order.status_url])
     if (typeof url === 'string' && /^https:\/\//.test(url)) return url;
   const s = await db.query<{ shop_domain: string }>(`select shop_domain::text from stores where uninstalled_at is null order by created_at limit 1`);
   return s.rows[0] ? `https://${s.rows[0].shop_domain}/` : null;

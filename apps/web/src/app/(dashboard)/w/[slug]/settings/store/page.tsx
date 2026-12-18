@@ -22,6 +22,7 @@ import { CodGatewaysForm, TestEventForm } from '@/components/store-forms';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { sandboxChannelEnabled } from '@/lib/flags';
+import { linkBase } from '@/lib/links';
 import { requireMembership } from '@/lib/session';
 
 export const metadata: Metadata = { title: 'Store' };
@@ -233,6 +234,28 @@ export default async function StorePage({ params }: { params: Promise<{ slug: st
                 </ul>
               </div>
             ) : null}
+          </section>
+        ) : null}
+
+        {live ? (
+          <section
+            aria-labelledby="pixel-title"
+            className="rounded-lg border border-border bg-surface p-5"
+          >
+            <h2 id="pixel-title" className="text-h3 font-semibold">
+              Storefront tracking
+            </h2>
+            <p className="mt-1 text-sm text-fg-muted">
+              Browse reminders need to know which products a shopper looked at. The store sends
+              product views here. We only use views from shoppers who are logged in or arrived from
+              one of your messages, and only when they allowed tracking.
+            </p>
+            <p className="mt-2 text-sm">
+              Address:{' '}
+              <code className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-xs break-all">
+                {linkBase()}/storefront/{membership.workspaceId}/events
+              </code>
+            </p>
           </section>
         ) : null}
 

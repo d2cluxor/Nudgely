@@ -67,6 +67,10 @@ const RESULT: Record<TestEventKind, string> = {
   cancel:
     'Cancellation sent for their latest open order. An order-cancelled journey picks it up within a minute.',
   customer: 'Customer sent. They appear in Audience within a minute.',
+  product_view:
+    'Product view sent. A browse journey reminds them about an hour later if they do not add it to their cart.',
+  add_to_cart:
+    'Add to cart sent. A running browse reminder for them stops, as the cart journey takes over.',
   uninstall: 'Uninstall sent. Within a minute the store disconnects and running campaigns pause.',
 };
 

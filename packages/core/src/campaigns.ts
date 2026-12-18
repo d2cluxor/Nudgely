@@ -190,6 +190,9 @@ export interface SendValues {
   parcelItems?: string | null;
   checkoutRecoveryUrl?: string | null;
   checkoutTotal?: string | null;
+  /** Browse abandonment: the product they looked at, and its page in the store. */
+  productTitle?: string | null;
+  productUrl?: string | null;
   /** COD-to-prepaid: the payment link, the amount to pay online and the saving (formatted). */
   paymentUrl?: string | null;
   paymentAmount?: string | null;
@@ -244,6 +247,12 @@ function valueFor(d: TemplateDraft, slot: string, v: SendValues): string {
     case 'checkout.recovery_url':
       // In a URL button the parameter is the tracked short-link code; in text, the full link.
       value = (slot.startsWith('button.') ? v.linkCode : v.checkoutRecoveryUrl)?.trim() ?? '';
+      break;
+    case 'product.title':
+      value = v.productTitle?.trim() ?? '';
+      break;
+    case 'product.url':
+      value = (slot.startsWith('button.') ? v.linkCode : v.productUrl)?.trim() ?? '';
       break;
     case 'payment.url':
       value = (slot.startsWith('button.') ? v.linkCode : v.paymentUrl)?.trim() ?? '';

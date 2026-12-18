@@ -133,6 +133,7 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     const list = await listPlaybooks(pool, as('analyst'));
     expect(list.map((p) => p.key)).toEqual([
       'abandoned_cart_3_step',
+      'browse_abandonment',
       'cod_confirmation',
       'cod_to_prepaid',
       'order_confirmation',
@@ -153,7 +154,7 @@ describe.skipIf(!url)('journeys against Postgres', () => {
 
     await expect(installPlaybook(pool, as('analyst'), 'cod_confirmation', { templates })).rejects.toThrow();
     await expect(installPlaybook(pool, as(), 'cod_confirmation', { templates: {} })).rejects.toMatchObject({ code: 'invalid' });
-    await expect(installPlaybook(pool, as(), 'browse_abandonment', { templates })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(installPlaybook(pool, as(), 'no_such_playbook', { templates })).rejects.toMatchObject({ code: 'not_found' });
     journeys.cod = await installPlaybook(pool, as('marketer'), 'cod_confirmation', { templates });
     journeys.cart = await installPlaybook(pool, as(), 'abandoned_cart_3_step', { templates });
     await expect(installPlaybook(pool, as(), 'cod_confirmation', { templates })).rejects.toMatchObject({ code: 'exists' });
@@ -751,5 +752,95 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     expect((await enrollmentsOf('c2p')).find((x) => x.id === second!.id)).toMatchObject({ status: 'completed', exit_reason: 'stayed_cod' });
     expect(await pay(late!.provider_link_id)).toBe('closed');
     await setJourneyStatus(pool, as(), journeys.c2p, 'paused');
+  });
+
+  it('reminds a recognised shopper about a product they viewed, once a week, unless they start buying', async () => {
+    journeys.browse = await installPlaybook(pool, as(), 'browse_abandonment', { templates });
+    const j = (await getJourney(pool, as(), journeys.browse))!;
+    expect(j.problems).toEqual([]);
+    expect(j.goals).toEqual(['They add to cart or start checkout', 'An order is placed']);
+    expect(j.notes.join(' ')).toContain('storefront tracking');
+    await setJourneyStatus(pool, as(), journeys.browse, 'active');
+
+    const shopper = async (name: string, phone: string) => {
+      const id = (await upsertContact(pool, hasher, as(), { firstName: name, phone, source: 'manual' })).contactId;
+      await changeConsentManually(pool, as(), id, { channel: 'whatsapp', purpose: 'marketing', action: 'grant', note: 'Signed up in store' });
+      return id;
+    };
+    const pooja = await shopper('Pooja', '9876543250');
+    // The store does not know her as a customer yet: no logged-in views to simulate.
+    await expect(sendTestStoreEvent(pool, as(), { kind: 'product_view', phone: '9876543250' })).rejects.toMatchObject({ code: 'not_found' });
+    await sendTestStoreEvent(pool, as(), { kind: 'customer', phone: '9876543250', firstName: 'Pooja' });
+    await tick();
+    sentTemplates.length = 0;
+    await sendTestStoreEvent(pool, as(), { kind: 'product_view', phone: '9876543250' });
+    // An unknown visitor and one who declined tracking are left out.
+    const raw = (topic: string, body: Record<string, unknown>) =>
+      pool.query(`select app.ingest_inbound_event('storefront_pixel', $1, $2, $3, true, '{}', $4)`, [ws.workspaceId, topic, randomUUID(), { id: randomUUID(), name: topic, occurred_at: new Date().toISOString(), ...body }]);
+    await raw('product_viewed', { customer_id: 'gid://shopify/Customer/999999999999', product_id: 'gid://shopify/Product/7000000001' });
+    await raw('product_viewed', { click_token: 'Zz9Yy8Xx7W', product_id: 'gid://shopify/Product/7000000001' });
+    const [known] = await q<{ value: string }>(`select value from contact_identities where workspace_id = $1 and contact_id = $2 and type = 'shopify_customer_id'`, [pooja]);
+    await raw('product_viewed', { customer_id: known!.value, product_id: '7000000001', consent: { analytics: false } });
+    const contactsBefore = (await q<{ n: number }>(`select count(*)::int as n from contacts where workspace_id = $1`))[0]!.n;
+    await tick();
+    expect((await q<{ n: number }>(`select count(*)::int as n from contacts where workspace_id = $1`))[0]!.n).toBe(contactsBefore);
+    const notes = await q<{ status: string; last_error: string | null }>(
+      `select status::text, last_error from inbound_events where workspace_id = $1 and provider = 'storefront_pixel' order by received_at`,
+    );
+    expect(notes.map((x) => `${x.status}:${x.last_error ?? ''}`)).toEqual([
+      'processed:',
+      'ignored:unidentified visitor',
+      'ignored:unidentified visitor',
+      'ignored:visitor declined tracking',
+    ]);
+    let runs = (await enrollmentsOf('browse')).filter((x) => x.contact_id === pooja);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ status: 'active', current_node_id: 'n_wait' });
+
+    // A second look while waiting does not start another reminder.
+    await sendTestStoreEvent(pool, as(), { kind: 'product_view', phone: '9876543250' });
+    await tick();
+    expect((await enrollmentsOf('browse')).filter((x) => x.contact_id === pooja)).toHaveLength(1);
+    expect(sentTemplates).toHaveLength(0);
+
+    await shift(1.1);
+    await tick();
+    expect(sentTemplates.map((x) => x.templateName)).toEqual(['browse_reminder']);
+    expect(JSON.stringify(sentTemplates[0]!.components)).toContain('Masala chai, 250 g');
+    const [link] = await q<{ code: string; destination_url: string }>(
+      `select l.code, l.destination_url from short_links l join messages m on m.id = l.message_id where l.workspace_id = $1 and m.journey_id = $2`,
+      [journeys.browse],
+    );
+    expect(link!.destination_url).toMatch(/^https:\/\/[^/]+\/products\/masala-chai\?/);
+    expect((await enrollmentsOf('browse')).find((x) => x.id === runs[0]!.id)!.status).toBe('completed');
+
+    // Within the week: another look (here by the message's click token) starts nothing.
+    await raw('product_viewed', { click_token: link!.code, product_id: '7000000001' });
+    await tick();
+    const [last] = await q<{ status: string }>(`select status::text from inbound_events where workspace_id = $1 and provider = 'storefront_pixel' order by received_at desc limit 1`);
+    expect(last!.status).toBe('processed');
+    expect((await enrollmentsOf('browse')).filter((x) => x.contact_id === pooja)).toHaveLength(1);
+
+    // Adding to cart ends it before the reminder; so does a product taken off sale.
+    const ravi = await shopper('Ravi', '9876543251');
+    const sita = await shopper('Sita', '9876543252');
+    for (const phone of ['9876543251', '9876543252']) await sendTestStoreEvent(pool, as(), { kind: 'customer', phone });
+    await tick();
+    for (const phone of ['9876543251', '9876543252']) await sendTestStoreEvent(pool, as(), { kind: 'product_view', phone });
+    await tick();
+    await sendTestStoreEvent(pool, as(), { kind: 'add_to_cart', phone: '9876543251' });
+    await tick();
+    runs = await enrollmentsOf('browse');
+    expect(runs.find((x) => x.contact_id === ravi)).toMatchObject({ status: 'exited', exit_reason: 'goal:g_cart' });
+    await pool.query(`update products set status = 'archived' where workspace_id = $1`, [ws.workspaceId]);
+    await shift(1.1);
+    await tick();
+    expect(sentTemplates).toHaveLength(1);
+    const [skip] = await q<{ outcome: string }>(
+      `select s.outcome from journey_step_runs s join journey_enrollments e on e.id = s.enrollment_id where s.workspace_id = $1 and e.contact_id = $2 and s.node_id = 'n_send'`,
+      [sita],
+    );
+    expect(skip!.outcome).toBe('skipped_product_unavailable');
+    await setJourneyStatus(pool, as(), journeys.browse, 'paused');
   });
 });

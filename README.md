@@ -153,6 +153,7 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 | 63  | Command palette without a new dependency              | Doc 09 §4.2                                                                                                                                                                              | A native `<dialog>` with an ARIA combobox and listbox instead of cmdk: the dialog keeps focus inside and the page inert. The page list mirrors each page’s own permission check, so nobody is offered a page that answers "not found". Contacts reuse `listContacts`, so search and masking match the Audience page                                                                                                                                                                                             |
 | 64  | Home milestones from live data                        | Doc 09 H1, §7.1 M1/M2                                                                                                                                                                    | No onboarding state table: each step is derived from what exists (store, number, notice, journey, templates, a delivered message), so it can never disagree with the product. The wizard (A6) is not built; the checklist links to each settings page instead. Cart recovery = checkouts marked recovered over checkouts abandoned in the last 7 days                                                                                                                                                           |
 | 65  | COD-to-prepaid with test payment links                | FR-PBK-003, F-11C; spike S-5 (payment link mechanism) still open                                                                                                                         | Journeys create links through a built-in **test** provider (a page on the link domain that settles without money moving), behind the same `payment_links` rows a real gateway will fill; standalone timing (15 min after the order) only; discount at install (none = utility template, flat ₹ or % with cap = marketing template)                                                                                                                                                                              |
+| 66  | Browse abandonment for recognised shoppers only       | FR-PBK-005, doc 06 storefront events; Shopify web pixel extension not built                                                                                                              | Product views are used only for shoppers we can name (logged in with a Shopify customer id we already hold, or arrived from one of our tracked links in the last 7 days) and only when the store says they allowed tracking; product name and link come from synced products, never from pixel text; the test store simulates views until the pixel extension exists                                                                                                                                            |
 
 ## Contacts and consent notes
 
@@ -361,7 +362,7 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 
 ## Journey notes
 
-- Journeys → Set up a playbook (abandoned cart 1/2/3, COD confirmation, COD to prepaid). Setup can create the
+- Journeys → Set up a playbook (abandoned cart 1/2/3, browse abandonment, COD confirmation, COD to prepaid). Setup can create the
   playbook's WhatsApp templates from starter text and submit them; each message step is then mapped
   to one of the workspace's templates. A journey can only be turned on when every template is
   approved, quick-reply buttons match the reply step, and a WhatsApp number is connected.
@@ -423,6 +424,15 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 - The template's button is a tracked short link to the payment page. The worker needs `LINK_BASE_URL` (the link domain) to build payment URLs.
 - The journey page shows payment links created, paid, the amount collected and the discounts given. Webhook subscribers can receive `payment_link.paid`.
 - Not yet: real gateways (Razorpay/Cashfree/Shopify invoice), marking the order paid in Shopify, the “after the customer confirms” timing, and a thank-you message after payment.
+
+## Browse abandonment notes
+
+- **Browse abandonment** (`browse_abandonment`) starts when a recognised shopper views a product (`storefront.product_viewed`). One hour later it sends `browse_reminder` (marketing: “Hi {{1}}, still thinking about {{2}}?” with a **See it again** button that is a tracked link to `https://<shop domain>/products/<handle>`). Each person gets at most one browse reminder a week; a second view while the journey waits swaps in the newer product.
+- It stops when they add to cart or start a checkout (exit “They add to cart or start checkout”), when an abandoned-cart journey is already running for them (“Cart journey took over”), when they order within 2 days, or when the product is archived or deleted before the send (“Product no longer for sale”).
+- Events arrive at the ingress endpoint `POST /storefront/<workspace id>/events` (shown on Settings → Store). It accepts up to 25 events of `product_viewed`, `product_added_to_cart` and `checkout_started` in one 32 KB body, keeps only a fixed set of fields, drops events where the visitor declined tracking or cannot be identified, and queues the rest as `storefront_pixel` inbound events for the worker. Anything the browser sends is untrusted: product name, price and link are read from our synced products, and a view of a product we have not synced is ignored.
+- A visitor is identified by a Shopify customer id we already hold for a live contact, or by a click token from one of our tracked links in the last 7 days. Anonymous visitors are not stored.
+- The test store's **Logged-in customer views a product** and **They add it to their cart** events simulate the pixel (`app.ingest_test_storefront_event`) for a customer the store already knows.
+- Not yet: the Shopify web pixel extension that posts these events from real stores, per-store signing of storefront requests, and collection or search views.
 
 ## Opt-out confirmation notes
 

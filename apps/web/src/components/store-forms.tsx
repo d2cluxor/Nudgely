@@ -31,6 +31,8 @@ const KINDS = [
   { value: 'shipment', label: 'Their latest order ships or is delivered' },
   { value: 'cancel', label: 'Their latest order is cancelled' },
   { value: 'customer', label: 'Customer creates an account' },
+  { value: 'product_view', label: 'Logged-in customer views a product' },
+  { value: 'add_to_cart', label: 'They add it to their cart' },
   { value: 'uninstall', label: 'Merchant uninstalls the app' },
 ];
 

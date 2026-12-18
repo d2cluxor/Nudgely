@@ -1007,43 +1007,23 @@ values
  '[{"key": "welcome_offer", "channel": "whatsapp"}, {"key": "welcome_code_offer", "channel": "whatsapp"}, {"key": "welcome_bestsellers", "channel": "whatsapp"}, {"key": "welcome_reminder", "channel": "whatsapp"}, {"key": "welcome_reminder_code", "channel": "whatsapp"}, {"key": "email_welcome", "channel": "email"}]'::jsonb),
 
 ('browse_abandonment', 'Browse abandonment',
- 'Reminds a known contact about a product they viewed. Needs storefront pixel events.',
+ 'Reminds a known customer about a product they looked at, an hour later, at most once a week. Needs storefront tracking.',
  'cart_recovery', 'P1', 'product_viewed',
  $j${
  "schema_version": "1.0",
  "trigger": {
-  "type": "product_viewed",
-  "filters": {
-   "op": "and",
-   "rules": [
-    {
-     "field": "context.contact.identified",
-     "operator": "is_true"
-    }
-   ]
-  }
+  "type": "product_viewed"
  },
  "entry": {
-  "conditions": {
-   "op": "and",
-   "rules": [
-    {
-     "field": "contact.consent.marketing.whatsapp",
-     "operator": "eq",
-     "value": "granted"
-    }
-   ]
-  },
   "require_channel_reachable": [
-   "whatsapp",
-   "email"
+   "whatsapp"
   ]
  },
  "reentry": {
   "mode": "after_exit",
   "cooldown": "P7D",
   "on_retrigger_while_active": "update_context",
-  "entry_key": "browse:{{enrollment.contact_id}}:{{event.date}}"
+  "entry_key": "browse:{{enrollment.contact_id}}:{{event.product_id}}"
  },
  "goals": [
   {
@@ -1078,7 +1058,7 @@ values
    "id": "n_wait",
    "type": "wait_delay",
    "config": {
-    "duration": "PT2H"
+    "duration": "PT1H"
    }
   },
   {
@@ -1087,26 +1067,6 @@ values
    "label": "Still thinking about it?",
    "config": {
     "template_key": "browse_reminder",
-    "variables": {
-     "1": {
-      "source": "contact.first_name",
-      "default": "there"
-     },
-     "2": {
-      "source": "context.last_viewed_product.title"
-     },
-     "btn_url_suffix": {
-      "source": "context.last_viewed_product.url",
-      "transform": "short_link"
-     }
-    },
-    "fallback": {
-     "on": [
-      "not_whatsapp_user",
-      "no_consent_whatsapp"
-     ],
-     "send_email_template_key": "email_browse"
-    },
     "max_delay": "PT12H"
    }
   },
@@ -1134,11 +1094,11 @@ values
   "timezone_strategy": "contact",
   "respect_quiet_hours": true,
   "respect_frequency_caps": true,
-  "max_enrollment_age": "P2D",
+  "max_enrollment_age": "P1D",
   "conversion_window": "P1D"
  }
 }$j$::jsonb,
- '[{"key": "browse_reminder", "channel": "whatsapp"}, {"key": "email_browse", "channel": "email"}]'::jsonb),
+ '[{"key": "browse_reminder", "channel": "whatsapp"}]'::jsonb),
 
 ('order_status_updates', 'Order and shipping status',
  'Utility updates on fulfilment status changes (shipped, per parcel when an order ships in parts; out for delivery, sent 07:00-21:00; delivered).',
