@@ -13,6 +13,8 @@ import {
   attributeOrder,
   attributionReport,
   creditedOrders,
+  deliveryReport,
+  recordMessageStatus,
   getAttributionSettings,
   saveAttributionSettings,
   campaignResults,
@@ -246,6 +248,43 @@ describe.skipIf(!url)('clicks, attribution and replies against Postgres', () => 
     // The click shows on the message itself too (contact timeline).
     const [m] = (await pool.query<{ n: number }>(`select count(*)::int as n from messages where campaign_id = $1 and first_clicked_at is not null`, [campaignId])).rows;
     expect(m!.n).toBe(2);
+  });
+
+  it('reports delivery, failures and skips in plain English', async () => {
+    const msgs = (await pool.query<{ id: string; provider_message_id: string; contact_id: string; channel_account_id: string; template_id: string }>(
+      `select id, provider_message_id, contact_id, channel_account_id, template_id from messages where campaign_id = $1 order by provider_message_id`,
+      [campaignId],
+    )).rows;
+    const at = new Date();
+    await recordMessageStatus(pool, ws.workspaceId, { providerMessageId: msgs[0]!.provider_message_id, status: 'read', occurredAt: at });
+    await recordMessageStatus(pool, ws.workspaceId, { providerMessageId: msgs[1]!.provider_message_id, status: 'delivered', occurredAt: at });
+    await recordMessageStatus(pool, ws.workspaceId, { providerMessageId: msgs[2]!.provider_message_id, status: 'failed', occurredAt: at, errorCode: '131049' });
+    // A message the cap held back, and an order update interrupted mid-send.
+    const extra = (key: string, status: string, purpose: string, codes: { skip?: string; error?: string }) =>
+      pool.query(
+        `insert into messages (workspace_id, channel, channel_account_id, contact_id, purpose, template_id, campaign_id, idempotency_key, status, skip_reason, error_code)
+         values ($1, 'whatsapp', $2, $3, $4, $5, $6, $7, $8::message_status, $9, $10)`,
+        [ws.workspaceId, msgs[0]!.channel_account_id, msgs[0]!.contact_id, purpose, msgs[0]!.template_id, purpose === 'marketing' ? campaignId : null, `${run}:${key}`, status, codes.skip ?? null, codes.error ?? null],
+      );
+    await extra('cap', 'skipped', 'marketing', { skip: 'frequency_cap' });
+    await extra('cut', 'failed', 'transactional', { error: 'outcome_unknown' });
+
+    const r = await deliveryReport(pool, as('analyst'), { days: 30, group: 'template' });
+    expect(r.group).toBe('template');
+    expect(r.rows).toEqual([{ key: `template:${msgs[0]!.template_id}`, name: 'sale_link', sent: 3, delivered: 2, read: 1, clicked: 2, failed: 2, pending: 0 }]);
+    expect(r.failures.map((f) => [f.code, f.label, f.count, f.top])).toEqual([
+      ['131049', 'Not delivered by WhatsApp (marketing limit)', 1, [{ name: 'Diwali Sale — VIPs', count: 1 }]],
+      ['outcome_unknown', 'Interrupted while sending', 1, [{ name: 'Other (API and replies)', count: 1 }]],
+    ]);
+    expect(r.failures[0]!.fix).toMatch(/try again in a few days/);
+    expect(r.skips).toMatchObject([{ code: 'frequency_cap', label: 'Message limit reached', count: 1 }]);
+    const byPurpose = await deliveryReport(pool, as(), { group: 'purpose' });
+    expect(byPurpose.rows.map((x) => [x.name, x.sent, x.failed])).toEqual([
+      ['Marketing', 3, 1],
+      ['Order and account updates', 0, 1],
+    ]);
+    expect(byPurpose.totals).toMatchObject({ sent: 3, delivered: 2, read: 1, failed: 2 });
+    expect((await deliveryReport(pool, as(), { group: 'bad' })).group).toBe('template');
   });
 
   it('applies STOP and START keywords and stores replies', async () => {

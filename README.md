@@ -143,6 +143,7 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 | 53  | Welcome series shape                                  | F-11D: 3 messages (now, day 2, day 5) by default, optional merchant code, exit on order or continue; doc 08 §8.6 has one WhatsApp message and a day-3 email                              | Three WhatsApp messages by default (one on request); the code lives in `workspace_settings.welcome_code` and is quoted by separate templates (`welcome_code_offer`, `welcome_reminder_code`) chosen at setup, since a WhatsApp template cannot drop a sentence. Setup picks the variant once; the code can be changed later but not removed while quoted                                                                                                                                                        |
 | 54  | Attribution settings and recompute                    | Doc 14 §5.1/§6: window 1/3/7 days, message age 1–14 days, revenue `net` or `gross`, each change audited and backfilled over 90 days; doc 09 puts it in workspace settings (owner, admin) | Settings → Attribution (`workspace.settings.edit` to change, everyone with `workspace.settings.read` sees it). Revenue is order total or Shopify's `subtotal_price` (after discounts, without tax and shipping); refund-adjusted revenue, view-through and POS are not offered yet. A save that changes something bumps `settings_version`; the order queue then returns every non-cancelled, non-test order of the last 90 days computed before the change, newest first, and the page shows how many are left |
 | 55  | Analytics before rollups                              | Doc 09 §12.2 N2 and doc 14 §10 build reports on `daily_metrics`; raw drill-downs are limited to 90 days                                                                                  | The first Analytics page reads `messages` and `conversions` directly, for the last 7, 30 or 90 days, until rollups exist. Marketing messages only (others never get credit). Messages count by send time, orders by order time. Spend and ROI wait for message charges                                                                                                                                                                                                                                          |
+| 56  | One list of skip and failure reasons                  | Doc 09 §12.2 N3 asks for failure reasons with a suggested fix                                                                                                                            | `@nudgely/core` `skipInfo` / `failureInfo` hold every reason: our own skip reasons and error kinds, internal codes (interrupted send, missing details) and the common WhatsApp delivery-receipt codes [EXT-VERIFY against Meta's list]. Unknown codes still show readably. Journey skips are read from step runs, because no message exists for them                                                                                                                                                            |
 
 ## Contacts and consent notes
 
@@ -233,7 +234,13 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
   being recalculated. A row with orders opens the credited orders: buyer (phone masked without
   `contacts.read_pii`), the message and template clicked, how long before the order, and whether
   the click code was in the order's landing page or it was the buyer's last click. It reads live
-  tables (no daily rollups yet); spend, ROI, delivery and COD reports come later.
+  tables (no daily rollups yet); spend, ROI and COD reports come later.
+- **Analytics → Delivery and failures** covers every message type: sent, delivered, read and
+  clicked (as shares of sent and delivered) by template, campaign or journey, channel or message
+  type; then why messages failed and why others were never sent, each in plain English with what
+  to do about it and where it happened most. Skips include journey steps that stopped before a
+  message was made (no consent, message limit, quiet hours, missing details). The same labels
+  are used on campaign pages and contact timelines.
 - Fixed on the way: a message's `first_clicked_at` is now set when its first click is processed
   (030 fills it in for past clicks), so the contact timeline shows clicks too.
 - **Settings → Attribution** changes the click window (1, 3 or 7 days), the message age limit

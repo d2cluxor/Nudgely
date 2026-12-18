@@ -217,6 +217,14 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     const step1 = d.steps.find((s) => s.id === 'n_cart1')!;
     expect(step1).toMatchObject({ sent: 1, skipped: [{ reason: 'no_consent', count: 1 }] });
     expect(d.enrollments.find((e) => e.contactId === contacts.chitra!)!.contact).toContain('••');
+    // The delivery report counts the journey steps that stopped before a message was made
+    // (Chitra's first and second reminders).
+    const { deliveryReport } = await import('./analytics');
+    const skip = (await deliveryReport(pool, as('analyst'), { days: 7 })).skips.find((x) => x.code === 'no_consent')!;
+    const stepSkips = d.steps.flatMap((x) => x.skipped).filter((x) => x.reason === 'no_consent');
+    expect(skip).toMatchObject({ label: 'No consent', count: stepSkips.reduce((a, x) => a + x.count, 0) });
+    expect(skip.count).toBe(2);
+    expect(skip.top).toEqual([{ name: d.name, count: 2 }]);
 
     // Chitra replies STOP: her cart journey ends and she gets one confirmation.
     const { processInboundMessage } = await import('./replies');

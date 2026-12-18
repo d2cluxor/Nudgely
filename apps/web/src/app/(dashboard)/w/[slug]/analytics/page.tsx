@@ -3,10 +3,15 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { can } from '@nudgely/core';
 import {
+  DELIVERY_GROUPS,
   REPORT_GROUPS,
   REPORT_RANGES,
   attributionReport,
   creditedOrders,
+  deliveryReport,
+  type DeliveryGroup,
+  type DeliveryReport,
+  type ReasonRow,
   type ReportGroup,
   type ReportRow,
 } from '@nudgely/db';
@@ -35,6 +40,16 @@ const GROUP_LABEL: Record<ReportGroup, string> = {
   template: 'Template',
   channel: 'Channel',
 };
+const DELIVERY_GROUP_LABEL: Record<DeliveryGroup, string> = {
+  template: 'Template',
+  source: 'Campaign or journey',
+  channel: 'Channel',
+  purpose: 'Message type',
+};
+const tabCls = (on: boolean) =>
+  `inline-flex min-h-9 items-center rounded-md px-3 text-sm ${
+    on ? 'bg-primary text-primary-fg' : 'border border-border-input hover:bg-surface-2'
+  }`;
 const KIND_LABEL: Record<ReportRow['kind'], string> = {
   campaign: 'Campaign',
   journey: 'Journey',
@@ -56,18 +71,22 @@ export default async function AnalyticsPage({
   searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ days?: string; group?: string; row?: string }>;
+  searchParams: Promise<{ days?: string; group?: string; row?: string; view?: string }>;
 }) {
   const { slug } = await params;
   const sp = await searchParams;
   const { user, membership } = await requireMembership(slug);
   if (!can(membership.role, 'analytics.read')) notFound();
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
+  const W = `/w/${slug}`;
+  if (sp.view === 'delivery') {
+    const d = await deliveryReport(appPool(), actor, { days: sp.days, group: sp.group });
+    return <DeliveryView report={d} base={`${W}/analytics`} />;
+  }
   const report = await attributionReport(appPool(), actor, { days: sp.days, group: sp.group });
   const drill = sp.row
     ? await creditedOrders(appPool(), actor, { days: report.days, key: sp.row })
     : null;
-  const W = `/w/${slug}`;
   const href = (o: { days?: number; group?: string; row?: string | null }) => {
     const q = new URLSearchParams({
       days: String(o.days ?? report.days),
@@ -82,15 +101,12 @@ export default async function AnalyticsPage({
   const t = report.totals;
   const unattributed =
     report.store.revenue > 0 ? Math.max(0, 1 - t.revenue / report.store.revenue) : null;
-  const tabCls = (on: boolean) =>
-    `inline-flex min-h-9 items-center rounded-md px-3 text-sm ${
-      on ? 'bg-primary text-primary-fg' : 'border border-border-input hover:bg-surface-2'
-    }`;
 
   return (
     <>
       <TopBar title="Analytics" />
       <main className="space-y-6 p-4 lg:p-6">
+        <ViewTabs current="revenue" base={`${W}/analytics`} days={report.days} />
         <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
           <nav aria-label="Date range" className="flex gap-2">
             {REPORT_RANGES.map((d) => (
@@ -355,6 +371,268 @@ export default async function AnalyticsPage({
             </p>
           </section>
         ) : null}
+      </main>
+    </>
+  );
+}
+
+function ViewTabs({
+  current,
+  base,
+  days,
+}: {
+  current: 'revenue' | 'delivery';
+  base: string;
+  days: number;
+}) {
+  const views = [
+    { id: 'revenue', label: 'Revenue', href: `${base}?days=${days}` },
+    { id: 'delivery', label: 'Delivery and failures', href: `${base}?view=delivery&days=${days}` },
+  ] as const;
+  return (
+    <nav aria-label="Report" className="flex gap-1 border-b border-border">
+      {views.map((v) => (
+        <Link
+          key={v.id}
+          href={v.href}
+          aria-current={v.id === current ? 'page' : undefined}
+          className={`-mb-px inline-flex min-h-10 items-center border-b-2 px-3 text-sm ${
+            v.id === current
+              ? 'border-primary font-medium'
+              : 'border-transparent text-fg-muted hover:text-fg'
+          }`}
+        >
+          {v.label}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
+function ReasonTable({ title, rows, empty }: { title: string; rows: ReasonRow[]; empty: string }) {
+  const id = title.toLowerCase().replace(/[^a-z]+/g, '-');
+  return (
+    <section aria-labelledby={id} className="space-y-3">
+      <h2 id={id} className="font-semibold">
+        {title}
+      </h2>
+      {rows.length ? (
+        <div className="overflow-x-auto rounded-lg border border-border bg-surface">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-border text-fg-muted">
+              <tr>
+                <th scope="col" className="px-4 py-2 font-medium">
+                  Reason
+                </th>
+                <th scope="col" className="px-4 py-2 text-right font-medium">
+                  Messages
+                </th>
+                <th scope="col" className="px-4 py-2 font-medium">
+                  What to do
+                </th>
+                <th scope="col" className="px-4 py-2 font-medium">
+                  Mostly in
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {rows.map((r) => (
+                <tr key={r.code} className="align-top">
+                  <th scope="row" className="px-4 py-2 font-normal">
+                    {r.label}
+                    <span className="block font-mono text-xs text-fg-muted">{r.code}</span>
+                  </th>
+                  <td className="px-4 py-2 text-right tabular-nums">{num(r.count)}</td>
+                  <td className="max-w-md px-4 py-2 text-fg-muted">{r.fix || '—'}</td>
+                  <td className="px-4 py-2 text-fg-muted">
+                    {r.top.map((x) => `${x.name} (${num(x.count)})`).join(', ')}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="rounded-lg border border-border bg-surface p-5 text-sm text-fg-muted">
+          {empty}
+        </p>
+      )}
+    </section>
+  );
+}
+
+// Doc 09 §12.2 N3: the funnel for every message, then failures and skips with what to do.
+function DeliveryView({ report, base }: { report: DeliveryReport; base: string }) {
+  const href = (o: { days?: number; group?: string }) =>
+    `${base}?${new URLSearchParams({
+      view: 'delivery',
+      days: String(o.days ?? report.days),
+      group: o.group ?? report.group,
+    }).toString()}`;
+  const t = report.totals;
+  const skipped = report.skips.reduce((a, x) => a + x.count, 0);
+  const tiles = [
+    {
+      label: 'Sent',
+      value: num(t.sent),
+      note: t.pending ? `${num(t.pending)} still sending` : 'Accepted by WhatsApp',
+    },
+    {
+      label: 'Delivered',
+      value: pct(t.delivered, t.sent),
+      note: `${num(t.delivered)} of ${num(t.sent)} sent`,
+    },
+    { label: 'Read', value: pct(t.read, t.delivered), note: `${num(t.read)} of delivered` },
+    {
+      label: 'Clicked',
+      value: pct(t.clicked, t.delivered),
+      note: `${num(t.clicked)} of delivered`,
+    },
+    { label: 'Failed', value: num(t.failed), note: 'Did not arrive; see below' },
+    { label: 'Not sent', value: num(skipped), note: 'Held back by a rule; see below' },
+  ];
+  return (
+    <>
+      <TopBar title="Analytics" />
+      <main className="space-y-6 p-4 lg:p-6">
+        <ViewTabs current="delivery" base={base} days={report.days} />
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+          <nav aria-label="Date range" className="flex gap-2">
+            {REPORT_RANGES.map((d) => (
+              <Link
+                key={d}
+                href={href({ days: d })}
+                aria-current={d === report.days ? 'page' : undefined}
+                className={tabCls(d === report.days)}
+              >
+                Last {d} days
+              </Link>
+            ))}
+          </nav>
+          <p className="text-sm text-fg-muted">
+            Live data, as of {timeFmt.format(report.generatedAt)} IST. All message types.
+          </p>
+        </div>
+
+        <section aria-labelledby="dkpi-title">
+          <h2 id="dkpi-title" className="sr-only">
+            Totals
+          </h2>
+          <dl className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            {tiles.map((x) => (
+              <div key={x.label} className="rounded-lg border border-border bg-surface p-4">
+                <dt className="text-sm text-fg-muted">{x.label}</dt>
+                <dd className="mt-1 text-2xl font-semibold tabular-nums">{x.value}</dd>
+                <dd className="mt-1 text-xs text-fg-muted">{x.note}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+
+        <section aria-labelledby="funnel-title" className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 id="funnel-title" className="font-semibold">
+              Delivery by {DELIVERY_GROUP_LABEL[report.group].toLowerCase()}
+            </h2>
+            <nav aria-label="Group by" className="flex gap-2">
+              {DELIVERY_GROUPS.map((g) => (
+                <Link
+                  key={g}
+                  href={href({ group: g })}
+                  aria-current={g === report.group ? 'page' : undefined}
+                  className={tabCls(g === report.group)}
+                >
+                  {DELIVERY_GROUP_LABEL[g]}
+                </Link>
+              ))}
+            </nav>
+          </div>
+          {report.rows.length ? (
+            <div className="overflow-x-auto rounded-lg border border-border bg-surface">
+              <table className="w-full text-left text-sm">
+                <caption className="sr-only">
+                  Messages of the last {report.days} days from sent to clicked.
+                </caption>
+                <thead className="border-b border-border text-fg-muted">
+                  <tr>
+                    <th scope="col" className="px-4 py-2 font-medium">
+                      {DELIVERY_GROUP_LABEL[report.group]}
+                    </th>
+                    {['Sent', 'Delivered', 'Read', 'Clicked', 'Failed'].map((h) => (
+                      <th key={h} scope="col" className="px-4 py-2 text-right font-medium">
+                        {h}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {[...report.rows, null].map((r) => {
+                    const x = r ?? { key: 'total', name: 'Total', ...t };
+                    return (
+                      <tr
+                        key={x.key}
+                        className={r ? undefined : 'border-t border-border font-medium'}
+                      >
+                        <th scope="row" className={`px-4 py-2 ${r ? 'font-normal' : ''}`}>
+                          {x.name}
+                        </th>
+                        <td className="px-4 py-2 text-right tabular-nums">{num(x.sent)}</td>
+                        <td className="px-4 py-2 text-right tabular-nums">
+                          {num(x.delivered)}
+                          <span className="ml-1 text-xs text-fg-muted">
+                            {pct(x.delivered, x.sent)}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2 text-right tabular-nums">
+                          {num(x.read)}
+                          <span className="ml-1 text-xs text-fg-muted">
+                            {pct(x.read, x.delivered)}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2 text-right tabular-nums">
+                          {num(x.clicked)}
+                          <span className="ml-1 text-xs text-fg-muted">
+                            {pct(x.clicked, x.delivered)}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2 text-right tabular-nums">{num(x.failed)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="rounded-lg border border-border bg-surface p-5 text-sm text-fg-muted">
+              Nothing sent in this period yet.
+            </p>
+          )}
+          <ul className="list-disc space-y-1 pl-5 text-xs text-fg-muted">
+            <li>
+              Delivered is a share of sent; read and clicked are shares of delivered. Read is a
+              lower bound: people can turn read receipts off.
+            </li>
+            <li>
+              Clicks count only messages with a tracked link, so templates without one show 0.
+            </li>
+          </ul>
+        </section>
+
+        <ReasonTable
+          title="Why messages failed"
+          rows={report.failures}
+          empty="No failed messages in this period."
+        />
+        <ReasonTable
+          title="Why messages were not sent"
+          rows={report.skips}
+          empty="Nothing was held back in this period."
+        />
+        <p className="text-xs text-fg-muted">
+          Not sent means a rule stopped the message before it went out (consent, opt-outs, the
+          message limit, quiet hours and so on), so it cost nothing. Failed means WhatsApp did not
+          deliver a message we sent or tried to send.
+        </p>
       </main>
     </>
   );

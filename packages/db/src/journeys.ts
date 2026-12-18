@@ -38,6 +38,7 @@ import {
   type TemplateDraft,
   type WaitChoice,
   type WorkspaceRole,
+  skipInfo,
 } from '@nudgely/core';
 import { approvedTemplate, messagingPolicies, type SendOutcome, type SendRequest } from './campaigns';
 import { createTemplate, saveTemplate } from './templates';
@@ -789,22 +790,7 @@ export interface JourneyDetail {
   welcomeCode: { code: string | null } | null;
 }
 
-const SKIP_LABELS: Record<string, string> = {
-  no_consent: 'No consent',
-  suppressed: 'Opted out',
-  invalid_recipient: 'No WhatsApp number',
-  frequency_cap: 'Message limit reached',
-  quiet_hours: 'Quiet hours',
-  max_delay: 'Too late after quiet hours',
-  template_not_approved: 'Template not approved',
-  channel_paused: 'No WhatsApp number connected',
-  outside_session_window: 'No recent reply (24-hour window)',
-  missing_variable: 'Missing details for the message',
-  not_available: 'Not available yet',
-  no_order: 'No order',
-  already_delivered: 'Already delivered',
-};
-export const skipLabel = (r: string) => SKIP_LABELS[r] ?? r.replace(/_/g, ' ');
+export const skipLabel = (r: string) => skipInfo(r).label;
 
 const EXIT_LABELS: Record<string, string> = {
   completed: 'Reached the end',

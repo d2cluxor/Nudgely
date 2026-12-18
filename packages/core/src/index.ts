@@ -12,3 +12,4 @@ export * from './replies';
 export * from './shopify';
 export * from './journeys';
 export * from './webhooks';
+export * from './delivery';

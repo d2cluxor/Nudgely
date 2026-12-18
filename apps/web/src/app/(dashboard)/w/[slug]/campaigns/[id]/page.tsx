@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
-import { can } from '@nudgely/core';
+import { can, failureInfo, skipInfo } from '@nudgely/core';
 import {
   campaignOptions,
   campaignResults,
@@ -36,22 +36,6 @@ const timeFmt = new Intl.DateTimeFormat('en-IN', {
 });
 const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' });
 const num = (n: number) => n.toLocaleString('en-IN');
-
-const SKIP_LABEL: Record<string, string> = {
-  no_consent: 'No WhatsApp consent',
-  suppressed: 'Opted out or blocked',
-  invalid_recipient: 'No valid phone number',
-  frequency_cap: 'Frequency cap reached',
-  quiet_hours: 'Quiet hours',
-  template_not_approved: 'Template no longer approved',
-  channel_paused: 'WhatsApp number paused',
-  insufficient_balance: 'Insufficient balance',
-  journey_inactive: 'Journey inactive',
-};
-const FAIL_LABEL: Record<string, string> = {
-  invalid_recipient: 'Not on WhatsApp or invalid number',
-  outcome_unknown: 'Interrupted — outcome unknown, not retried',
-};
 
 export default async function CampaignPage({
   params,
@@ -326,7 +310,7 @@ function Progress({ run }: { run: RunProgress }) {
               <ul className="mt-1 space-y-0.5 text-fg-muted">
                 {Object.entries(run.skipped).map(([k, n]) => (
                   <li key={k}>
-                    {SKIP_LABEL[k] ?? k}: {num(n)}
+                    {skipInfo(k).label}: {num(n)}
                   </li>
                 ))}
               </ul>
@@ -338,7 +322,7 @@ function Progress({ run }: { run: RunProgress }) {
               <ul className="mt-1 space-y-0.5 text-fg-muted">
                 {Object.entries(run.failedBy).map(([k, n]) => (
                   <li key={k}>
-                    {FAIL_LABEL[k] ?? k}: {num(n)}
+                    {failureInfo(k).label}: {num(n)}
                   </li>
                 ))}
               </ul>
