@@ -26,3 +26,4 @@ export * from './erasure';
 export * from './data-access';
 export * from './notifications';
 export * from './health';
+export * from './search';
