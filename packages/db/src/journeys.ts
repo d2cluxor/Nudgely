@@ -593,6 +593,22 @@ const SKIP_LABELS: Record<string, string> = {
 };
 export const skipLabel = (r: string) => SKIP_LABELS[r] ?? r.replace(/_/g, ' ');
 
+const EXIT_LABELS: Record<string, string> = {
+  completed: 'Reached the end',
+  sequence_completed: 'Reached the end',
+  expired: 'Took too long',
+  invalid_definition: 'Journey error',
+  opted_out: 'Opted out',
+  handled_manually: 'Handled by the team',
+  journey_inactive: 'Journey turned off',
+};
+/** Why an enrollment ended, for people. */
+export function exitLabel(reason: string | null): string {
+  if (!reason) return '';
+  if (reason.startsWith('goal:')) return 'Goal reached';
+  return EXIT_LABELS[reason] ?? reason.replace(/_/g, ' ');
+}
+
 function stepSummary(n: JourneyNode, templateNames: Map<string, string>): string {
   const c = n.config;
   switch (n.type) {

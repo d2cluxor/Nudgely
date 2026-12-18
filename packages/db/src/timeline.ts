@@ -1,0 +1,241 @@
+import { assertCan, can, type WorkspaceRole } from '@nudgely/core';
+import { exitLabel, skipLabel } from './journeys';
+import { withWorkspace, type Pool } from './with-workspace';
+
+/**
+ * One contact's activity, newest first (doc 09 §5.4 contact detail: "message timeline"):
+ * messages we sent (template or reply, with delivery, read, click and failure), messages they
+ * sent, journeys they entered or left, and orders. Support reads it to answer "did they get the
+ * COD message?" without asking engineering.
+ *
+ * What the customer typed is personal data: it is shown only with `contacts.read_pii`.
+ * Button taps show the button's text (ours), keyword replies the keyword.
+ */
+export type TimelineItem =
+  | {
+      kind: 'sent';
+      id: string;
+      at: Date;
+      channel: string;
+      status: string;
+      /** Template name, or null for a free-form reply. */
+      template: string | null;
+      text: string | null;
+      buttons: string[];
+      source: { type: 'campaign' | 'journey' | 'auto_reply' | 'other'; id: string | null; name: string | null };
+      deliveredAt: Date | null;
+      readAt: Date | null;
+      clickedAt: Date | null;
+      problem: string | null;
+    }
+  | {
+      kind: 'received';
+      id: string;
+      at: Date;
+      intent: string;
+      /** Null when hidden (no PII permission) or not text. */
+      text: string | null;
+      hidden: boolean;
+      button: string | null;
+      keyword: string | null;
+      journey: { id: string; name: string; choice: string } | null;
+    }
+  | { kind: 'journey_started'; id: string; at: Date; journeyId: string; journey: string }
+  | { kind: 'journey_ended'; id: string; at: Date; journeyId: string; journey: string; status: string; reason: string }
+  | { kind: 'cod_decision'; id: string; at: Date; orderId: string; number: string | null; decision: 'confirmed' | 'cancelled' }
+  | { kind: 'order'; id: string; at: Date; number: string | null; total: string; currency: string; payment: string; codStatus: string; test: boolean };
+
+export interface Timeline {
+  items: TimelineItem[];
+  /** Pass as `before` for the next (older) page; null when there is no more. */
+  nextBefore: string | null;
+}
+
+const isUuid = (v: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+
+const VAR_RE = /\{\{(\d+)\}\}/g;
+/** The template body with this message's values filled in. */
+export function renderedBody(components: unknown, rendered: Record<string, unknown>): string | null {
+  const body = Array.isArray(components)
+    ? (components as Array<{ type?: string; text?: string }>).find((c) => c.type?.toUpperCase() === 'BODY')?.text
+    : undefined;
+  if (!body) return null;
+  const comps = Array.isArray(rendered.components) ? (rendered.components as Array<{ type?: string; parameters?: Array<{ text?: string }> }>) : [];
+  const params = comps.find((c) => c.type === 'body')?.parameters ?? [];
+  return body.replace(VAR_RE, (m, n: string) => params[Number(n) - 1]?.text ?? m);
+}
+
+const PROBLEM: Record<string, string> = {
+  failed: 'Not delivered',
+  cancelled: 'Cancelled before sending',
+  suppressed: 'Not sent',
+};
+
+export async function contactTimeline(
+  pool: Pool,
+  actor: { workspaceId: string; userId: string; role: WorkspaceRole },
+  contactId: string,
+  opts: { before?: string | null; limit?: number } = {},
+): Promise<Timeline> {
+  assertCan(actor.role, 'contacts.read');
+  if (!isUuid(contactId)) return { items: [], nextBefore: null };
+  const limit = Math.min(Math.max(opts.limit ?? 40, 1), 200);
+  const before = opts.before && !Number.isNaN(Date.parse(opts.before)) ? new Date(opts.before) : new Date('9999-12-31T00:00:00Z');
+  const pii = can(actor.role, 'contacts.read_pii');
+  const orders = can(actor.role, 'stores.read');
+
+  return withWorkspace(pool, { workspaceId: actor.workspaceId, userId: actor.userId, actorType: 'user' }, async (db) => {
+    const args = [contactId, before, limit + 1];
+    const [sent, received, journeys, orderRows, decisions] = await Promise.all([
+      db.query<{
+        id: string; at: Date; channel: string; status: string; rendered: Record<string, unknown>; components: unknown;
+        template: string | null; campaign_id: string | null; campaign: string | null; journey_id: string | null; journey: string | null;
+        idempotency_key: string | null; delivered_at: Date | null; read_at: Date | null; first_clicked_at: Date | null;
+        skip_reason: string | null; error_message: string | null;
+      }>(
+        `select m.id, coalesce(m.sent_at, m.created_at) as at, m.channel::text, m.status::text, m.rendered,
+                v.components, t.name as template, m.campaign_id, c.name as campaign, m.journey_id, j.name as journey,
+                m.idempotency_key, m.delivered_at, m.read_at, m.first_clicked_at, m.skip_reason, m.error_message
+           from messages m
+           left join template_versions v on v.id = m.template_version_id
+           left join templates t on t.id = m.template_id
+           left join campaigns c on c.id = m.campaign_id
+           left join journeys j on j.id = m.journey_id
+          where m.contact_id = $1 and coalesce(m.sent_at, m.created_at) < $2
+          order by 2 desc limit $3`,
+        args,
+      ),
+      db.query<{ id: string; at: Date; intent: string; message_type: string; body: string | null; payload: Record<string, unknown>; journey: string | null }>(
+        `select i.id, i.received_at as at, i.intent, i.message_type, i.body, i.payload, j.name as journey
+           from inbound_messages i
+           left join journey_enrollments e on e.id = nullif(i.payload->>'journey_enrollment_id', '')::uuid
+           left join journeys j on j.id = e.journey_id
+          where i.contact_id = $1 and i.received_at < $2
+          order by i.received_at desc limit $3`,
+        args,
+      ),
+      db.query<{ id: string; at: Date; ended: boolean; journey_id: string; journey: string; status: string; exit_reason: string | null }>(
+        `select * from (
+           select e.id, e.entered_at as at, false as ended, e.journey_id, j.name as journey, e.status, e.exit_reason
+             from journey_enrollments e join journeys j on j.id = e.journey_id
+            where e.contact_id = $1 and e.entered_at < $2
+           union all
+           select e.id, e.exited_at, true, e.journey_id, j.name, e.status, e.exit_reason
+             from journey_enrollments e join journeys j on j.id = e.journey_id
+            where e.contact_id = $1 and e.exited_at is not null and e.exited_at < $2
+         ) x order by at desc limit $3`,
+        args,
+      ),
+      orders
+        ? db.query<{ id: string; at: Date; order_number: string | null; total: string; currency: string; payment_method: string; cod_status: string; is_test: boolean }>(
+            `select id, placed_at as at, order_number, total::text, currency, payment_method::text, cod_status::text, is_test
+               from orders where contact_id = $1 and placed_at < $2 order by placed_at desc limit $3`,
+            args,
+          )
+        : Promise.resolve({ rows: [] as never[] }),
+      // A COD decision made by a member (Store → COD orders); the customer's own answers are replies.
+      db.query<{ id: string; at: Date; order_id: string; order_number: string | null; state: string }>(
+        `select d.id, d.occurred_at as at, d.aggregate_id as order_id, o.order_number, d.payload->>'state' as state
+           from domain_events d left join orders o on o.id = d.aggregate_id
+          where d.workspace_id = app.current_workspace_id() and d.event_type = 'cod_confirmation.state_changed'
+            and d.contact_id = $1 and d.occurred_at < $2 and d.payload->>'actor' = 'member'
+          order by d.occurred_at desc limit $3`,
+        args,
+      ),
+    ]);
+
+    const items: TimelineItem[] = [
+      ...sent.rows.map((m): TimelineItem => {
+        const auto = m.idempotency_key?.startsWith('auto:') ?? false;
+        const session = !m.template;
+        const problem =
+          m.status === 'failed'
+            ? m.error_message
+              ? `Not delivered: ${m.error_message.slice(0, 160)}`
+              : PROBLEM.failed!
+            : m.skip_reason
+              ? `Not sent: ${skipLabel(m.skip_reason)}`
+              : (PROBLEM[m.status] ?? null);
+        return {
+          kind: 'sent',
+          id: m.id,
+          at: m.at,
+          channel: m.channel,
+          status: m.status,
+          template: m.template,
+          text: session ? ((m.rendered.text as string | undefined) ?? null) : renderedBody(m.components, m.rendered),
+          buttons: Array.isArray(m.rendered.buttons) ? (m.rendered.buttons as Array<{ text?: string }>).map((b) => String(b.text ?? '')).filter(Boolean) : [],
+          source: m.campaign_id
+            ? { type: 'campaign', id: m.campaign_id, name: m.campaign }
+            : m.journey_id
+              ? { type: 'journey', id: m.journey_id, name: m.journey }
+              : auto
+                ? { type: 'auto_reply', id: null, name: null }
+                : { type: 'other', id: null, name: null },
+          deliveredAt: m.delivered_at,
+          readAt: m.read_at,
+          clickedAt: m.first_clicked_at,
+          problem,
+        };
+      }),
+      ...received.rows.map((r): TimelineItem => {
+        const button = (r.payload.button_payload as string | undefined) ?? null;
+        const isButton = r.intent === 'button_reply' || r.intent === 'quick_reply';
+        const keyword = (r.payload.keyword as string | undefined) ?? null;
+        const typed = !isButton && !keyword;
+        return {
+          kind: 'received',
+          id: r.id,
+          at: r.at,
+          intent: r.intent,
+          text: typed ? (pii ? r.body : null) : (r.body ?? button),
+          hidden: typed && !pii && Boolean(r.body),
+          button: isButton ? (r.body ?? button) : null,
+          keyword,
+          journey: r.payload.journey_enrollment_id
+            ? { id: String(r.payload.journey_enrollment_id), name: r.journey ?? 'Journey', choice: String(r.payload.choice ?? '') }
+            : null,
+        };
+      }),
+      ...journeys.rows.map(
+        (e): TimelineItem =>
+          e.ended
+            ? { kind: 'journey_ended', id: `${e.id}:end`, at: e.at, journeyId: e.journey_id, journey: e.journey, status: e.status, reason: exitLabel(e.exit_reason) || e.status }
+            : { kind: 'journey_started', id: `${e.id}:start`, at: e.at, journeyId: e.journey_id, journey: e.journey },
+      ),
+      ...decisions.rows.map(
+        (d): TimelineItem => ({
+          kind: 'cod_decision',
+          id: d.id,
+          at: d.at,
+          orderId: d.order_id,
+          number: d.order_number,
+          decision: d.state === 'manually_confirmed' ? 'confirmed' : 'cancelled',
+        }),
+      ),
+      ...orderRows.rows.map(
+        (o): TimelineItem => ({
+          kind: 'order',
+          id: o.id,
+          at: o.at,
+          number: o.order_number,
+          total: o.total,
+          currency: o.currency,
+          payment: o.payment_method,
+          codStatus: o.cod_status,
+          test: o.is_test,
+        }),
+      ),
+    ].sort((a, b) => b.at.getTime() - a.at.getTime() || a.id.localeCompare(b.id));
+
+    // Every source was cut at limit+1 rows, so the first `limit` merged items are complete.
+    if (items.length <= limit) return { items, nextBefore: null };
+    // Timestamps are compared to the millisecond. Items in the last millisecond of this page
+    // move to the next page, whose cursor (`< cut + 1 ms`) includes all of them.
+    const cut = items[limit - 1]!.at.getTime();
+    const page = items.slice(0, limit).filter((x) => x.at.getTime() > cut);
+    if (!page.length) return { items: items.slice(0, limit), nextBefore: new Date(cut).toISOString() };
+    const nextBefore = new Date(cut + 1).toISOString();
+    return { items: page, nextBefore };
+  });
+}

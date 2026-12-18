@@ -3,9 +3,10 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft, Download, TriangleAlert } from 'lucide-react';
 import { can } from '@nudgely/core';
-import { getContact, listContactOrders } from '@nudgely/db';
+import { contactTimeline, getContact, listContactOrders } from '@nudgely/db';
 import { changeConsentAction } from '@/app/contact-actions';
 import { ConsentChangeForm } from '@/components/contact-forms';
+import { ContactTimeline } from '@/components/contact-timeline';
 import { ConsentBadge } from '@/components/status-badge';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
@@ -61,10 +62,10 @@ export default async function ContactPage({
   searchParams,
 }: {
   params: Promise<{ slug: string; contactId: string }>;
-  searchParams: Promise<{ notice?: string }>;
+  searchParams: Promise<{ notice?: string; before?: string }>;
 }) {
   const { slug, contactId } = await params;
-  const { notice } = await searchParams;
+  const { notice, before } = await searchParams;
   const { user, membership } = await requireMembership(slug);
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
   const contact = await getContact(appPool(), actor, contactId);
@@ -72,6 +73,7 @@ export default async function ContactPage({
   const orders = can(membership.role, 'stores.read')
     ? await listContactOrders(appPool(), actor, contactId, 10)
     : [];
+  const timeline = await contactTimeline(appPool(), actor, contactId, { before, limit: 40 });
 
   const name = [contact.firstName, contact.lastName].filter(Boolean).join(' ') || 'Unnamed contact';
   const canGrant = can(membership.role, 'consents.opt_in');
@@ -230,6 +232,25 @@ export default async function ContactPage({
             </ul>
           </section>
         ) : null}
+
+        <section aria-labelledby="activity-title" id="activity">
+          <h2 id="activity-title" className="text-h3 font-semibold">
+            Activity
+          </h2>
+          <p className="text-sm text-fg-muted">
+            Messages, replies, journeys and orders, newest first. Times are IST.
+          </p>
+          <ContactTimeline
+            items={timeline.items}
+            slug={slug}
+            olderHref={
+              timeline.nextBefore
+                ? `/w/${slug}/audience/${contact.id}?before=${encodeURIComponent(timeline.nextBefore)}#activity`
+                : null
+            }
+            newestHref={before ? `/w/${slug}/audience/${contact.id}#activity` : null}
+          />
+        </section>
 
         <section aria-labelledby="history-title">
           <h2 id="history-title" className="text-h3 font-semibold">

@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { can } from '@nudgely/core';
-import { getJourney, skipLabel } from '@nudgely/db';
+import { exitLabel, getJourney, skipLabel } from '@nudgely/db';
 import { setJourneyStatusAction } from '@/app/journey-actions';
 import { AutoRefresh } from '@/components/campaign-forms';
 import { ActionButton } from '@/components/forms';
@@ -30,19 +30,6 @@ const OUTCOME_LABELS: Record<string, string> = {
 };
 const outcomeLabel = (o: string) =>
   OUTCOME_LABELS[o] ?? (o.startsWith('tag:') ? `Tagged ${o.slice(4)}` : o.replace(/_/g, ' '));
-
-function exitLabel(reason: string | null): string {
-  if (!reason) return '';
-  if (reason.startsWith('goal:')) return 'Goal reached';
-  return (
-    {
-      completed: 'Reached the end',
-      sequence_completed: 'Reached the end',
-      expired: 'Took too long',
-      invalid_definition: 'Journey error',
-    }[reason] ?? reason.replace(/_/g, ' ')
-  );
-}
 
 export default async function JourneyPage({
   params,
