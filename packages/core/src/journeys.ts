@@ -144,7 +144,14 @@ export const EVENT_GOALS: Record<string, { event: string; name?: string }[]> = {
     { event: 'order_cancelled' },
   ],
   'checkout.recovered': [{ event: 'checkout_completed' }],
+  'payment_link.paid': [{ event: 'payment_link_paid' }],
 };
+
+/** Waits that end on a business event rather than a customer's reply: ports "event" and "timeout". */
+export const EVENT_WAITS = ['payment_link_paid'] as const;
+export const isEventWait = (n: JourneyNode): boolean =>
+  n.type === 'wait_until_event' &&
+  (EVENT_WAITS as readonly string[]).includes(String(n.config.event ?? ''));
 
 // ---------------------------------------------------------------------------
 // Durations
@@ -244,6 +251,7 @@ const FIELD_LABELS: Record<string, string> = {
   'event.shipment_status': 'Parcel status',
   'workspace.settings.cod_to_prepaid_after_confirm': 'Prepaid offers after COD confirmation',
   'workspace.settings.prepaid_incentive_enabled': 'Prepaid incentive',
+  'workspace.settings.prepaid_discount_kind': 'Discount for paying online',
   'contact.orders_count': 'Orders placed',
 };
 
@@ -316,6 +324,7 @@ function requiredPorts(n: JourneyNode): string[] {
     case 'condition':
       return ['true', 'false'];
     case 'wait_until_event': {
+      if (isEventWait(n)) return ['event', 'timeout'];
       const choices = Array.isArray(n.config.choices) ? (n.config.choices as WaitChoice[]) : [];
       return [...choices.map((c) => `choice:${c.id}`), 'timeout'];
     }
@@ -366,9 +375,10 @@ export function validateDefinition(def: JourneyDefinition): DefinitionProblem[] 
         p.push({ nodeId: n.id, message: 'The reply wait has no valid timeout.' });
       const choices = n.config.choices;
       if (
-        !Array.isArray(choices) ||
-        !choices.length ||
-        choices.some((c: WaitChoice) => !c?.id || !/^[a-z0-9_]{1,24}$/.test(c.id))
+        !isEventWait(n) &&
+        (!Array.isArray(choices) ||
+          !choices.length ||
+          choices.some((c: WaitChoice) => !c?.id || !/^[a-z0-9_]{1,24}$/.test(c.id)))
       )
         p.push({ nodeId: n.id, message: 'The reply wait needs choices.' });
     }

@@ -48,7 +48,7 @@ export interface SlotView {
   buttons: string[];
   suggestedTemplateId: string | null;
   defaultText: string;
-  needs: Array<'three' | 'code' | 'no_code'>;
+  needs: Array<'three' | 'code' | 'no_code' | 'offer' | 'plain'>;
 }
 export interface TemplateView {
   id: string;
@@ -104,6 +104,115 @@ export function WelcomeCodeForm({ action, code }: { action: Action; code: string
   );
 }
 
+export interface PrepaidView {
+  kind: 'none' | 'flat' | 'percent';
+  value: number | null;
+  cap: number | null;
+}
+
+/** Discount amount fields: rupees for a flat discount, percent and an optional cap otherwise. */
+function DiscountFields({
+  kind,
+  value,
+  cap,
+  idPrefix,
+}: {
+  kind: PrepaidView['kind'];
+  value: string;
+  cap: string;
+  idPrefix: string;
+}) {
+  if (kind === 'none') return null;
+  return (
+    <div className="flex flex-wrap gap-4">
+      <div>
+        <label htmlFor={`${idPrefix}-value`} className="block text-sm font-medium">
+          {kind === 'flat' ? 'Discount (₹)' : 'Discount (%)'}
+        </label>
+        <input
+          id={`${idPrefix}-value`}
+          name="prepaidValue"
+          type="number"
+          inputMode="numeric"
+          required
+          min={1}
+          max={kind === 'flat' ? 100000 : 50}
+          step={1}
+          defaultValue={value}
+          className={`${inputCls} w-36`}
+        />
+      </div>
+      {kind === 'percent' ? (
+        <div>
+          <label htmlFor={`${idPrefix}-cap`} className="block text-sm font-medium">
+            Up to (₹) <span className="font-normal text-fg-muted">(optional)</span>
+          </label>
+          <input
+            id={`${idPrefix}-cap`}
+            name="prepaidCap"
+            type="number"
+            inputMode="numeric"
+            min={1}
+            step={1}
+            defaultValue={cap}
+            className={`${inputCls} w-36`}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function PrepaidDiscountForm({ action, current }: { action: Action; current: PrepaidView }) {
+  const [state, formAction, pending] = useActionState(action, {});
+  const [kind, setKind] = useState<PrepaidView['kind']>(
+    (state.values?.prepaidKind as PrepaidView['kind'] | undefined) ?? current.kind,
+  );
+  return (
+    <form action={formAction} className="space-y-3">
+      <fieldset>
+        <legend className="sr-only">Kind of discount</legend>
+        <div className="flex flex-wrap gap-4 text-sm">
+          {(['flat', 'percent'] as const).map((k) => (
+            <label key={k} className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="prepaidKind"
+                value={k}
+                checked={kind === k}
+                onChange={() => setKind(k)}
+              />
+              {k === 'flat' ? 'Fixed amount' : 'Percentage'}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <DiscountFields
+        key={kind}
+        kind={kind}
+        idPrefix="pd"
+        value={
+          state.values?.prepaidValue ?? (kind === current.kind ? String(current.value ?? '') : '')
+        }
+        cap={state.values?.prepaidCap ?? (kind === current.kind ? String(current.cap ?? '') : '')}
+      />
+      <button
+        type="submit"
+        disabled={pending}
+        className="min-h-11 rounded-md border border-border-input px-4 font-medium hover:bg-surface-2 disabled:opacity-60"
+      >
+        {pending ? 'Saving…' : 'Save discount'}
+      </button>
+      <ErrorText state={state} />
+      {state.ok ? (
+        <p role="status" className="text-sm text-success">
+          Saved. Payment links created from now on use the new discount.
+        </p>
+      ) : null}
+    </form>
+  );
+}
+
 export function PlaybookSetupForm({
   action,
   defaultName,
@@ -111,6 +220,7 @@ export function PlaybookSetupForm({
   templates,
   asksAboutImports = false,
   welcome = null,
+  prepaid = null,
 }: {
   action: Action;
   defaultName: string;
@@ -119,14 +229,27 @@ export function PlaybookSetupForm({
   asksAboutImports?: boolean;
   /** Welcome series choices; null for other playbooks. */
   welcome?: { currentCode: string | null } | null;
+  /** COD-to-prepaid choices; null for other playbooks. */
+  prepaid?: PrepaidView | null;
 }) {
   const [state, formAction, pending] = useActionState(action, {});
   const v = state.values ?? {};
   const [messages, setMessages] = useState(v.messages ?? '3');
   const [code, setCode] = useState(v.welcomeCode ?? welcome?.currentCode ?? '');
+  const [discount, setDiscount] = useState<PrepaidView['kind']>(
+    (v.prepaidKind as PrepaidView['kind'] | undefined) ?? prepaid?.kind ?? 'none',
+  );
   const shown = slots.filter((s) =>
     s.needs.every((n) =>
-      n === 'three' ? messages === '3' : n === 'code' ? code.trim() !== '' : code.trim() === '',
+      n === 'three'
+        ? messages === '3'
+        : n === 'offer'
+          ? discount !== 'none'
+          : n === 'plain'
+            ? discount === 'none'
+            : n === 'code'
+              ? code.trim() !== ''
+              : code.trim() === '',
     ),
   );
   return (
@@ -201,6 +324,43 @@ export function PlaybookSetupForm({
             />
             <span>Keep sending after their first order (for welcoming new customers)</span>
           </label>
+        </fieldset>
+      ) : null}
+      {prepaid ? (
+        <fieldset className="space-y-3">
+          <legend className="mb-1 text-sm font-semibold">Discount for paying online</legend>
+          <div className="space-y-2 text-sm">
+            {(
+              [
+                ['none', 'No discount: just offer to pay online (utility message)'],
+                ['flat', 'A fixed amount off (marketing message)'],
+                ['percent', 'A percentage off (marketing message)'],
+              ] as const
+            ).map(([k, label]) => (
+              <label key={k} className="flex items-start gap-2">
+                <input
+                  type="radio"
+                  name="prepaidKind"
+                  value={k}
+                  className="mt-1"
+                  checked={discount === k}
+                  onChange={() => setDiscount(k)}
+                />
+                <span>{label}</span>
+              </label>
+            ))}
+          </div>
+          <DiscountFields
+            key={discount}
+            kind={discount}
+            idPrefix="j-pd"
+            value={v.prepaidValue ?? (discount === prepaid.kind ? String(prepaid.value ?? '') : '')}
+            cap={v.prepaidCap ?? (discount === prepaid.kind ? String(prepaid.cap ?? '') : '')}
+          />
+          <p className="text-xs text-fg-muted">
+            The discount is taken off the payment link only; the order itself is not changed. A
+            message with a discount counts as marketing, so it only goes to customers who opted in.
+          </p>
         </fieldset>
       ) : null}
       <fieldset className="space-y-4">

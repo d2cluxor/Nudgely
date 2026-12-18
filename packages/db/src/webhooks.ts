@@ -452,6 +452,29 @@ async function buildObject(db: Queryable, ev: EventRow, pii: boolean): Promise<R
       ...(await contactBits(db, ev.contact_id, pii)),
     };
   }
+  if (ev.event_type === 'payment_link.paid') {
+    const l = await db.query<{ id: string; order_id: string; order_number: string | null; external_id: string | null; amount: string; discount_amount: string; currency: string; provider: string; paid_at: Date | null; is_test: boolean }>(
+      `select l.id, l.order_id, o.order_number, o.external_id, l.amount::text, l.discount_amount::text, l.currency, l.provider::text, l.paid_at, o.is_test
+         from payment_links l join orders o on o.id = l.order_id where l.id = $1`,
+      [p.payment_link_id],
+    );
+    const link = l.rows[0];
+    if (!link) return null;
+    return {
+      object: 'payment_link',
+      id: link.id,
+      order_id: link.order_id,
+      order_number: link.order_number,
+      external_order_id: link.external_id,
+      amount: link.amount,
+      discount: link.discount_amount,
+      currency: link.currency,
+      provider: link.provider,
+      test: link.provider === 'test' || link.is_test,
+      paid_at: link.paid_at,
+      ...(await contactBits(db, ev.contact_id, pii)),
+    };
+  }
   if (ev.event_type === 'contact.erased') {
     // Never personal data: the person is gone. The Shopify ID lets the merchant find their copy.
     return {

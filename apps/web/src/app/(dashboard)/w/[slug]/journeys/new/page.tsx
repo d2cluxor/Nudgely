@@ -99,6 +99,7 @@ export default async function NewJourneyPage({
             templates={setup.templates}
             asksAboutImports={setup.asksAboutImports}
             welcome={setup.welcome}
+            prepaid={setup.prepaid}
           />
           <p className="mt-3 text-xs text-fg-muted">
             Saving does not turn the journey on. You can review the steps first.

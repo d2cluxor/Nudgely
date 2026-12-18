@@ -685,7 +685,7 @@ values
  '[{"key": "cod_confirm", "channel": "whatsapp"}, {"key": "cod_confirm_reminder", "channel": "whatsapp"}, {"key": "session:cod_confirmed_ack", "channel": "whatsapp"}, {"key": "session:cod_cancel_ack", "channel": "whatsapp"}, {"key": "session:cod_address_ack", "channel": "whatsapp"}]'::jsonb),
 
 ('cod_to_prepaid', 'COD to prepaid nudge',
- 'Offers a payment link to convert a COD order to prepaid; exits on payment.',
+ 'Offers a payment link to switch a COD order to prepaid, with an optional discount. Tags the order when paid.',
  'cod', 'P1', 'order_cod_created',
  $j${
  "schema_version": "1.0",
@@ -698,11 +698,6 @@ values
      "field": "order.total",
      "operator": "gte",
      "value": 299
-    },
-    {
-     "field": "order.tags",
-     "operator": "not_contains",
-     "value": "no_prepaid_nudge"
     }
    ]
   }
@@ -719,56 +714,32 @@ values
  },
  "goals": [
   {
-   "id": "g_paid",
-   "event": "payment_link_paid",
-   "match": {
-    "op": "and",
-    "rules": [
-     {
-      "field": "event.order_id",
-      "operator": "eq",
-      "value": "{{context.order.id}}"
-     }
-    ]
-   },
-   "action": "exit_enrollment",
-   "counts_as_conversion": true
-  },
-  {
-   "id": "g_fulfilled",
-   "event": "custom_event",
-   "match": {
-    "op": "and",
-    "rules": [
-     {
-      "field": "event.name",
-      "operator": "eq",
-      "value": "order_fulfilled"
-     }
-    ]
-   },
+   "id": "g_cancelled",
+   "event": "order_cancelled",
    "action": "exit_enrollment",
    "counts_as_conversion": false
   }
  ],
  "nodes": [
   {
-   "id": "n_wait_confirm",
+   "id": "n_wait",
    "type": "wait_delay",
    "config": {
-    "duration": "PT10M"
+    "duration": "PT15M"
    }
   },
   {
    "id": "n_has_offer",
    "type": "condition",
+   "label": "Is there a discount for paying online?",
    "config": {
     "if": {
      "op": "and",
      "rules": [
       {
-       "field": "workspace.settings.prepaid_incentive_enabled",
-       "operator": "is_true"
+       "field": "workspace.settings.prepaid_discount_kind",
+       "operator": "neq",
+       "value": "none"
       }
      ]
     }
@@ -777,75 +748,48 @@ values
   {
    "id": "n_link_offer",
    "type": "webhook_call",
-   "label": "Create payment link (internal integration endpoint)",
+   "label": "Create the payment link (with your discount)",
    "config": {
     "webhook_endpoint_id": "internal:payment_link",
-    "method": "POST",
-    "body_template": {
-     "order_id": "{{context.order.id}}",
-     "amount_rule": "total_minus_incentive"
-    },
-    "save_response_to": "context.webhook.paylink",
+    "prepaid_variant": "offer",
     "on_failure": "exit"
    }
   },
   {
    "id": "n_send_offer",
    "type": "send_whatsapp",
-   "label": "Pay online and save (MARKETING)",
+   "label": "Offer: pay online and save",
    "config": {
     "template_key": "cod_to_prepaid_link_offer",
-    "variables": {
-     "1": {
-      "source": "context.order.name"
-     },
-     "2": {
-      "source": "workspace.settings.prepaid_incentive_text"
-     },
-     "btn_url_suffix": {
-      "source": "context.webhook.paylink.url",
-      "transform": "short_link"
-     }
-    }
+    "prepaid_variant": "offer"
    }
   },
   {
    "id": "n_link_plain",
    "type": "webhook_call",
+   "label": "Create the payment link",
    "config": {
     "webhook_endpoint_id": "internal:payment_link",
-    "method": "POST",
-    "body_template": {
-     "order_id": "{{context.order.id}}",
-     "amount_rule": "total"
-    },
-    "save_response_to": "context.webhook.paylink",
+    "prepaid_variant": "plain",
     "on_failure": "exit"
    }
   },
   {
    "id": "n_send_plain",
    "type": "send_whatsapp",
-   "label": "Pay online now (UTILITY)",
+   "label": "Offer to pay online now",
    "config": {
     "template_key": "cod_to_prepaid_link",
-    "variables": {
-     "1": {
-      "source": "context.order.name"
-     },
-     "btn_url_suffix": {
-      "source": "context.webhook.paylink.url",
-      "transform": "short_link"
-     }
-    }
+    "prepaid_variant": "plain"
    }
   },
   {
    "id": "n_wait_pay",
    "type": "wait_until_event",
+   "label": "Wait for the payment",
    "config": {
     "event": "payment_link_paid",
-    "timeout": "PT6H"
+    "timeout": "P1D"
    }
   },
   {
@@ -859,6 +803,7 @@ values
   {
    "id": "n_exit_paid",
    "type": "exit",
+   "label": "Finish: paid online",
    "config": {
     "reason": "converted"
    }
@@ -866,6 +811,7 @@ values
   {
    "id": "n_exit_nopay",
    "type": "exit",
+   "label": "Finish: stayed cash on delivery",
    "config": {
     "reason": "stayed_cod"
    }
@@ -874,10 +820,10 @@ values
  "edges": [
   {
    "from": "trigger",
-   "to": "n_wait_confirm"
+   "to": "n_wait"
   },
   {
-   "from": "n_wait_confirm",
+   "from": "n_wait",
    "to": "n_has_offer"
   },
   {

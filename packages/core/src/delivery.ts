@@ -59,6 +59,10 @@ const SKIPS: Record<string, ReasonInfo> = {
     fix: 'This step needs a feature that is not switched on for your workspace.',
   },
   no_order: { label: 'No order', fix: 'The step needed an order and the customer had none.' },
+  order_closed: {
+    label: 'Order no longer open',
+    fix: 'The order was cancelled, already paid or the customer asked to cancel it, so no payment link was sent.',
+  },
   already_delivered: {
     label: 'Already delivered',
     fix: 'The parcel arrived first, so the update was no longer useful.',

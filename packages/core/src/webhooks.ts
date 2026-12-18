@@ -12,6 +12,7 @@ export const WEBHOOK_EVENT_TYPES = [
   { type: 'order.cod_cancelled', label: 'COD order: customer asked to cancel', group: 'COD' },
   { type: 'order.cod_unconfirmed', label: 'COD order: no reply in time', group: 'COD' },
   { type: 'cod_confirmation.state_changed', label: 'Any COD confirmation change', group: 'COD' },
+  { type: 'payment_link.paid', label: 'COD order paid online instead', group: 'COD' },
   { type: 'consent.granted', label: 'Consent granted', group: 'Consent' },
   { type: 'consent.withdrawn', label: 'Consent withdrawn (incl. STOP)', group: 'Consent' },
   { type: 'inbound.button_reply', label: 'Customer tapped a button', group: 'Replies' },

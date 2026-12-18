@@ -49,6 +49,42 @@ describe('playbook definitions', () => {
     expect(validateDefinition(playbook('cod_confirmation'))).toEqual([]);
   });
 
+  it('the COD-to-prepaid payment wait needs only "paid" and "timeout" paths', () => {
+    const c2p = playbook('cod_to_prepaid');
+    expect(validateDefinition(c2p)).toEqual([]);
+    expect(nextNodeId(c2p, 'n_wait_pay', 'event')).toBe('n_mark_paid');
+    c2p.edges = c2p.edges.filter((e) => !(e.from === 'n_wait_pay' && e.port === 'event'));
+    expect(validateDefinition(c2p).map((p) => p.message)).toContain(
+      '"Wait for the payment" has no path for event.',
+    );
+  });
+
+  it('fills payment amounts, and the payment link button with its short-link code', () => {
+    const d = {
+      ...emptyDraft(),
+      body: 'Save {{1}}, pay {{2}}',
+      buttons: [{ type: 'url' as const, text: 'Pay', url: 'https://go.test/l/{{1}}' }],
+      variables: {
+        'body.1': { sample: '₹50', binding: 'payment.saving' as const },
+        'body.2': { sample: '₹949', binding: 'payment.amount' as const },
+        'button.0.1': { sample: 'x', binding: 'payment.url' as const },
+      },
+    };
+    const out = buildSendComponents(d, {
+      paymentSaving: '₹50',
+      paymentAmount: '₹1,249',
+      paymentUrl: 'https://go.test/pay/abc',
+      linkCode: 'Ab12Cd34Ef',
+    });
+    expect(out.missing).toEqual([]);
+    expect(JSON.stringify(out.components)).toContain('₹1,249');
+    expect(JSON.stringify(out.components)).toContain('Ab12Cd34Ef');
+    expect(buildSendComponents(d, { paymentAmount: '₹1,249' }).missing).toEqual([
+      'body.1',
+      'button.0.1',
+    ]);
+  });
+
   it('follows ports and orders steps from the trigger', () => {
     const cod = playbook('cod_confirmation');
     expect(nextNodeId(cod, 'trigger')).toBe('n_ask');

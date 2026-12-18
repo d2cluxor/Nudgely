@@ -190,6 +190,10 @@ export interface SendValues {
   parcelItems?: string | null;
   checkoutRecoveryUrl?: string | null;
   checkoutTotal?: string | null;
+  /** COD-to-prepaid: the payment link, the amount to pay online and the saving (formatted). */
+  paymentUrl?: string | null;
+  paymentAmount?: string | null;
+  paymentSaving?: string | null;
   checkoutFirstItem?: string | null;
   /** Payload per button index for quick-reply buttons (journey replies). */
   quickReplyPayloads?: Record<number, string>;
@@ -240,6 +244,15 @@ function valueFor(d: TemplateDraft, slot: string, v: SendValues): string {
     case 'checkout.recovery_url':
       // In a URL button the parameter is the tracked short-link code; in text, the full link.
       value = (slot.startsWith('button.') ? v.linkCode : v.checkoutRecoveryUrl)?.trim() ?? '';
+      break;
+    case 'payment.url':
+      value = (slot.startsWith('button.') ? v.linkCode : v.paymentUrl)?.trim() ?? '';
+      break;
+    case 'payment.amount':
+      value = v.paymentAmount?.trim() ?? '';
+      break;
+    case 'payment.saving':
+      value = v.paymentSaving?.trim() ?? '';
       break;
     case 'checkout.total':
       value = v.checkoutTotal?.trim() ?? '';

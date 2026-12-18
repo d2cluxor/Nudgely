@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomInt } from 'node:crypto';
 import {
   EVENT_GOALS,
   EVENT_TRIGGERS,
@@ -14,6 +14,7 @@ import {
   formatButtonPayload,
   formatInr,
   inQuietHours,
+  isEventWait,
   matchTextChoice,
   maskPhone,
   newLinkCode,
@@ -81,6 +82,7 @@ const isUuid = (v: unknown): v is string =>
 export const INSTALLABLE_PLAYBOOKS = [
   'abandoned_cart_3_step',
   'cod_confirmation',
+  'cod_to_prepaid',
   'order_confirmation',
   'order_status_updates',
   'order_cancellation',
@@ -160,7 +162,7 @@ export interface SetupSlot {
    */
   needs: SlotNeed[];
 }
-export type SlotNeed = 'three' | 'code' | 'no_code';
+export type SlotNeed = 'three' | 'code' | 'no_code' | 'offer' | 'plain';
 export interface TemplateOption {
   id: string;
   name: string;
@@ -181,6 +183,72 @@ export interface PlaybookSetup {
   asksAboutImports: boolean;
   /** Welcome series choices (F-11D): message count, welcome code, keep going after an order. */
   welcome: { currentCode: string | null } | null;
+  /** COD-to-prepaid choices: the discount for paying online, as currently saved. */
+  prepaid: PrepaidDiscount | null;
+}
+
+/** A discount for paying online instead of cash on delivery (FR-PBK-003; default none). */
+export interface PrepaidDiscount {
+  kind: 'none' | 'flat' | 'percent';
+  /** Rupees for flat, percent for percent. */
+  value: number | null;
+  /** Percent only: the most it can take off, in rupees. */
+  cap: number | null;
+}
+
+/** Orders below this are left out of the COD-to-prepaid nudge (the playbook's trigger filter). */
+export const PREPAID_MIN_ORDER = 299;
+
+/** What a discount takes off an order total, in whole rupees; never the whole order. */
+export function prepaidSaving(total: number, d: PrepaidDiscount): number {
+  if (!(total > 0) || d.kind === 'none' || !d.value) return 0;
+  let off = d.kind === 'flat' ? d.value : Math.floor((total * d.value) / 100);
+  if (d.kind === 'percent' && d.cap) off = Math.min(off, d.cap);
+  return Math.max(0, Math.min(Math.floor(off), Math.ceil(total) - 1));
+}
+
+function cleanPrepaidDiscount(raw: Partial<PrepaidDiscount> | undefined): PrepaidDiscount {
+  const kind = raw?.kind ?? 'none';
+  if (kind === 'none') return { kind, value: null, cap: null };
+  const value = Number(raw?.value);
+  const cap = raw?.cap == null || (raw.cap as unknown) === '' ? null : Number(raw.cap);
+  if (kind === 'flat') {
+    if (!Number.isFinite(value) || value < 1 || value > 100_000 || !Number.isInteger(value))
+      throw new JourneyError('invalid', 'Enter the discount in whole rupees, ₹1 or more.');
+    return { kind, value, cap: null };
+  }
+  if (kind === 'percent') {
+    if (!Number.isFinite(value) || value < 1 || value > 50 || !Number.isInteger(value))
+      throw new JourneyError('invalid', 'Enter a percentage from 1 to 50.');
+    if (cap != null && (!Number.isFinite(cap) || cap < 1 || !Number.isInteger(cap)))
+      throw new JourneyError('invalid', 'Enter the most it can take off in whole rupees, or leave it empty.');
+    return { kind, value, cap };
+  }
+  throw new JourneyError('invalid', 'Choose whether to offer a discount.');
+}
+
+async function savedPrepaidDiscount(db: Queryable): Promise<PrepaidDiscount> {
+  const r = await db.query<{ kind: PrepaidDiscount['kind']; value: string | null; cap: string | null }>(
+    `select prepaid_discount_kind as kind, prepaid_discount_value::text as value, prepaid_discount_cap::text as cap from workspace_settings limit 1`,
+  );
+  const x = r.rows[0];
+  return x ? { kind: x.kind, value: x.value == null ? null : Number(x.value), cap: x.cap == null ? null : Number(x.cap) } : { kind: 'none', value: null, cap: null };
+}
+
+async function savePrepaidDiscount(db: Queryable, actor: Actor, d: PrepaidDiscount) {
+  await db.query(
+    `insert into workspace_settings (workspace_id, prepaid_discount_kind, prepaid_discount_value, prepaid_discount_cap, updated_by) values ($1, $2, $3, $4, $5)
+     on conflict (workspace_id) do update set prepaid_discount_kind = excluded.prepaid_discount_kind, prepaid_discount_value = excluded.prepaid_discount_value,
+            prepaid_discount_cap = excluded.prepaid_discount_cap, updated_by = excluded.updated_by, updated_at = now()`,
+    [actor.workspaceId, d.kind, d.value, d.cap, actor.userId],
+  );
+}
+
+/** "₹50 off", "10% off (up to ₹100)". */
+export function describePrepaidDiscount(d: PrepaidDiscount): string {
+  if (d.kind === 'none' || !d.value) return 'No discount';
+  if (d.kind === 'flat') return `₹${d.value.toLocaleString('en-IN')} off`;
+  return `${d.value}% off${d.cap ? ` (up to ₹${d.cap.toLocaleString('en-IN')})` : ''}`;
 }
 
 /** Consent sources a welcome journey skips unless the merchant opts in (F-11D rule 5). */
@@ -198,6 +266,9 @@ const SESSION_LABELS: Record<string, string> = {
   'session:cod_cancel_ack': 'Reply after a cancel request',
   'session:cod_address_ack': 'Reply after an address change request',
 };
+
+/** The payment-link step (doc 08 webhook_call to the internal payment-link service). */
+const isPaymentLinkStep = (n: JourneyNode) => n.type === 'webhook_call' && n.config.webhook_endpoint_id === 'internal:payment_link';
 
 const BUTTON_LABELS: Record<string, string> = { confirm: 'Confirm', cancel: 'Cancel', change_address: 'Change address' };
 
@@ -217,10 +288,17 @@ function installNotes(def: JourneyDefinition): string[] {
   if (def.nodes.some((n) => n.type === 'send_whatsapp' && n.config.fallback))
     notes.push('Email fallback is not available yet: contacts who cannot get WhatsApp are skipped.');
   for (const n of def.nodes)
-    if ((PASS_THROUGH_NODE_TYPES as readonly string[]).includes(n.type))
+    if ((PASS_THROUGH_NODE_TYPES as readonly string[]).includes(n.type) && !isPaymentLinkStep(n))
       notes.push(`The "${n.label ?? NODE_TYPE_LABELS[n.type] ?? n.type}" step is skipped until ${n.type === 'webhook_call' ? 'webhooks are' : 'that channel is'} available.`);
   if (def.nodes.some((n) => n.type === 'commerce_action'))
     notes.push('Order tags are saved in Nudgely. Writing them to Shopify needs the Shopify app connection.');
+  if (def.nodes.some(isPaymentLinkStep)) {
+    notes.push(
+      `Sent 15 minutes after a cash-on-delivery order of ₹${PREPAID_MIN_ORDER} or more, unless the order is cancelled, already paid or the customer asked to cancel it.`,
+      'Payment links are test links for now: a test page where you can “pay” without money moving. Real links come from your payment gateway once it is connected.',
+      'When the customer pays, the order is marked paid and tagged “converted_to_prepaid”. Links stop working after 24 hours.',
+    );
+  }
   if (def.trigger?.type === 'order_created')
     notes.push('Cash-on-delivery orders are left out: the COD confirmation playbook asks those customers to confirm instead.');
   if (def.trigger?.type === 'order_cancelled')
@@ -255,7 +333,7 @@ function slotsOf(def: JourneyDefinition): Array<Omit<SetupSlot, 'suggestedTempla
     if (n.type !== 'send_whatsapp') continue;
     const key = String(n.config.template_key ?? '');
     const codeKey = typeof n.config.code_template_key === 'string' ? n.config.code_template_key : null;
-    const three: SlotNeed[] = n.config.variant === 'three' ? ['three'] : [];
+    const three: SlotNeed[] = n.config.variant === 'three' ? ['three'] : n.config.prepaid_variant === 'offer' ? ['offer'] : n.config.prepaid_variant === 'plain' ? ['plain'] : [];
     const payloads = (n.config.button_payloads ?? {}) as Record<string, string>;
     const buttons = Object.keys(payloads)
       .sort((a, b) => Number(a) - Number(b))
@@ -346,6 +424,7 @@ export async function playbookSetup(pool: Pool, actor: Actor, key: string): Prom
       welcome: p.default_definition.nodes.some((n) => n.config.code_template_key || n.config.variant)
         ? { currentCode: (await db.query<{ welcome_code: string | null }>(`select welcome_code from workspace_settings limit 1`)).rows[0]?.welcome_code ?? null }
         : null,
+      prepaid: p.default_definition.nodes.some(isPaymentLinkStep) ? await savedPrepaidDiscount(db) : null,
     };
   });
 }
@@ -538,6 +617,34 @@ export function starterTemplates(linkBase: string): Record<string, TemplateDraft
         'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'link.tracked' },
       },
     },
+    cod_to_prepaid_link: {
+      ...base,
+      name: 'cod_to_prepaid_link',
+      category: 'utility',
+      body: 'Hi {{1}}, your order {{2}} is set for cash on delivery. If you would rather pay {{3}} online now, tap below. Your order ships the same way either way.',
+      buttons: [{ type: 'url', text: 'Pay online', url: `${linkBase}/l/{{1}}` }],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: '#1001', binding: 'order.name' },
+        'body.3': { sample: '₹999', binding: 'payment.amount' },
+        'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'payment.url' },
+      },
+    },
+    cod_to_prepaid_link_offer: {
+      ...base,
+      name: 'cod_to_prepaid_link_offer',
+      category: 'marketing',
+      body: 'Hi {{1}}, pay for your order {{2}} online now and save {{3}}: you pay {{4}} instead of cash on delivery. Tap below to pay.',
+      footer: 'Reply STOP to opt out',
+      buttons: [{ type: 'url', text: 'Pay online and save', url: `${linkBase}/l/{{1}}` }],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: '#1001', binding: 'order.name' },
+        'body.3': { sample: '₹50', binding: 'payment.saving' },
+        'body.4': { sample: '₹949', binding: 'payment.amount' },
+        'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'payment.url' },
+      },
+    },
     order_cancelled: {
       ...base,
       name: 'order_cancelled',
@@ -595,6 +702,23 @@ export interface InstallInput {
   welcomeCode?: string | null;
   /** Welcome journeys: keep sending after their first order (the default stops the series). */
   continueAfterOrder?: boolean;
+  /** COD-to-prepaid: the discount for paying online (default none). */
+  prepaid?: Partial<PrepaidDiscount>;
+}
+
+/**
+ * Keep one branch of the COD-to-prepaid journey: the offer (a discount, marketing template) or
+ * the plain link (utility template). The other branch and the check that chose between them go.
+ */
+function keepPrepaidVariant(def: JourneyDefinition, keep: 'offer' | 'plain') {
+  const gone = new Set(def.nodes.filter((n) => n.config.prepaid_variant && n.config.prepaid_variant !== keep).map((n) => n.id));
+  def.nodes = def.nodes.filter((n) => !gone.has(n.id));
+  def.edges = def.edges.filter((e) => !gone.has(e.from) && !gone.has(e.to));
+  const chooser = (n: JourneyNode) => n.type === 'condition' && JSON.stringify(n.config.if ?? {}).includes('prepaid_discount_kind');
+  const ids = new Set(def.nodes.filter(chooser).map((n) => n.id));
+  for (const e of def.edges) if (ids.has(e.from)) delete e.port;
+  dropSteps(def, chooser);
+  for (const n of def.nodes) delete n.config.prepaid_variant;
 }
 
 export async function installPlaybook(pool: Pool, actor: Actor, key: string, input: InstallInput): Promise<string> {
@@ -619,6 +743,11 @@ export async function installPlaybook(pool: Pool, actor: Actor, key: string, inp
       }
       if (code) await saveWelcomeCode(db, actor, code);
       if (input.continueAfterOrder) def.goals = [];
+    }
+    if (def.nodes.some(isPaymentLinkStep)) {
+      const discount = cleanPrepaidDiscount(input.prepaid);
+      keepPrepaidVariant(def, discount.kind === 'none' ? 'plain' : 'offer');
+      await savePrepaidDiscount(db, actor, discount);
     }
     for (const n of def.nodes) {
       if (n.type !== 'send_whatsapp') continue;
@@ -668,6 +797,27 @@ export async function setWelcomeCode(pool: Pool, actor: Actor, raw: string): Pro
   return withWorkspace(pool, ctx(actor), async (db) => {
     await saveWelcomeCode(db, actor, code);
     return code;
+  });
+}
+
+/**
+ * Change the discount for paying online. Switching between "no discount" and a discount needs
+ * the journey set up again: the two use different WhatsApp templates (utility vs marketing).
+ */
+export async function setPrepaidDiscount(pool: Pool, actor: Actor, raw: Partial<PrepaidDiscount>): Promise<PrepaidDiscount> {
+  assertCan(actor.role, 'journeys.write');
+  const d = cleanPrepaidDiscount(raw);
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const current = await savedPrepaidDiscount(db);
+    if ((current.kind === 'none') !== (d.kind === 'none'))
+      throw new JourneyError(
+        'invalid',
+        d.kind === 'none'
+          ? 'To stop offering a discount, set up the journey again without one: it then uses the plain payment-link template.'
+          : 'To start offering a discount, set up the journey again with one: it then uses the discount template.',
+      );
+    await savePrepaidDiscount(db, actor, d);
+    return d;
   });
 }
 
@@ -788,6 +938,8 @@ export interface JourneyDetail {
   totals: { entered: number; inProgress: number; completed: number; goalMet: number; exited: number };
   /** Set when the journey's messages quote the workspace's welcome code. */
   welcomeCode: { code: string | null } | null;
+  /** COD-to-prepaid journeys: the discount and what the payment links did. */
+  prepaid: { discount: PrepaidDiscount; links: number; paid: number; collected: number; discounts: number } | null;
 }
 
 export const skipLabel = (r: string) => skipInfo(r).label;
@@ -800,6 +952,9 @@ const EXIT_LABELS: Record<string, string> = {
   opted_out: 'Opted out',
   handled_manually: 'Handled by the team',
   journey_inactive: 'Journey turned off',
+  converted: 'Paid online',
+  stayed_cod: 'Stayed cash on delivery',
+  order_closed: 'Order no longer open',
 };
 /** Why an enrollment ended, for people. */
 export function exitLabel(reason: string | null): string {
@@ -820,6 +975,7 @@ function stepSummary(n: JourneyNode, templateNames: Map<string, string>): string
     case 'wait_delay':
       return c.relative_to === 'enrollment_start' ? `Until ${describeDuration(c.duration)} after the journey started` : `For ${describeDuration(c.duration)}`;
     case 'wait_until_event': {
+      if (isEventWait(n)) return `Up to ${describeDuration(c.timeout)} for the customer to pay`;
       const choices = (c.choices as WaitChoice[] | undefined)?.map((x) => BUTTON_LABELS[x.id] ?? x.id).join(', ');
       return `Up to ${describeDuration(c.timeout)} for a reply (${choices})`;
     }
@@ -827,6 +983,8 @@ function stepSummary(n: JourneyNode, templateNames: Map<string, string>): string
       return Array.isArray(c.add_tags) ? `Add tag ${(c.add_tags as string[]).join(', ')}` : 'Save details on the contact';
     case 'commerce_action':
       return `Tag the order “${String(c.value ?? '')}”`;
+    case 'webhook_call':
+      return isPaymentLinkStep(n) ? 'Creates a payment link for the order total, less your discount' : 'Skipped: not available yet';
     case 'condition':
       return `Checks: ${describeRules(c.if as RuleGroup | undefined)}`;
     case 'exit':
@@ -842,6 +1000,7 @@ const GOAL_LABELS: Record<string, string> = {
   order_paid: 'The order is paid',
   custom_event: 'The order is cancelled',
   order_cancelled: 'The order is cancelled',
+  payment_link_paid: 'The customer pays online',
 };
 
 export async function getJourney(pool: Pool, actor: Actor, id: string): Promise<JourneyDetail | null> {
@@ -886,7 +1045,7 @@ export async function getJourney(pool: Pool, actor: Actor, id: string): Promise<
       return {
         id: n.id,
         type: n.type,
-        typeLabel: NODE_TYPE_LABELS[n.type] ?? n.type,
+        typeLabel: isPaymentLinkStep(n) ? 'Payment link' : isEventWait(n) ? 'Wait for payment' : (NODE_TYPE_LABELS[n.type] ?? n.type),
         label: SESSION_LABELS[String(n.config.template_key ?? '')] ?? n.label ?? NODE_TYPE_LABELS[n.type] ?? n.id,
         summary: stepSummary(n, names),
         here: here.rows.find((h) => h.node === n.id)?.n ?? 0,
@@ -907,8 +1066,8 @@ export async function getJourney(pool: Pool, actor: Actor, id: string): Promise<
     const t = await db.query<{ entered: number; in_progress: number; completed: number; goal_met: number; exited: number }>(
       `select count(*)::int as entered,
               count(*) filter (where status in ('active', 'waiting'))::int as in_progress,
-              count(*) filter (where status = 'completed')::int as completed,
-              count(*) filter (where exit_reason like 'goal:%')::int as goal_met,
+              count(*) filter (where status = 'completed' and exit_reason is distinct from 'converted')::int as completed,
+              count(*) filter (where exit_reason like 'goal:%' or exit_reason = 'converted')::int as goal_met,
               count(*) filter (where status in ('exited', 'cancelled', 'failed') and coalesce(exit_reason, '') not like 'goal:%')::int as exited
          from journey_enrollments where journey_id = $1`,
       [id],
@@ -939,8 +1098,21 @@ export async function getJourney(pool: Pool, actor: Actor, id: string): Promise<
       welcomeCode: def.nodes.some((n) => n.config.uses_welcome_code)
         ? { code: (await db.query<{ welcome_code: string | null }>(`select welcome_code from workspace_settings limit 1`)).rows[0]?.welcome_code ?? null }
         : null,
+      prepaid: def.nodes.some(isPaymentLinkStep) ? await prepaidTotals(db, id) : null,
     };
   });
+}
+
+async function prepaidTotals(db: Queryable, journeyId: string) {
+  const r = await db.query<{ links: number; paid: number; collected: string; discounts: string }>(
+    `select count(*)::int as links, count(*) filter (where l.status = 'paid')::int as paid,
+            coalesce(sum(l.amount) filter (where l.status = 'paid'), 0)::text as collected,
+            coalesce(sum(l.discount_amount) filter (where l.status = 'paid'), 0)::text as discounts
+       from payment_links l join journey_enrollments e on e.id = l.journey_enrollment_id where e.journey_id = $1`,
+    [journeyId],
+  );
+  const x = r.rows[0]!;
+  return { discount: await savedPrepaidDiscount(db), links: x.links, paid: x.paid, collected: Number(x.collected), discounts: Number(x.discounts) };
 }
 
 /** Turn a journey on (publishes its latest version) or pause it. */
@@ -1045,6 +1217,22 @@ async function applyGoals(db: Queryable, ev: DomainEventRow): Promise<number> {
     n++;
   }
   return n;
+}
+
+/**
+ * A payment link was paid: the order is now prepaid, and the journey waiting for the payment
+ * moves on at once. (With a real gateway, the order is also marked paid in Shopify.)
+ */
+async function settlePayment(db: Queryable, ev: DomainEventRow) {
+  if (ev.aggregate_type !== 'order' || !isUuid(ev.aggregate_id)) return;
+  await db.query(
+    `update orders set financial_status = 'paid', cod_status = case when payment_method = 'cod' then 'converted_to_prepaid'::cod_status else cod_status end
+      where id = $1 and cancelled_at is null`,
+    [ev.aggregate_id],
+  );
+  const enrollment = ev.payload.enrollment_id;
+  if (isUuid(enrollment))
+    await db.query(`update journey_enrollments set next_run_at = now() where id = $1 and status in ('active', 'waiting')`, [enrollment]);
 }
 
 async function orderContext(db: Queryable, orderId: string): Promise<Record<string, unknown> | null> {
@@ -1207,6 +1395,7 @@ export async function dispatchDomainEvents(
     let enrolled = 0;
     let goals = 0;
     for (const ev of r.rows) {
+      if (ev.event_type === 'payment_link.paid') await settlePayment(db, ev);
       goals += await applyGoals(db, ev);
       enrolled += await enroll(db, workspaceId, ev);
     }
@@ -1302,7 +1491,7 @@ async function waitUntil(db: Queryable, e: EnrollmentRowFull, runId: string, at:
 
 async function workspaceSettings(db: Queryable): Promise<Record<string, unknown>> {
   const r = await db.query<Record<string, unknown>>(
-    `select cod_confirmation_timeout_hours, cart_offer_code, prepaid_offer_text, allow_journey_order_cancel, welcome_code from workspace_settings limit 1`,
+    `select cod_confirmation_timeout_hours, cart_offer_code, prepaid_offer_text, allow_journey_order_cancel, welcome_code, prepaid_discount_kind from workspace_settings limit 1`,
   );
   return r.rows[0] ?? {};
 }
@@ -1509,7 +1698,7 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
   } else {
     const approved = tpl!.approved!;
     const d = approved.draft;
-    const needsLink = Object.entries(d.variables).some(([slot, v]) => slot.startsWith('button.') && ['link.tracked', 'checkout.recovery_url', 'order.tracking_url'].includes(v.binding ?? ''));
+    const needsLink = Object.entries(d.variables).some(([slot, v]) => slot.startsWith('button.') && ['link.tracked', 'checkout.recovery_url', 'order.tracking_url', 'payment.url'].includes(v.binding ?? ''));
     let linkCode: string | null = null;
     if (needsLink) {
       const dest = await linkDestination(db, e);
@@ -1530,6 +1719,7 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
     const order = (e.context.order ?? {}) as Record<string, unknown>;
     const checkout = (e.context.checkout ?? {}) as Record<string, unknown>;
     const fulfillment = (e.context.fulfillment ?? {}) as Record<string, unknown>;
+    const payment = (e.context.payment ?? {}) as Record<string, unknown>;
     const { components, missing } = buildSendComponents(d, {
       firstName: contact.first_name,
       fullName: [contact.first_name, contact.last_name].filter(Boolean).join(' '),
@@ -1545,6 +1735,9 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
       checkoutRecoveryUrl: (checkout.recovery_url as string | null) ?? null,
       checkoutTotal: formatInr(checkout.total),
       checkoutFirstItem: (checkout.first_item_title as string | null) ?? null,
+      paymentUrl: (payment.url as string | null) ?? null,
+      paymentAmount: formatInr(payment.amount),
+      paymentSaving: Number(payment.saving) > 0 ? formatInr(payment.saving) : null,
       quickReplyPayloads,
     });
     if (missing.length) {
@@ -1571,20 +1764,110 @@ function replyNodeFor(def: JourneyDefinition, send: JourneyNode): string {
 }
 
 /**
- * Where a tracked button leads: the courier's tracking page for a shipment, the cart for an
- * abandoned checkout, otherwise the store's home page (e.g. a shipment without tracking).
+ * Where a tracked button leads: the payment link for a COD-to-prepaid offer, the courier's
+ * tracking page for a shipment, the cart for an abandoned checkout, otherwise the store's home page (e.g. a shipment without tracking).
  */
 async function linkDestination(db: Queryable, e: EnrollmentRowFull): Promise<string | null> {
   const checkout = (e.context.checkout ?? {}) as Record<string, unknown>;
   const fulfillment = (e.context.fulfillment ?? {}) as Record<string, unknown>;
   const order = (e.context.order ?? {}) as Record<string, unknown>;
-  for (const url of [fulfillment.tracking_url, checkout.recovery_url, order.status_url])
+  const payment = (e.context.payment ?? {}) as Record<string, unknown>;
+  for (const url of [payment.url, fulfillment.tracking_url, checkout.recovery_url, order.status_url])
     if (typeof url === 'string' && /^https:\/\//.test(url)) return url;
   const s = await db.query<{ shop_domain: string }>(`select shop_domain::text from stores where uninstalled_at is null order by created_at limit 1`);
   return s.rows[0] ? `https://${s.rows[0].shop_domain}/` : null;
 }
 
-async function runNode(db: Queryable, workspaceId: string, e: EnrollmentRowFull, node: JourneyNode): Promise<StepResult> {
+const TOKEN_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+const payToken = () => Array.from({ length: 24 }, () => TOKEN_ALPHABET[randomInt(TOKEN_ALPHABET.length)]).join('');
+
+/**
+ * Create (or reuse) the order's payment link: the order total less the merchant's discount,
+ * payable for the workspace's link lifetime. The order must still be an open, unpaid COD order
+ * the customer has not asked to cancel; otherwise the journey ends here.
+ */
+async function runPaymentLink(db: Queryable, workspaceId: string, e: EnrollmentRowFull, node: JourneyNode, run: StepRun, linkBase: string): Promise<StepResult> {
+  const orderId = e.trigger_ref_type === 'order' ? e.trigger_ref_id : null;
+  const o = isUuid(orderId)
+    ? (
+        await db.query<{ total: string; financial_status: string | null; payment_method: string; cod_status: string; cancelled_at: Date | null; cod_state: string | null; hours: number | null }>(
+          `select o.total::text, o.financial_status, o.payment_method::text, o.cod_status::text, o.cancelled_at, c.state::text as cod_state,
+                  (select payment_link_hours from workspace_settings limit 1) as hours
+             from orders o left join cod_confirmations c on c.order_id = o.id where o.id = $1`,
+          [orderId],
+        )
+      ).rows[0]
+    : undefined;
+  const closed =
+    !o ||
+    o.cancelled_at ||
+    o.payment_method !== 'cod' ||
+    ['paid', 'refunded', 'voided'].includes(o.financial_status ?? '') ||
+    ['cancelled', 'converted_to_prepaid'].includes(o.cod_status) ||
+    o.cod_state === 'cancel_requested';
+  if (closed) {
+    await finishStep(db, run.id, 'skipped', 'skipped_order_closed');
+    await exitEnrollment(db, e.id, 'exited', 'order_closed');
+    return { kind: 'idle' };
+  }
+  let link = (
+    await db.query<{ id: string; url: string; amount: string; discount_amount: string; expires_at: Date }>(
+      `select id, url, amount::text, discount_amount::text, expires_at from payment_links where journey_enrollment_id = $1 and status = 'created' order by created_at desc limit 1`,
+      [e.id],
+    )
+  ).rows[0];
+  if (!link) {
+    const total = Number(o.total);
+    const saving = prepaidSaving(total, await savedPrepaidDiscount(db));
+    const token = payToken();
+    link = (
+      await db.query<{ id: string; url: string; amount: string; discount_amount: string; expires_at: Date }>(
+        `insert into payment_links (workspace_id, order_id, contact_id, journey_enrollment_id, provider, provider_link_id, url, amount, discount_amount, expires_at)
+         values ($1, $2, $3, $4, 'test', $5, $6, $7, $8, now() + make_interval(hours => $9))
+         returning id, url, amount::text, discount_amount::text, expires_at`,
+        [workspaceId, orderId, e.contact_id, e.id, token, `${linkBase}/pay/${token}`, (total - saving).toFixed(2), saving.toFixed(2), o.hours ?? 24],
+      )
+    ).rows[0]!;
+  }
+  const payment = { id: link.id, url: link.url, amount: Number(link.amount), saving: Number(link.discount_amount), expires_at: link.expires_at.toISOString() };
+  await db.query(`update journey_enrollments set context = context || jsonb_build_object('payment', $2::jsonb) where id = $1`, [e.id, payment]);
+  e.context = { ...e.context, payment };
+  await finishStep(db, run.id, 'succeeded', 'link_created');
+  return moveOn(db, e, node);
+}
+
+/** Wait for the customer to pay the link; ends when it is paid or when the link expires. */
+async function runPaymentWait(db: Queryable, workspaceId: string, e: EnrollmentRowFull, node: JourneyNode, run: StepRun): Promise<StepResult> {
+  const close = async (port: 'event' | 'timeout') => {
+    await db.query(`update journey_wait_tokens set completed_at = coalesce(completed_at, now()) where enrollment_id = $1 and node_id = $2`, [e.id, node.id]);
+    if (port === 'timeout') await db.query(`update payment_links set status = 'expired' where journey_enrollment_id = $1 and status = 'created'`, [e.id]);
+    await finishStep(db, run.id, 'succeeded', port === 'event' ? 'paid' : 'timeout');
+    return moveOn(db, e, node, port);
+  };
+  const paid = await db.query(`select 1 from payment_links where journey_enrollment_id = $1 and status = 'paid' limit 1`, [e.id]);
+  if (paid.rowCount) return close('event');
+  const t = await db.query<{ expires_at: Date }>(
+    `select expires_at from journey_wait_tokens where enrollment_id = $1 and node_id = $2 order by created_at desc limit 1`,
+    [e.id, node.id],
+  );
+  let until = t.rows[0]?.expires_at;
+  if (!until) {
+    const linkEnds = (e.context.payment as { expires_at?: string } | undefined)?.expires_at;
+    until = linkEnds ? new Date(linkEnds) : new Date(Date.now() + (parseDuration(node.config.timeout) ?? 0));
+    await db.query(
+      `insert into journey_wait_tokens (workspace_id, enrollment_id, node_id, kind, event_type, match, trigger_token_id, expires_at)
+       values ($1, $2, $3, 'event', $4, '{}', $5, $6)`,
+      [workspaceId, e.id, node.id, String(node.config.event), `local:${e.id}:${node.id}`, until],
+    );
+  }
+  if (until.getTime() > Date.now()) {
+    await waitUntil(db, e, run.id, until, 'waiting', 'waiting');
+    return { kind: 'idle' };
+  }
+  return close('timeout');
+}
+
+async function runNode(db: Queryable, workspaceId: string, e: EnrollmentRowFull, node: JourneyNode, linkBase: string): Promise<StepResult> {
   const run = await stepRunFor(db, workspaceId, e, node);
   if (['succeeded', 'skipped', 'failed', 'cancelled'].includes(run.status)) return moveOn(db, e, node); // already done
   const c = node.config;
@@ -1604,6 +1887,7 @@ async function runNode(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
     }
 
     case 'wait_until_event': {
+      if (isEventWait(node)) return runPaymentWait(db, workspaceId, e, node, run);
       const t = await db.query<{ id: string; expires_at: Date; completed_at: Date | null }>(
         `select id, expires_at, completed_at from journey_wait_tokens where enrollment_id = $1 and node_id = $2 order by created_at desc limit 1`,
         [e.id, node.id],
@@ -1685,15 +1969,20 @@ async function runNode(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
       await exitEnrollment(db, e.id, 'completed', typeof c.reason === 'string' ? c.reason.slice(0, 60) : 'completed');
       return { kind: 'idle' };
 
+    case 'webhook_call':
+      if (isPaymentLinkStep(node)) return runPaymentLink(db, workspaceId, e, node, run, linkBase);
+      await finishStep(db, run.id, 'skipped', 'skipped_not_available');
+      return moveOn(db, e, node);
+
     default:
-      // send_email / send_sms / webhook_call (and anything unknown): passed over, recorded.
+      // send_email / send_sms (and anything unknown): passed over, recorded.
       await finishStep(db, run.id, 'skipped', 'skipped_not_available');
       return moveOn(db, e, node);
   }
 }
 
 /** One node of one enrollment, in its own transaction. */
-async function stepOnce(pool: Pool, workspaceId: string, enrollmentId: string): Promise<StepResult> {
+async function stepOnce(pool: Pool, workspaceId: string, enrollmentId: string, linkBase: string): Promise<StepResult> {
   return withWorkspace(pool, sys(workspaceId), async (db) => {
     const r = await db.query<EnrollmentRowFull>(
       `select e.id, e.journey_id, j.name as journey_name, j.status as journey_status, j.trigger_type, e.contact_id, e.short_id, e.status,
@@ -1725,7 +2014,7 @@ async function stepOnce(pool: Pool, workspaceId: string, enrollmentId: string): 
       await db.query(`update journey_enrollments set current_node_id = $2 where id = $1`, [e.id, first.id]);
       node = first;
     }
-    return runNode(db, workspaceId, e, node);
+    return runNode(db, workspaceId, e, node, linkBase);
   });
 }
 
@@ -1827,8 +2116,10 @@ export async function advanceDueEnrollments(
   pool: Pool,
   workspaceId: string,
   sender: JourneySender,
-  opts: { limit?: number; deadlineMs?: number } = {},
+  opts: { limit?: number; deadlineMs?: number; linkBase?: string } = {},
 ): Promise<AdvanceResult> {
+  // The short-link domain also serves payment pages (test links: /pay/<token>).
+  const linkBase = (opts.linkBase ?? process.env.LINK_BASE_URL ?? 'https://go.nudgely.app').replace(/\/+$/, '');
   const due = await withWorkspace(pool, sys(workspaceId), async (db) =>
     (
       await db.query<{ id: string }>(
@@ -1844,7 +2135,7 @@ export async function advanceDueEnrollments(
     if (opts.deadlineMs && Date.now() - started > opts.deadlineMs) break;
     result.enrollments++;
     for (let i = 0; i < MAX_STEPS_PER_CALL; i++) {
-      const r = await stepOnce(pool, workspaceId, id);
+      const r = await stepOnce(pool, workspaceId, id, linkBase);
       result.steps++;
       if (r.kind === 'idle') break;
       if (r.kind === 'send') {

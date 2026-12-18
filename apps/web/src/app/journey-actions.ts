@@ -8,6 +8,7 @@ import {
   JourneyError,
   TemplateError,
   createStarterTemplates,
+  setPrepaidDiscount,
   setWelcomeCode,
   installPlaybook,
   listChannelAccounts,
@@ -103,6 +104,7 @@ export async function installPlaybookAction(
       messages: form.get('messages') === '1' ? 1 : 3,
       welcomeCode: String(form.get('welcomeCode') ?? ''),
       continueAfterOrder: form.get('continueAfterOrder') === 'on',
+      prepaid: prepaidFrom(form),
     });
   } catch (err) {
     const msg = friendly(err);
@@ -111,6 +113,42 @@ export async function installPlaybookAction(
   }
   revalidatePath(`/w/${slug}/journeys`);
   redirect(`/w/${slug}/journeys/${id}`);
+}
+
+function prepaidFrom(form: FormData) {
+  const kind = String(form.get('prepaidKind') ?? 'none');
+  const num = (k: string) => {
+    const raw = String(form.get(k) ?? '').trim();
+    return raw === '' ? null : Number(raw);
+  };
+  return {
+    kind: (['none', 'flat', 'percent'].includes(kind) ? kind : 'invalid') as
+      'none' | 'flat' | 'percent',
+    value: num('prepaidValue'),
+    cap: num('prepaidCap'),
+  };
+}
+
+export async function setPrepaidDiscountAction(
+  slug: string,
+  journeyId: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const values = {
+    prepaidKind: String(form.get('prepaidKind') ?? ''),
+    prepaidValue: String(form.get('prepaidValue') ?? ''),
+    prepaidCap: String(form.get('prepaidCap') ?? ''),
+  };
+  try {
+    await setPrepaidDiscount(appPool(), await actorFor(slug), prepaidFrom(form));
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg, values };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/journeys/${journeyId}`);
+  return { ok: true, values };
 }
 
 export async function setWelcomeCodeAction(

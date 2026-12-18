@@ -2,11 +2,15 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { can } from '@nudgely/core';
-import { exitLabel, getJourney, skipLabel } from '@nudgely/db';
-import { setJourneyStatusAction, setWelcomeCodeAction } from '@/app/journey-actions';
+import { describePrepaidDiscount, exitLabel, getJourney, skipLabel } from '@nudgely/db';
+import {
+  setJourneyStatusAction,
+  setPrepaidDiscountAction,
+  setWelcomeCodeAction,
+} from '@/app/journey-actions';
 import { AutoRefresh } from '@/components/campaign-forms';
 import { ActionButton } from '@/components/forms';
-import { WelcomeCodeForm } from '@/components/journey-forms';
+import { PrepaidDiscountForm, WelcomeCodeForm } from '@/components/journey-forms';
 import { EnrollmentStatusBadge, JourneyStatusBadge } from '@/components/journey-status';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
@@ -26,6 +30,8 @@ const OUTCOME_LABELS: Record<string, string> = {
   'choice:cancel': 'Asked to cancel',
   'choice:change_address': 'Asked to change address',
   timeout: 'No reply in time',
+  paid: 'Paid online',
+  link_created: 'Link created',
   'branch:true': 'Yes',
   'branch:false': 'No',
 };
@@ -166,6 +172,41 @@ export default async function JourneyPage({
             </ul>
           ) : null}
         </section>
+
+        {j.prepaid ? (
+          <section
+            aria-labelledby="pay-title"
+            className="rounded-lg border border-border bg-surface p-5"
+          >
+            <h2 id="pay-title" className="font-semibold">
+              Paid online instead
+            </h2>
+            <dl className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {[
+                ['Payment links', n(j.prepaid.links)],
+                ['Paid', n(j.prepaid.paid)],
+                ['Collected', `₹${n(j.prepaid.collected)}`],
+                ['Discounts given', `₹${n(j.prepaid.discounts)}`],
+              ].map(([label, value]) => (
+                <div key={label}>
+                  <dt className="text-xs text-fg-muted">{label}</dt>
+                  <dd className="text-lg font-semibold tabular-nums">{value}</dd>
+                </div>
+              ))}
+            </dl>
+            <p className="mt-3 text-sm text-fg-muted">
+              Discount for paying online: {describePrepaidDiscount(j.prepaid.discount)}.
+            </p>
+            {j.prepaid.discount.kind !== 'none' && can(membership.role, 'journeys.write') ? (
+              <div className="mt-3">
+                <PrepaidDiscountForm
+                  action={setPrepaidDiscountAction.bind(null, slug, j.id)}
+                  current={j.prepaid.discount}
+                />
+              </div>
+            ) : null}
+          </section>
+        ) : null}
 
         {j.welcomeCode ? (
           <section

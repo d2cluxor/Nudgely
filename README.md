@@ -152,6 +152,7 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 | 62  | Status pill lists only what stops sending             | Doc 09 §4.1                                                                                                                                                                              | One query of counts per check, refreshed with the bell (page change and once a minute). Deliberate states are not issues (manual webhook pause, a template submitted less than 24 hours ago). A brand-new workspace shows one amber issue, "No WhatsApp number connected", which doubles as a setup prompt. Template wait uses the latest version’s `submitted_at`, not `updated_at`                                                                                                                            |
 | 63  | Command palette without a new dependency              | Doc 09 §4.2                                                                                                                                                                              | A native `<dialog>` with an ARIA combobox and listbox instead of cmdk: the dialog keeps focus inside and the page inert. The page list mirrors each page’s own permission check, so nobody is offered a page that answers "not found". Contacts reuse `listContacts`, so search and masking match the Audience page                                                                                                                                                                                             |
 | 64  | Home milestones from live data                        | Doc 09 H1, §7.1 M1/M2                                                                                                                                                                    | No onboarding state table: each step is derived from what exists (store, number, notice, journey, templates, a delivered message), so it can never disagree with the product. The wizard (A6) is not built; the checklist links to each settings page instead. Cart recovery = checkouts marked recovered over checkouts abandoned in the last 7 days                                                                                                                                                           |
+| 65  | COD-to-prepaid with test payment links                | FR-PBK-003, F-11C; spike S-5 (payment link mechanism) still open                                                                                                                         | Journeys create links through a built-in **test** provider (a page on the link domain that settles without money moving), behind the same `payment_links` rows a real gateway will fill; standalone timing (15 min after the order) only; discount at install (none = utility template, flat ₹ or % with cap = marketing template)                                                                                                                                                                              |
 
 ## Contacts and consent notes
 
@@ -360,7 +361,7 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 
 ## Journey notes
 
-- Journeys → Set up a playbook (abandoned cart 1/2/3, COD confirmation). Setup can create the
+- Journeys → Set up a playbook (abandoned cart 1/2/3, COD confirmation, COD to prepaid). Setup can create the
   playbook's WhatsApp templates from starter text and submit them; each message step is then mapped
   to one of the workspace's templates. A journey can only be turned on when every template is
   approved, quick-reply buttons match the reply step, and a WhatsApp number is connected.
@@ -413,6 +414,15 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 - **Split orders**: when an order ships in more than one parcel, each parcel's _Shipped_ message uses `order_shipped_partial` (“a parcel from your order … has shipped with … It has Cotton kurta ×1, … ”, at most three items then “and N more”) and its own tracking link. This needs the parcel's line items from Shopify; without them the parcel counts as the whole order and gets the normal message.
 - **Out for delivery** is only sent 07:00–21:00 India time. An update outside the window waits until 07:00 (up to 14 hours), and is skipped (“Already delivered”) if the parcel is delivered first. _Delivered_ and _Shipped_ have no window.
 - Test split orders with “Customer places a paid order” + **Two items**, then “Their latest order ships…” with **First parcel of a split order** ticked (the first item) and again unticked (the rest).
+
+## COD-to-prepaid notes
+
+- **COD to prepaid nudge** (`cod_to_prepaid`) waits 15 minutes after a cash-on-delivery order of ₹299 or more, then sends a payment link for the order total less the merchant's discount. The order must still be open: cancelled, already paid or “asked to cancel” orders end the journey (“Order no longer open”).
+- Setup asks for the discount: none (default, `cod_to_prepaid_link`, utility), a fixed amount or a percentage up to 50% with an optional ₹ cap (`cod_to_prepaid_link_offer`, marketing, so only opted-in customers get it). The amount can be changed on the journey page; switching between no discount and a discount means setting the journey up again, because the template changes.
+- Payment links are **test links** until a payment gateway is chosen (spike S-5): `https://<link domain>/pay/<24-character token>` shows the shop, order number, amount and saving, clearly marked as a test, and a **Pay (test)** button. Paying marks the link paid (`app.pay_test_payment_link`) and records `payment_link.paid`; the worker then marks the order paid (`cod_status = converted_to_prepaid`), moves the journey on, tags the order `converted_to_prepaid` and ends it as “Paid online”. Links expire after 24 hours (`workspace_settings.payment_link_hours`); the journey then ends as “Stayed cash on delivery”.
+- The template's button is a tracked short link to the payment page. The worker needs `LINK_BASE_URL` (the link domain) to build payment URLs.
+- The journey page shows payment links created, paid, the amount collected and the discounts given. Webhook subscribers can receive `payment_link.paid`.
+- Not yet: real gateways (Razorpay/Cashfree/Shopify invoice), marking the order paid in Shopify, the “after the customer confirms” timing, and a thank-you message after payment.
 
 ## Opt-out confirmation notes
 

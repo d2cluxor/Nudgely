@@ -23,6 +23,8 @@ import {
   saveTemplate,
   sendTestStoreEvent,
   setJourneyStatus,
+  setPrepaidDiscount,
+  prepaidSaving,
   setWelcomeCode,
   simulateSandboxReply,
   starterTemplates,
@@ -132,6 +134,7 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     expect(list.map((p) => p.key)).toEqual([
       'abandoned_cart_3_step',
       'cod_confirmation',
+      'cod_to_prepaid',
       'order_confirmation',
       'order_status_updates',
       'order_cancellation',
@@ -649,5 +652,104 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     const [audit] = await q<{ n: number }>(`select count(*)::int as n from audit_logs where workspace_id = $1 and target_type = 'workspace_settings'`);
     expect(audit!.n).toBeGreaterThan(0);
     await setJourneyStatus(pool, as(), journeys.welcome!, 'paused');
+  });
+
+  it('offers COD customers a payment link with a discount, and tags the order when they pay', async () => {
+    expect(prepaidSaving(1299, { kind: 'flat', value: 50, cap: null })).toBe(50);
+    expect(prepaidSaving(1299, { kind: 'percent', value: 10, cap: 100 })).toBe(100);
+    expect(prepaidSaving(999, { kind: 'percent', value: 5, cap: null })).toBe(49);
+    expect(prepaidSaving(40, { kind: 'flat', value: 100, cap: null })).toBe(39);
+    expect(prepaidSaving(999, { kind: 'none', value: null, cap: null })).toBe(0);
+
+    const setup = await playbookSetup(pool, as(), 'cod_to_prepaid');
+    expect(setup.slots.map((x) => [x.key, x.needs])).toEqual([
+      ['cod_to_prepaid_link_offer', ['offer']],
+      ['cod_to_prepaid_link', ['plain']],
+    ]);
+    expect(setup.prepaid).toEqual({ kind: 'none', value: null, cap: null });
+    await expect(
+      installPlaybook(pool, as(), 'cod_to_prepaid', { templates, prepaid: { kind: 'percent', value: 80 } }),
+    ).rejects.toMatchObject({ code: 'invalid' });
+    journeys.c2p = await installPlaybook(pool, as(), 'cod_to_prepaid', { templates, prepaid: { kind: 'flat', value: 50 } });
+    const j = (await getJourney(pool, as(), journeys.c2p))!;
+    expect(j.steps.map((x) => x.id)).toEqual(['n_wait', 'n_link_offer', 'n_send_offer', 'n_wait_pay', 'n_mark_paid', 'n_exit_nopay', 'n_exit_paid']);
+    expect(j.problems).toEqual([]);
+    expect(j.prepaid).toMatchObject({ discount: { kind: 'flat', value: 50 }, links: 0, paid: 0 });
+    expect(j.notes.join(' ')).toContain('test links');
+    await expect(setPrepaidDiscount(pool, as(), { kind: 'none' })).rejects.toMatchObject({ code: 'invalid' });
+    await setJourneyStatus(pool, as(), journeys.c2p, 'active');
+
+    const neha = (await upsertContact(pool, hasher, as(), { firstName: 'Neha', phone: '9876543240', source: 'manual' })).contactId;
+    await changeConsentManually(pool, as(), neha, { channel: 'whatsapp', purpose: 'marketing', action: 'grant', note: 'Signed up in store' });
+    sentTemplates.length = 0;
+    // A small order is left out; a big one waits 15 minutes, then gets the offer.
+    await sendTestStoreEvent(pool, as(), { kind: 'cod_order', phone: '9876543240', firstName: 'Neha', amount: 199 });
+    await sendTestStoreEvent(pool, as(), { kind: 'cod_order', phone: '9876543240', firstName: 'Neha', amount: 1299 });
+    await tick();
+    const runs = (await enrollmentsOf('c2p')).filter((x) => x.contact_id === neha);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ status: 'active', current_node_id: 'n_wait' });
+    expect(sentTemplates.map((x) => x.templateName)).not.toContain('cod_to_prepaid_link_offer');
+    await shift(0.3);
+    await tick();
+    const offer = sentTemplates.find((x) => x.templateName === 'cod_to_prepaid_link_offer')!;
+    expect(offer).toBeTruthy();
+    const text = JSON.stringify(offer.components);
+    expect(text).toContain('₹50');
+    expect(text).toContain('₹1,249');
+    const [link] = await q<{ id: string; provider_link_id: string; amount: string; discount_amount: string; status: string; url: string }>(
+      `select id, provider_link_id, amount::text, discount_amount::text, status, url from payment_links where workspace_id = $1 and journey_enrollment_id = $2`,
+      [runs[0]!.id],
+    );
+    expect(link).toMatchObject({ amount: '1249.00', discount_amount: '50.00', status: 'created', url: `https://go.nudgely.app/pay/${link!.provider_link_id}` });
+    // The button carries a tracked short link to the payment page.
+    const [short] = await q<{ destination_url: string }>(`select destination_url from short_links where workspace_id = $1 order by created_at desc limit 1`);
+    expect(short!.destination_url.startsWith(link!.url)).toBe(true);
+    expect((await enrollmentsOf('c2p')).find((x) => x.id === runs[0]!.id)).toMatchObject({ status: 'waiting', current_node_id: 'n_wait_pay' });
+
+    // The customer pays on the test page.
+    const pay = async (token: string) => (await pool.query<{ r: string }>('select app.pay_test_payment_link($1) as r', [token])).rows[0]!.r;
+    const info = (await pool.query<{ i: Record<string, unknown> }>('select app.test_payment_link($1) as i', [link!.provider_link_id])).rows[0]!.i;
+    expect(info).toMatchObject({ shop: 'Chai Co', amount: 1249, discount: 50, status: 'open' });
+    expect(await pay('x'.repeat(24))).toBe('not_found');
+    expect(await pay(link!.provider_link_id)).toBe('paid');
+    expect(await pay(link!.provider_link_id)).toBe('already_paid');
+    await tick();
+    expect((await enrollmentsOf('c2p')).find((x) => x.id === runs[0]!.id)).toMatchObject({ status: 'completed', exit_reason: 'converted' });
+    const [order] = await q<{ cod_status: string; financial_status: string; tags: string[] }>(
+      `select cod_status::text, financial_status, tags from orders where workspace_id = $1 and id = $2`,
+      [runs[0]!.trigger_ref_id],
+    );
+    expect(order).toMatchObject({ cod_status: 'converted_to_prepaid', financial_status: 'paid' });
+    expect(order!.tags).toContain('converted_to_prepaid');
+    const paidView = (await getJourney(pool, as(), journeys.c2p))!;
+    expect(paidView.prepaid).toMatchObject({ links: 1, paid: 1, collected: 1249, discounts: 50 });
+    expect(paidView.totals).toMatchObject({ goalMet: 1, completed: 0 });
+    expect(paidView.steps.find((x) => x.id === 'n_wait_pay')).toMatchObject({ typeLabel: 'Wait for payment', outcomes: [{ outcome: 'paid', count: 1 }] });
+
+    // A cancelled order gets nothing; an unpaid link expires and the journey ends.
+    await setPrepaidDiscount(pool, as(), { kind: 'percent', value: 10, cap: 100 });
+    await sendTestStoreEvent(pool, as(), { kind: 'cod_order', phone: '9876543240', firstName: 'Neha', amount: 2000 });
+    await sendTestStoreEvent(pool, as(), { kind: 'cod_order', phone: '9876543240', firstName: 'Neha', amount: 600 });
+    await tick();
+    const totalOf = async (orderId: string) => (await q<{ t: string }>(`select total::text as t from orders where workspace_id = $1 and id = $2`, [orderId]))[0]!.t;
+    const later = (await enrollmentsOf('c2p')).filter((x) => x.contact_id === neha && x.id !== runs[0]!.id);
+    const first = (await Promise.all(later.map(async (x) => ((await totalOf(x.trigger_ref_id)) === '2000.00' ? x : null)))).find(Boolean)!;
+    const second = later.find((x) => x.id !== first.id)!;
+    await pool.query(`update orders set cancelled_at = now() where id = $1`, [first!.trigger_ref_id]);
+    await shift(0.3);
+    await tick();
+    const after = await enrollmentsOf('c2p');
+    expect(after.find((x) => x.id === first!.id)).toMatchObject({ status: 'exited', exit_reason: 'order_closed' });
+    const [late] = await q<{ provider_link_id: string; amount: string }>(
+      `select provider_link_id, amount::text from payment_links where workspace_id = $1 and journey_enrollment_id = $2`,
+      [second!.id],
+    );
+    expect(late!.amount).toBe('540.00');
+    await shift(25);
+    await tick();
+    expect((await enrollmentsOf('c2p')).find((x) => x.id === second!.id)).toMatchObject({ status: 'completed', exit_reason: 'stayed_cod' });
+    expect(await pay(late!.provider_link_id)).toBe('closed');
+    await setJourneyStatus(pool, as(), journeys.c2p, 'paused');
   });
 });
