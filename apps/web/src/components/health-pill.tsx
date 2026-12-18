@@ -26,8 +26,9 @@ export function HealthPill() {
     : issues.length === 0
       ? 'All systems normal'
       : `${issues.length} ${issues.length === 1 ? 'issue' : 'issues'}`;
-  const style =
-    !data || issues.length === 0
+  const style = !data
+    ? 'bg-surface-2 text-fg-muted'
+    : issues.length === 0
       ? 'bg-success-bg text-success'
       : danger
         ? 'bg-danger-bg text-danger'

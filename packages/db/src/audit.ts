@@ -67,6 +67,25 @@ export async function listAuditLogs(
   });
 }
 
+/**
+ * True for a raw row-level trigger entry ("stores: insert") that summarise() has no wording for.
+ * Home's short feed skips these; the full audit log still shows them.
+ */
+export function isRawTableChange(e: Pick<AuditEntry, 'action' | 'summary'>): boolean {
+  return /^[a-z_]+\.(insert|update|delete)$/.test(e.action) && e.summary === summarise(e.action, null, null) && !KNOWN_TABLE_ACTIONS.has(e.action);
+}
+
+const KNOWN_TABLE_ACTIONS = new Set([
+  'workspace_members.insert',
+  'workspace_members.update',
+  'workspace_members.delete',
+  'invitations.insert',
+  'invitations.update',
+  'subscriptions.insert',
+  'provider_credentials.insert',
+  'provider_credentials.update',
+]);
+
 const istTime = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' });
 
 /** Plain-English one-liners for the common actions; anything else falls back to the action name. */

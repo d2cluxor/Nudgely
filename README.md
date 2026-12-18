@@ -151,6 +151,7 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 | 61  | Notifications read in core, polled by the bell        | Doc 03 F-16, doc 09 §4.1                                                                                                                                                                 | Rows stay as type + payload; `describeNotification` in core turns them into title, text and a link, and only ever builds a link from a valid id. The bell is a client component that reads the workspace from the URL, so the 39 pages using the top bar are unchanged. Polling once a minute instead of a live connection; no email or push copies yet                                                                                                                                                         |
 | 62  | Status pill lists only what stops sending             | Doc 09 §4.1                                                                                                                                                                              | One query of counts per check, refreshed with the bell (page change and once a minute). Deliberate states are not issues (manual webhook pause, a template submitted less than 24 hours ago). A brand-new workspace shows one amber issue, "No WhatsApp number connected", which doubles as a setup prompt. Template wait uses the latest version’s `submitted_at`, not `updated_at`                                                                                                                            |
 | 63  | Command palette without a new dependency              | Doc 09 §4.2                                                                                                                                                                              | A native `<dialog>` with an ARIA combobox and listbox instead of cmdk: the dialog keeps focus inside and the page inert. The page list mirrors each page’s own permission check, so nobody is offered a page that answers "not found". Contacts reuse `listContacts`, so search and masking match the Audience page                                                                                                                                                                                             |
+| 64  | Home milestones from live data                        | Doc 09 H1, §7.1 M1/M2                                                                                                                                                                    | No onboarding state table: each step is derived from what exists (store, number, notice, journey, templates, a delivered message), so it can never disagree with the product. The wizard (A6) is not built; the checklist links to each settings page instead. Cart recovery = checkouts marked recovered over checkouts abandoned in the last 7 days                                                                                                                                                           |
 
 ## Contacts and consent notes
 
@@ -294,6 +295,14 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
   (name, email or phone, masked for roles without PII access, same matching as Audience),
   campaigns, journeys, templates and segments, up to five each. Arrow keys move, Enter opens,
   Escape closes. Recent items and help articles are not built.
+- **Home** (doc 09 H1, §7): the setup checklist now reads real progress: store connected,
+  WhatsApp number, live consent notice, an active journey, templates submitted (M1, "armed"),
+  then the first delivered message (M2), with "Invite your team" as optional. Once armed, Home
+  adds today's numbers (revenue credited to messages, messages sent and delivered, carts
+  recovered in the last 7 days, active journeys), a "Needs attention" list (the status-pill
+  issues plus erasure requests to approve, COD orders to confirm, rejected templates and paused
+  campaigns, each only for roles that act on it) and the latest changes from the audit log.
+  The checklist disappears after the first delivery. "Today" is the India calendar day.
 - **Settings → Sending rules** sets marketing quiet hours (half-hour steps, India time, 8 to 16
   hours long) and how many marketing messages one customer can get in 24 hours (1–5) and in 7
   days (1–20, never below the daily limit). Owners and admins can change them; everyone else
