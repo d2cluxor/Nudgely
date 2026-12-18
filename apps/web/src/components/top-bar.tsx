@@ -1,4 +1,5 @@
-import { Bell, CheckCircle2, Search } from 'lucide-react';
+import { CheckCircle2, Search } from 'lucide-react';
+import { NotificationBell } from './notification-bell';
 
 export function TopBar({ title }: { title: string }) {
   return (
@@ -18,13 +19,7 @@ export function TopBar({ title }: { title: string }) {
         <CheckCircle2 aria-hidden className="size-4" />
         All systems normal
       </span>
-      <button
-        type="button"
-        className="grid size-10 place-items-center rounded-md text-fg-muted hover:bg-surface-2"
-        aria-label="Notifications"
-      >
-        <Bell aria-hidden className="size-5" />
-      </button>
+      <NotificationBell />
     </header>
   );
 }

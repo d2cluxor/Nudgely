@@ -1,0 +1,88 @@
+/**
+ * How each notification type reads in the bell and on the notifications page (doc 03 F-16).
+ * Payloads are written by the db layer; anything missing falls back to a plain line, and an
+ * unknown type still shows rather than disappearing.
+ */
+export interface NotificationView {
+  title: string;
+  body: string | null;
+  /** Path inside the workspace, starting with '/'; the caller prefixes `/w/<slug>`. */
+  href: string | null;
+  tone: 'info' | 'warning' | 'danger';
+}
+
+const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const id = (v: unknown) => (typeof v === 'string' && UUID.test(v) ? v : null);
+
+const ERASURE_FROM: Record<string, string> = {
+  contact_request: 'A customer asked for their data to be deleted.',
+  merchant_request: 'Your team asked for a contact’s data to be deleted.',
+  shopify_customers_redact: 'Shopify sent a customer data deletion request; it runs automatically.',
+  shopify_shop_redact: 'Shopify asked for all store data to be deleted.',
+};
+
+export function describeNotification(
+  type: string,
+  payload: Record<string, unknown>,
+): NotificationView {
+  switch (type) {
+    case 'erasure_requested': {
+      const origin = str(payload.origin) ?? '';
+      return {
+        title: 'Erasure request',
+        body: ERASURE_FROM[origin] ?? 'A request to delete a contact’s data was recorded.',
+        href: '/settings/compliance#erasure-title',
+        tone: origin === 'shopify_customers_redact' ? 'info' : 'warning',
+      };
+    }
+    case 'shopify_data_request': {
+      const contact = id(payload.contact_id);
+      return {
+        title: 'Customer data request from Shopify',
+        body: contact
+          ? 'A customer asked the store for their data. Download a copy and send it to them.'
+          : 'A customer asked the store for their data, but no matching contact was found here.',
+        href: contact ? `/audience/${contact}#access-title` : null,
+        tone: 'warning',
+      };
+    }
+    case 'store_uninstalled':
+      return {
+        title: 'Shopify app uninstalled',
+        body: 'Running campaigns were paused and scheduled ones went back to drafts.',
+        href: '/settings/store',
+        tone: 'danger',
+      };
+    case 'webhook_paused':
+    case 'webhook_disabled':
+    case 'webhook_dead_letter': {
+      const endpoint = id(payload.endpoint_id);
+      const url = str(payload.url);
+      const body =
+        type === 'webhook_paused'
+          ? `Deliveries to ${url ?? 'an endpoint'} were paused after ${Number(payload.failures) || 'repeated'} failures in a row.`
+          : type === 'webhook_disabled'
+            ? `${url ?? 'An endpoint'} answered 410 Gone, so it was turned off.`
+            : `A ${str(payload.event_type) ?? 'webhook'} event to ${url ?? 'an endpoint'} ran out of retries.`;
+      return {
+        title:
+          type === 'webhook_dead_letter'
+            ? 'Webhook event not delivered'
+            : type === 'webhook_paused'
+              ? 'Webhook paused'
+              : 'Webhook turned off',
+        body,
+        href: endpoint ? `/settings/webhooks/${endpoint}` : '/settings/webhooks',
+        tone: type === 'webhook_dead_letter' ? 'warning' : 'danger',
+      };
+    }
+    default:
+      return {
+        title: type.replace(/[_.]/g, ' ').replace(/^./, (c) => c.toUpperCase()),
+        body: null,
+        href: null,
+        tone: 'info',
+      };
+  }
+}

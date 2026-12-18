@@ -13,3 +13,4 @@ export * from './shopify';
 export * from './journeys';
 export * from './webhooks';
 export * from './delivery';
+export * from './notifications';
