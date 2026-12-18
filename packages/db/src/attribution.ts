@@ -53,6 +53,11 @@ export async function processLinkClicks(pool: Pool, workspaceId: string, limit =
               select 1 from attribution_touches t
                where t.contact_id = j.contact_id and t.message_id = j.message_id and t.touch_type = 'click'
                  and t.occurred_at > j.occurred_at - make_interval(secs => $3) and t.occurred_at <= j.occurred_at)),
+       mc as (
+         update messages m set first_clicked_at = least(coalesce(m.first_clicked_at, f.at), f.at)
+           from (select message_id, message_created_at, min(occurred_at) as at from fresh group by 1, 2) f
+          where m.id = f.message_id and m.created_at = f.message_created_at
+          returning 1),
        ev as (
          insert into message_events (workspace_id, occurred_at, message_id, message_created_at, event_type)
          select $2, occurred_at, message_id, message_created_at, 'clicked' from fresh),

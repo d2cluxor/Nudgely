@@ -19,3 +19,4 @@ export * from './journeys';
 export * from './cod';
 export * from './webhooks';
 export * from './timeline';
+export * from './analytics';

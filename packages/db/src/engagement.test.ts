@@ -11,6 +11,8 @@ import {
   saveAutoReplies,
   workspacesWithJourneyWork,
   attributeOrder,
+  attributionReport,
+  creditedOrders,
   getAttributionSettings,
   saveAttributionSettings,
   campaignResults,
@@ -208,6 +210,42 @@ describe.skipIf(!url)('clicks, attribution and replies against Postgres', () => 
     // Saving the same rules again changes nothing.
     expect((await saveAttributionSettings(pool, as(), input)).version).toBe(1);
     expect(await due()).not.toContain(old);
+  });
+
+  it('reports sends, clicks and credited orders by campaign, template and channel', async () => {
+    // State from the tests above: 3 campaign messages, Asha and Bharat clicked, Asha's two
+    // orders credited (1,200 subtotal and 300) under the 3-day, subtotal rules.
+    const bySource = await attributionReport(pool, as('analyst'), { days: '30', group: 'source' });
+    expect(bySource.rule).toMatchObject({ clickWindowDays: 3, revenueMeasure: 'subtotal', recomputePending: 0 });
+    expect(bySource.rows).toEqual([
+      { key: `campaign:${campaignId}`, kind: 'campaign', name: 'Diwali Sale — VIPs', sent: 3, delivered: 0, clicked: 2, orders: 2, revenue: 1500 },
+    ]);
+    expect(bySource.totals).toMatchObject({ sent: 3, clicked: 2, orders: 2, revenue: 1500 });
+    // Store revenue: o1 (subtotal 1,200), o3, o4, o6 and the 10-day-old o7; cancelled ones left out.
+    expect(bySource.store).toEqual({ orders: 5, revenue: 1200 + 500 + 999 + 300 + 450 });
+    expect((await attributionReport(pool, as(), { days: 7 })).store.orders).toBe(4);
+    expect((await attributionReport(pool, as(), { days: 'bad', group: 'bad' })).days).toBe(30);
+
+    const byTemplate = await attributionReport(pool, as(), { group: 'template' });
+    expect(byTemplate.rows.map((r) => [r.name, r.orders])).toEqual([['sale_link', 2]]);
+    const byChannel = await attributionReport(pool, as(), { group: 'channel' });
+    expect(byChannel.rows.map((r) => [r.key, r.name, r.sent])).toEqual([['channel:whatsapp', 'WhatsApp', 3]]);
+
+    const masked = await creditedOrders(pool, as('analyst'), { days: 30, key: `campaign:${campaignId}` });
+    expect(masked!.name).toBe('Diwali Sale — VIPs');
+    expect(masked!.orders.map((o) => [o.revenue, o.matchMethod, o.template])).toEqual([
+      [300, 'identity_window', 'sale_link'],
+      [1200, 'identity_window', 'sale_link'],
+    ]);
+    expect(masked!.orders[0]!.contact).toBe('asha · •••• 3210');
+    expect(masked!.orders[0]!.minutesToOrder).toBeGreaterThan(2 * 24 * 60 - 5);
+    const full = await creditedOrders(pool, as(), { days: 30, key: `template:${byTemplate.rows[0]!.key.split(':')[1]}` });
+    expect(full!.orders[1]!.contact).toBe('asha · +919876543210');
+    expect(await creditedOrders(pool, as(), { key: "campaign:x' or 1=1" })).toBeNull();
+    expect(await creditedOrders(pool, as(), { key: `journey:${randomUUID()}` })).toBeNull();
+    // The click shows on the message itself too (contact timeline).
+    const [m] = (await pool.query<{ n: number }>(`select count(*)::int as n from messages where campaign_id = $1 and first_clicked_at is not null`, [campaignId])).rows;
+    expect(m!.n).toBe(2);
   });
 
   it('applies STOP and START keywords and stores replies', async () => {

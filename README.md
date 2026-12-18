@@ -28,12 +28,13 @@ packages/
               normaliser + store settings, journeys (install, enroll, runner), job sweeps
   jobs/       Runtime-agnostic task + schedule definitions, cron, in-process LocalRunner
 db/
-  migrations/ 001–029 SQL (forced RLS on every tenant table; 013 = auth tables + app_auth role,
+  migrations/ 001–030 SQL (forced RLS on every tenant table; 013 = auth tables + app_auth role,
               014 = audit actor email, 015 imports, 016 template drafts, 017 segment names,
               018 job sweeps + RFM snapshots, 019 campaigns, 020 links/attribution, 021 Shopify sync,
               022 journey runner, 023 keyword confirmation replies, 024 marketing-granted event,
               025 outbound webhooks, 026 order status page + order_cancelled trigger,
-              027 parcel line items, 028 welcome code, 029 attribution recompute)
+              027 parcel line items, 028 welcome code, 029 attribution recompute,
+              030 message first-click backfill)
   seed/       Plans, playbooks, roles, feature flags
   tests/      run_validation.sh + rls_isolation_test.sql
 docs/plan/    Planning pack (docs 00–17, research)
@@ -141,6 +142,7 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 | 52  | Split shipments and the delivery window               | F-11F: one message per parcel naming its items; _out for delivery_ only 07:00–21:00                                                                                                      | Fulfilments keep their Shopify line items (027). A parcel is part of a split order when the order has more than one parcel with items, or more items than have shipped; it then gets `order_shipped_partial` with the new `fulfillment.items` binding. Steps can carry a `send_window` (India time, any purpose): outside it the step waits for the window, up to `max_delay`, and `skip_if_delivered` drops it if the parcel arrives first                                                                     |
 | 53  | Welcome series shape                                  | F-11D: 3 messages (now, day 2, day 5) by default, optional merchant code, exit on order or continue; doc 08 §8.6 has one WhatsApp message and a day-3 email                              | Three WhatsApp messages by default (one on request); the code lives in `workspace_settings.welcome_code` and is quoted by separate templates (`welcome_code_offer`, `welcome_reminder_code`) chosen at setup, since a WhatsApp template cannot drop a sentence. Setup picks the variant once; the code can be changed later but not removed while quoted                                                                                                                                                        |
 | 54  | Attribution settings and recompute                    | Doc 14 §5.1/§6: window 1/3/7 days, message age 1–14 days, revenue `net` or `gross`, each change audited and backfilled over 90 days; doc 09 puts it in workspace settings (owner, admin) | Settings → Attribution (`workspace.settings.edit` to change, everyone with `workspace.settings.read` sees it). Revenue is order total or Shopify's `subtotal_price` (after discounts, without tax and shipping); refund-adjusted revenue, view-through and POS are not offered yet. A save that changes something bumps `settings_version`; the order queue then returns every non-cancelled, non-test order of the last 90 days computed before the change, newest first, and the page shows how many are left |
+| 55  | Analytics before rollups                              | Doc 09 §12.2 N2 and doc 14 §10 build reports on `daily_metrics`; raw drill-downs are limited to 90 days                                                                                  | The first Analytics page reads `messages` and `conversions` directly, for the last 7, 30 or 90 days, until rollups exist. Marketing messages only (others never get credit). Messages count by send time, orders by order time. Spend and ROI wait for message charges                                                                                                                                                                                                                                          |
 
 ## Contacts and consent notes
 
@@ -223,6 +225,17 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
   landing URL finds the click even when the buyer isn't a known contact. Cancelled orders lose
   their credit. The worker checks orders new or changed in the last 2 days every 5 minutes, and
   again 15 minutes after each order for late clicks.
+- **Analytics** (sidebar) shows the last 7, 30 or 90 days: attributed revenue and orders, the
+  share of store revenue not credited to any message, marketing messages sent and clicked, and a
+  table by campaign or journey, template, or channel (sent, delivered, clicked, orders, revenue,
+  revenue per message). Every revenue figure is labelled with the rule behind it ("Attributed ·
+  last click · 1-day window · order total"), and the page warns while a rule change is still
+  being recalculated. A row with orders opens the credited orders: buyer (phone masked without
+  `contacts.read_pii`), the message and template clicked, how long before the order, and whether
+  the click code was in the order's landing page or it was the buyer's last click. It reads live
+  tables (no daily rollups yet); spend, ROI, delivery and COD reports come later.
+- Fixed on the way: a message's `first_clicked_at` is now set when its first click is processed
+  (030 fills it in for past clicks), so the contact timeline shows clicks too.
 - **Settings → Attribution** changes the click window (1, 3 or 7 days), the message age limit
   (1–14 days), whether several orders after one click all count, and the revenue counted (order
   total, or products after discounts without tax and shipping). Owners and admins can change it;
