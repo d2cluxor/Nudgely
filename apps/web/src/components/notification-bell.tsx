@@ -2,75 +2,35 @@
 
 import { Bell } from 'lucide-react';
 import Link from 'next/link';
-import { useParams, usePathname, useRouter } from 'next/navigation';
-import { useCallback, useEffect, useId, useRef, useState, useTransition } from 'react';
+import { useRouter } from 'next/navigation';
+import { useId, useTransition } from 'react';
 import {
   markAllNotificationsReadAction,
   markNotificationReadAction,
 } from '@/app/notification-actions';
 import type { FeedItem } from '@/lib/notification-feed';
 import { TONE_DOT, timeAgo } from '@/lib/notification-style';
+import { useTopBarPanel } from '@/lib/use-top-bar-panel';
 
-const POLL_MS = 60_000;
 /**
  * Top-bar bell (doc 09 §4.1, doc 03 F-16). Reads the workspace from the URL, so the many pages
- * that render the top bar need no extra props. Polls once a minute while the tab is visible.
+ * that render the top bar need no extra props.
  */
 export function NotificationBell() {
-  const params = useParams<{ slug?: string }>();
-  const slug = typeof params.slug === 'string' ? params.slug : null;
-  const pathname = usePathname();
   const router = useRouter();
-  const [open, setOpen] = useState(false);
-  const [feed, setFeed] = useState<{ unread: number; items: FeedItem[] } | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [, startTransition] = useTransition();
   const panelId = useId();
-  const wrap = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
-
-  const load = useCallback(async () => {
-    if (!slug) return;
-    try {
-      const r = await fetch(`/w/${slug}/notifications/feed`, { cache: 'no-store' });
-      if (!r.ok) throw new Error(String(r.status));
-      setFeed(await r.json());
-      setFailed(false);
-    } catch {
-      setFailed(true);
-    }
-  }, [slug]);
-
-  useEffect(() => {
-    // Load on arrival and on each page change, then once a minute while the tab is visible.
-    const first = setTimeout(() => void load(), 0);
-    const t = setInterval(() => {
-      if (document.visibilityState === 'visible') void load();
-    }, POLL_MS);
-    return () => {
-      clearTimeout(first);
-      clearInterval(t);
-    };
-  }, [load, pathname]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setOpen(false);
-        button.current?.focus();
-      }
-    };
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
+  const [, startTransition] = useTransition();
+  const {
+    slug,
+    open,
+    setOpen,
+    data: feed,
+    setData: setFeed,
+    failed,
+    load,
+    wrap,
+    button,
+  } = useTopBarPanel<{ unread: number; items: FeedItem[] }>('notifications/feed');
 
   if (!slug) return null;
   const unread = feed?.unread ?? 0;
@@ -103,7 +63,7 @@ export function NotificationBell() {
   };
 
   return (
-    <div ref={wrap} className="relative">
+    <div ref={wrap} className="sm:relative">
       <button
         ref={button}
         type="button"
@@ -131,7 +91,7 @@ export function NotificationBell() {
           id={panelId}
           role="region"
           aria-label="Notifications"
-          className="absolute right-0 z-20 mt-2 w-[min(24rem,calc(100vw-2rem))] rounded-lg border border-border bg-bg shadow-lg"
+          className="absolute inset-x-4 top-full z-20 mt-1 sm:inset-x-auto sm:top-auto sm:right-0 sm:mt-2 sm:w-96 rounded-lg border border-border bg-bg shadow-lg"
         >
           <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2">
             <h2 className="font-semibold">Notifications</h2>

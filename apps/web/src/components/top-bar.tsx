@@ -1,4 +1,5 @@
-import { CheckCircle2, Search } from 'lucide-react';
+import { Search } from 'lucide-react';
+import { HealthPill } from './health-pill';
 import { NotificationBell } from './notification-bell';
 
 export function TopBar({ title }: { title: string }) {
@@ -14,11 +15,7 @@ export function TopBar({ title }: { title: string }) {
         Search
         <kbd className="font-mono text-xs">⌘K</kbd>
       </button>
-      {/* Health pill (doc 09 §4.1): summarises anything that can block sending. Static until channels exist. */}
-      <span className="inline-flex min-h-8 items-center gap-1.5 rounded-full bg-success-bg px-3 text-xs font-medium text-success">
-        <CheckCircle2 aria-hidden className="size-4" />
-        All systems normal
-      </span>
+      <HealthPill />
       <NotificationBell />
     </header>
   );
