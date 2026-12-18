@@ -1,6 +1,7 @@
 import {
   CAMPAIGN_LIMITS,
   DEFAULT_FREQUENCY_CAP,
+  DEFAULT_WEEKLY_CAP,
   DEFAULT_QUIET_HOURS,
   assertCan,
   broadcastBindingProblems,
@@ -61,18 +62,23 @@ const STALE_SENDING_MINUTES = 10;
 // ---------------------------------------------------------------------------
 export interface Policies {
   quiet: QuietHours;
+  /** Marketing messages per contact per 24 hours, and per 7 days. */
   cap: number;
+  weeklyCap: number;
 }
 
 export async function messagingPolicies(db: Queryable): Promise<Policies> {
-  const r = await db.query<{ q: { start?: string; end?: string } | null; cap: string | null }>(
-    `select quiet_hours->'marketing' as q, freq_caps->'marketing'->'whatsapp'->>'max' as cap from messaging_policies limit 1`,
+  const r = await db.query<{ q: { start?: string; end?: string } | null; cap: string | null; week: string | null }>(
+    `select quiet_hours->'marketing' as q, freq_caps->'marketing'->'whatsapp'->>'max' as cap,
+            freq_caps->'marketing'->'whatsapp'->>'weekly_max' as week
+       from messaging_policies limit 1`,
   );
   const row = r.rows[0];
   const valid = (t?: string) => typeof t === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
   const quiet = row?.q && valid(row.q.start) && valid(row.q.end) ? { start: row.q.start!, end: row.q.end! } : DEFAULT_QUIET_HOURS;
   const cap = row?.cap != null && /^\d+$/.test(row.cap) ? Number(row.cap) : DEFAULT_FREQUENCY_CAP;
-  return { quiet, cap };
+  const weeklyCap = row?.week != null && /^\d+$/.test(row.week) ? Number(row.week) : DEFAULT_WEEKLY_CAP;
+  return { quiet, cap, weeklyCap };
 }
 
 export interface ApprovedTemplate {
@@ -138,10 +144,13 @@ function classified(where: string): string {
     from m)`;
 }
 
-const capSql = (contactExpr: string, capParam: string, excludeExpr = 'null') =>
-  `(${capParam}::int > 0 and (select count(*) from messages g where g.contact_id = ${contactExpr} and g.channel = 'whatsapp'
+/** True when the contact already had the most marketing messages allowed in 24 hours or 7 days. */
+const capSql = (contactExpr: string, dayParam: string, weekParam: string, excludeExpr = 'null') =>
+  `coalesce((select (${dayParam}::int > 0 and count(*) filter (where g.created_at > now() - interval '24 hours') >= ${dayParam}::int)
+                 or (${weekParam}::int > 0 and count(*) >= ${weekParam}::int)
+      from messages g where g.contact_id = ${contactExpr} and g.channel = 'whatsapp'
       and g.purpose = 'marketing' and g.status in ('sending', 'sent', 'delivered', 'read')
-      and g.created_at > now() - interval '24 hours' and g.id is distinct from ${excludeExpr}) >= ${capParam}::int)`;
+      and g.created_at > now() - interval '7 days' and g.id is distinct from ${excludeExpr}), false)`;
 
 // ---------------------------------------------------------------------------
 // Drafts
@@ -270,6 +279,7 @@ export interface CampaignReview {
   deferredTo: Date | null;
   quietHours: QuietHours;
   frequencyCap: number;
+  weeklyCap: number;
   largeSend: boolean;
   account: { id: string; name: string; sandbox: boolean } | null;
   problems: string[];
@@ -302,6 +312,7 @@ async function reviewIn(db: Queryable, c: CampaignRow, now: Date): Promise<Campa
     deferredTo: null,
     quietHours: pol.quiet,
     frequencyCap: pol.cap,
+    weeklyCap: pol.weeklyCap,
     largeSend: false,
     account: null,
     problems,
@@ -343,15 +354,16 @@ async function reviewIn(db: Queryable, c: CampaignRow, now: Date): Promise<Campa
     const aud = await segmentAudienceWhere(db, c.segment_id, params);
     if (!aud) problems.push('The segment was deleted. Choose another.');
     else {
-      params.push(pol.cap);
-      const capP = `$${params.length}`;
+      params.push(pol.cap, pol.weeklyCap);
+      const capP = `$${params.length - 1}`;
+      const weekP = `$${params.length}`;
       const r = await db.query<Record<string, string>>(
         `${classified(aud.where)}
          select count(*) as total,
                 count(*) filter (where skip = 'invalid_recipient') as no_phone,
                 count(*) filter (where skip = 'suppressed') as suppressed,
                 count(*) filter (where skip = 'no_consent') as no_consent,
-                count(*) filter (where skip is null and ${capSql('x.id', capP)}) as capped
+                count(*) filter (where skip is null and ${capSql('x.id', capP, weekP)}) as capped
            from x`,
         params,
       );
@@ -796,7 +808,7 @@ export async function sendRunBatch(
                             and s.channel = 'whatsapp' and (s.expires_at is null or s.expires_at > now())
                            where i.contact_id = c.id and i.type = 'phone' and i.value = c.phone_e164) then 'suppressed'
              when coalesce((select k.status::text from consents k where k.contact_id = c.id and k.channel = 'whatsapp' and k.purpose = 'marketing'), '') <> 'granted' then 'no_consent'
-             when ${capSql('c.id', '$2', 'm.id')} then 'frequency_cap'
+             when ${capSql('c.id', '$2', '$4', 'm.id')} then 'frequency_cap'
            end as reason
          from messages m left join contacts c on c.id = m.contact_id
         where m.id = any($1::uuid[]) and m.status = 'sending'),
@@ -808,7 +820,7 @@ export async function sendRunBatch(
          insert into message_events (workspace_id, occurred_at, message_id, message_created_at, event_type, skip_reason)
          select $3, now(), id, created_at, 'skipped', skip_reason from upd)
        select id from upd`,
-      [ids, pol.cap, workspaceId],
+      [ids, pol.cap, workspaceId, pol.weeklyCap],
     );
     const skippedIds = new Set(gated.rows.map((x) => x.id));
     const todo = await db.query<{ id: string; to_address: string; first_name: string | null; last_name: string | null }>(

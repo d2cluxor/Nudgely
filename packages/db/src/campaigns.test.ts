@@ -162,6 +162,10 @@ describe.skipIf(!url)('campaigns against Postgres', () => {
     const r = await reviewCampaign(pool, as(), id);
     expect(r.excluded.frequencyCap).toBe(2); // asha and noname got one today
     expect(r.sendable).toBe(1); // bad's earlier send failed, so it does not count toward the cap
+    // The weekly limit applies on its own (set directly: the settings page would not allow a
+    // weekly limit below the daily one).
+    await pool.query(`update messaging_policies set freq_caps = '{"marketing": {"whatsapp": {"max": 5, "per": "P1D", "weekly_max": 1}}}' where workspace_id = $1`, [ws.workspaceId]);
+    expect((await reviewCampaign(pool, as(), id)).excluded.frequencyCap).toBe(2);
     await pool.query(`update messaging_policies set freq_caps = '{"marketing": {"whatsapp": {"max": 5, "per": "P1D"}}}' where workspace_id = $1`, [ws.workspaceId]);
     await scheduleCampaign(pool, as(), id);
     const runId = await startCampaign(pool, ws.workspaceId, id);

@@ -84,6 +84,55 @@ export function nextSendableTime(at: Date, q: QuietHours, offset = IST_OFFSET_MI
 }
 
 // ---------------------------------------------------------------------------
+// Sending rules (FR-WS-010, doc 07 §9): editable by owners and admins within guardrails.
+// ---------------------------------------------------------------------------
+export const DEFAULT_WEEKLY_CAP = 5; // marketing messages per contact per 7 days (doc 07 §9.2 DEFAULT)
+/** Quiet hours may be narrowed, but never below 8 hours (doc 07 §9.1 guardrail). */
+export const MIN_QUIET_MINUTES = 8 * 60;
+/** And never so wide that fewer than 8 hours a day are left for marketing. */
+export const MAX_QUIET_MINUTES = 16 * 60;
+export const DAILY_CAP_RANGE = [1, 5] as const;
+export const WEEKLY_CAP_RANGE = [1, 20] as const;
+
+export interface SendingRules {
+  quiet: QuietHours;
+  dailyCap: number;
+  weeklyCap: number;
+}
+
+/** Minutes of quiet in a day for these hours (0 when start = end). */
+export function quietMinutes(q: QuietHours): number {
+  return (toMin(q.end) - toMin(q.start) + 1440) % 1440;
+}
+
+/** Problems with proposed rules, as sentences for people; empty when they can be saved. */
+export function sendingRuleProblems(r: SendingRules): string[] {
+  const out: string[] = [];
+  const time = /^([01]\d|2[0-3]):[0-5]\d$/;
+  if (!time.test(r.quiet.start) || !time.test(r.quiet.end))
+    out.push('Choose a start and end time for quiet hours.');
+  else {
+    const q = quietMinutes(r.quiet);
+    if (q < MIN_QUIET_MINUTES) out.push('Quiet hours must last at least 8 hours.');
+    else if (q > MAX_QUIET_MINUTES)
+      out.push('Quiet hours can last at most 16 hours, so offers can go out for 8 hours a day.');
+  }
+  const int = (n: number, [lo, hi]: readonly [number, number]) =>
+    Number.isInteger(n) && n >= lo && n <= hi;
+  if (!int(r.dailyCap, DAILY_CAP_RANGE))
+    out.push(
+      `The daily limit must be between ${DAILY_CAP_RANGE[0]} and ${DAILY_CAP_RANGE[1]} messages.`,
+    );
+  if (!int(r.weeklyCap, WEEKLY_CAP_RANGE))
+    out.push(
+      `The weekly limit must be between ${WEEKLY_CAP_RANGE[0]} and ${WEEKLY_CAP_RANGE[1]} messages.`,
+    );
+  else if (int(r.dailyCap, DAILY_CAP_RANGE) && r.weeklyCap < r.dailyCap)
+    out.push('The weekly limit cannot be lower than the daily limit.');
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // Template variables at send time
 // ---------------------------------------------------------------------------
 /** Sources a broadcast can fill: there is no order or cart behind a campaign message. */

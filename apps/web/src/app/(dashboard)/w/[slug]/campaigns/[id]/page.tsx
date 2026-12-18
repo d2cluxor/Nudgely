@@ -231,7 +231,7 @@ function ReviewPanel({ review, children }: { review: CampaignReview; children: R
         <dt className="pl-3 text-fg-muted">Opted out or blocked</dt>
         <dd className="text-right tabular-nums text-fg-muted">−{num(ex.suppressed)}</dd>
         <dt className="pl-3 text-fg-muted">
-          Frequency cap ({review.frequencyCap} marketing / 24 h)
+          Message limit ({review.frequencyCap} a day, {review.weeklyCap} a week)
         </dt>
         <dd className="text-right tabular-nums text-fg-muted">−{num(ex.frequencyCap)}</dd>
         <dt className="font-semibold">Will receive it</dt>

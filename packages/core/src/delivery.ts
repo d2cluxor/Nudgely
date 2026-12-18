@@ -28,11 +28,11 @@ const SKIPS: Record<string, ReasonInfo> = {
   },
   frequency_cap: {
     label: 'Message limit reached',
-    fix: 'The customer already got the most marketing messages allowed for the period. The limit protects your number’s quality rating.',
+    fix: 'The customer already got the most marketing messages allowed for the period. The limit protects your number’s quality rating; change it in Settings → Sending rules.',
   },
   quiet_hours: {
     label: 'Quiet hours',
-    fix: 'Held back at night. It is sent when quiet hours end.',
+    fix: 'Held back at night. It is sent when quiet hours end (Settings → Sending rules).',
   },
   max_delay: {
     label: 'Too late after quiet hours',

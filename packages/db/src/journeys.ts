@@ -1437,13 +1437,15 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
     }
     const settings = e.definition.settings ?? {};
     const pol = await messagingPolicies(db);
-    if (purpose === 'marketing' && settings.respect_frequency_caps !== false && pol.cap > 0) {
-      const c = await db.query<{ n: number }>(
-        `select count(*)::int as n from messages where contact_id = $1 and channel = 'whatsapp' and purpose = 'marketing'
-            and status in ('sending', 'sent', 'delivered', 'read') and created_at > now() - interval '24 hours'`,
+    if (purpose === 'marketing' && settings.respect_frequency_caps !== false) {
+      const c = await db.query<{ day: number; week: number }>(
+        `select count(*) filter (where created_at > now() - interval '24 hours')::int as day, count(*)::int as week
+           from messages where contact_id = $1 and channel = 'whatsapp' and purpose = 'marketing'
+            and status in ('sending', 'sent', 'delivered', 'read') and created_at > now() - interval '7 days'`,
         [contact.id],
       );
-      if (c.rows[0]!.n >= pol.cap) return skip('frequency_cap');
+      const n = c.rows[0]!;
+      if ((pol.cap > 0 && n.day >= pol.cap) || (pol.weeklyCap > 0 && n.week >= pol.weeklyCap)) return skip('frequency_cap');
     }
     if (purpose === 'marketing' && settings.respect_quiet_hours !== false && inQuietHours(new Date(), pol.quiet)) {
       const at = nextSendableTime(new Date(), pol.quiet);
