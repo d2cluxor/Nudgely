@@ -16,6 +16,7 @@ interface Actor {
   role: WorkspaceRole;
 }
 const sys = (workspaceId: string) => ({ workspaceId, actorType: 'system' as const });
+const userCtx = (a: Actor) => ({ workspaceId: a.workspaceId, userId: a.userId, actorType: 'user' as const });
 const isUuid = (v: unknown): v is string =>
   typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 
@@ -114,7 +115,8 @@ export async function attributeOrder(pool: Pool, workspaceId: string, orderId: s
                                 campaign_id, journey_id, revenue, currency, converted_at, computed_at, match_method)
        select o.workspace_id, o.id, o.contact_id, 'last_click', greatest(1, ceil($3 / 3600.0))::int, t.id, t.channel,
               t.campaign_id, t.journey_id,
-              case when $6 = 'subtotal' then coalesce(o.subtotal - o.discount_total, o.total) else o.total end,
+              -- Shopify's subtotal_price is already after discounts (before shipping and tax)
+              case when $6 = 'subtotal' then coalesce(o.subtotal, o.total) else o.total end,
               o.currency, o.placed_at, now(),
               case when t.id is null then null when t.by_token then 'click_token' else 'identity_window' end
          from o left join t on true
@@ -178,4 +180,115 @@ export async function campaignResults(pool: Pool, actor: Actor, campaignId: stri
       windowHours: Math.round((x.window_s ?? ATTRIBUTION_DEFAULTS.clickWindowSeconds) / 3600),
     };
   });
+}
+
+// ---------------------------------------------------------------------------
+// Settings (doc 14 §5.1, §6)
+// ---------------------------------------------------------------------------
+export class AttributionError extends Error {
+  constructor(
+    public readonly code: 'invalid',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'AttributionError';
+  }
+}
+
+/** Click windows a merchant can choose (doc 14 §5.1: 1, 3 or 7 days). */
+export const CLICK_WINDOW_DAYS = [1, 3, 7] as const;
+export const REVENUE_MEASURES = ['order_total', 'subtotal'] as const;
+export type RevenueMeasure = (typeof REVENUE_MEASURES)[number];
+
+export interface AttributionSettings {
+  clickWindowDays: number;
+  maxMessageAgeDays: number;
+  countMultipleOrders: boolean;
+  revenueMeasure: RevenueMeasure;
+  /** False while the workspace runs on the defaults (no saved row). */
+  saved: boolean;
+  version: number;
+  updatedAt: Date | null;
+  updatedBy: string | null;
+  /** Orders of the last 90 days still to be recomputed after the latest change. */
+  recomputePending: number;
+}
+
+export async function getAttributionSettings(pool: Pool, actor: Actor): Promise<AttributionSettings> {
+  assertCan(actor.role, 'workspace.settings.read');
+  return withWorkspace(pool, userCtx(actor), async (db) => {
+    const r = await db.query<{ click_window_seconds: number; max_message_age_seconds: number; count_multiple_orders: boolean; revenue_measure: string; settings_version: number; updated_at: Date; updated_by: string | null }>(
+      `select s.click_window_seconds, s.max_message_age_seconds, s.count_multiple_orders, s.revenue_measure, s.settings_version, s.updated_at,
+              u.email::text as updated_by
+         from attribution_settings s left join users u on u.id = s.updated_by limit 1`,
+    );
+    const x = r.rows[0];
+    if (!x)
+      return {
+        clickWindowDays: ATTRIBUTION_DEFAULTS.clickWindowSeconds / 86_400,
+        maxMessageAgeDays: ATTRIBUTION_DEFAULTS.maxMessageAgeSeconds / 86_400,
+        countMultipleOrders: ATTRIBUTION_DEFAULTS.countMultipleOrders,
+        revenueMeasure: 'order_total',
+        saved: false,
+        version: 0,
+        updatedAt: null,
+        updatedBy: null,
+        recomputePending: 0,
+      };
+    const p = await db.query<{ n: number }>(
+      `select count(*)::int as n from orders o left join conversions c on c.order_id = o.id
+        where o.placed_at > now() - interval '90 days' and o.cancelled_at is null and not o.is_test
+          and (c.order_id is null or c.computed_at < $1)`,
+      [x.updated_at],
+    );
+    return {
+      clickWindowDays: Math.round(x.click_window_seconds / 86_400),
+      maxMessageAgeDays: Math.round(x.max_message_age_seconds / 86_400),
+      countMultipleOrders: x.count_multiple_orders,
+      revenueMeasure: x.revenue_measure === 'subtotal' ? 'subtotal' : 'order_total',
+      saved: true,
+      version: x.settings_version,
+      updatedAt: x.updated_at,
+      updatedBy: x.updated_by,
+      recomputePending: p.rows[0]!.n,
+    };
+  });
+}
+
+export interface AttributionSettingsInput {
+  clickWindowDays: number;
+  maxMessageAgeDays: number;
+  countMultipleOrders: boolean;
+  revenueMeasure: string;
+}
+
+/**
+ * Save the workspace's attribution rules. Each save bumps the settings version (audited by the
+ * table trigger) and queues the last 90 days of orders for recomputation.
+ */
+export async function saveAttributionSettings(pool: Pool, actor: Actor, input: AttributionSettingsInput): Promise<AttributionSettings> {
+  assertCan(actor.role, 'workspace.settings.edit');
+  if (!(CLICK_WINDOW_DAYS as readonly number[]).includes(input.clickWindowDays))
+    throw new AttributionError('invalid', 'Choose a click window of 1, 3 or 7 days.');
+  if (!Number.isInteger(input.maxMessageAgeDays) || input.maxMessageAgeDays < 1 || input.maxMessageAgeDays > 14)
+    throw new AttributionError('invalid', 'Message age must be a whole number of days from 1 to 14.');
+  if (!(REVENUE_MEASURES as readonly string[]).includes(input.revenueMeasure))
+    throw new AttributionError('invalid', 'Choose how revenue is counted.');
+  await withWorkspace(pool, userCtx(actor), async (db) => {
+    await db.query(
+      `insert into attribution_settings (workspace_id, click_window_seconds, max_message_age_seconds, count_multiple_orders, revenue_measure, updated_by)
+       values ($1, $2, $3, $4, $5, $6)
+       on conflict (workspace_id) do update set
+         click_window_seconds = excluded.click_window_seconds, max_message_age_seconds = excluded.max_message_age_seconds,
+         count_multiple_orders = excluded.count_multiple_orders, revenue_measure = excluded.revenue_measure,
+         updated_by = excluded.updated_by, updated_at = now(),
+         settings_version = attribution_settings.settings_version + 1
+       where (attribution_settings.click_window_seconds, attribution_settings.max_message_age_seconds,
+              attribution_settings.count_multiple_orders, attribution_settings.revenue_measure)
+             is distinct from (excluded.click_window_seconds, excluded.max_message_age_seconds,
+              excluded.count_multiple_orders, excluded.revenue_measure)`,
+      [actor.workspaceId, input.clickWindowDays * 86_400, input.maxMessageAgeDays * 86_400, input.countMultipleOrders, input.revenueMeasure, actor.userId],
+    );
+  });
+  return getAttributionSettings(pool, actor);
 }

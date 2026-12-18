@@ -11,6 +11,8 @@ import {
   saveAutoReplies,
   workspacesWithJourneyWork,
   attributeOrder,
+  getAttributionSettings,
+  saveAttributionSettings,
   campaignResults,
   changeConsentManually,
   createCampaign,
@@ -162,6 +164,50 @@ describe.skipIf(!url)('clicks, attribution and replies against Postgres', () => 
     await pool.query(`update orders set cancelled_at = now(), updated_at = now() where id = $1`, [o2]);
     expect(await attributeOrder(pool, ws.workspaceId, o2)).toBe('reversed');
     expect(await campaignResults(pool, as(), campaignId)).toMatchObject({ orders: 1, revenue: 1499 });
+  });
+
+  it('lets admins change the attribution rules and recalculates recent orders', async () => {
+    const defaults = await getAttributionSettings(pool, as('analyst'));
+    expect(defaults).toMatchObject({ clickWindowDays: 1, maxMessageAgeDays: 7, countMultipleOrders: true, revenueMeasure: 'order_total', saved: false, recomputePending: 0 });
+    // An order from 10 days ago, already computed and not touched since.
+    const old = await order('o7', c.chitra!, 450, '-10 days');
+    await pool.query(`update orders set updated_at = placed_at where id = $1`, [old]);
+    await attributeOrder(pool, ws.workspaceId, old);
+    const due = async () => (await ordersNeedingAttribution(pool, 5000)).filter((x) => x.workspaceId === ws.workspaceId).map((x) => x.orderId);
+    expect(await due()).not.toContain(old);
+
+    const input = { clickWindowDays: 3, maxMessageAgeDays: 7, countMultipleOrders: true, revenueMeasure: 'subtotal' };
+    await expect(saveAttributionSettings(pool, as('analyst'), input)).rejects.toThrow();
+    await expect(saveAttributionSettings(pool, as('marketer'), input)).rejects.toThrow();
+    await expect(saveAttributionSettings(pool, as(), { ...input, clickWindowDays: 2 })).rejects.toMatchObject({ code: 'invalid' });
+    await expect(saveAttributionSettings(pool, as(), { ...input, maxMessageAgeDays: 15 })).rejects.toMatchObject({ code: 'invalid' });
+    await expect(saveAttributionSettings(pool, as(), { ...input, revenueMeasure: 'net_of_refunds' })).rejects.toMatchObject({ code: 'invalid' });
+    const saved = await saveAttributionSettings(pool, as('admin'), input);
+    expect(saved).toMatchObject({ clickWindowDays: 3, revenueMeasure: 'subtotal', saved: true, version: 1, updatedBy: owner.email });
+    expect(saved.recomputePending).toBeGreaterThan(0);
+    const [audit] = (await pool.query<{ n: number }>(`select count(*)::int as n from audit_logs where workspace_id = $1 and target_type = 'attribution_settings'`, [ws.workspaceId])).rows;
+    expect(audit!.n).toBe(1);
+
+    // The sweep picks up the old order too; once all are recomputed nothing is left.
+    const queued = await due();
+    expect(queued).toContain(old);
+    await pool.query(`update orders set subtotal = 1200 where workspace_id = $1 and external_id = $2`, [ws.workspaceId, `${run}-o1`]);
+    for (const id of queued) await attributeOrder(pool, ws.workspaceId, id);
+    expect((await getAttributionSettings(pool, as())).recomputePending).toBe(0);
+    // With 3 days, the order two days after Asha's click now counts; revenue is the subtotal
+    // (already after discounts in Shopify), or the total when there is none.
+    const conv = await pool.query<{ external_id: string; revenue: string; match_method: string | null; window_hours: number }>(
+      `select o.external_id, cv.revenue::text, cv.match_method, cv.window_hours from conversions cv join orders o on o.id = cv.order_id where cv.workspace_id = $1`,
+      [ws.workspaceId],
+    );
+    const byKey = Object.fromEntries(conv.rows.map((r) => [r.external_id.slice(run.length + 1), r]));
+    expect(byKey.o6).toMatchObject({ match_method: 'identity_window', revenue: '300.00', window_hours: 72 });
+    expect(byKey.o1).toMatchObject({ revenue: '1200.00' });
+    expect(await campaignResults(pool, as(), campaignId)).toMatchObject({ windowHours: 72 });
+
+    // Saving the same rules again changes nothing.
+    expect((await saveAttributionSettings(pool, as(), input)).version).toBe(1);
+    expect(await due()).not.toContain(old);
   });
 
   it('applies STOP and START keywords and stores replies', async () => {
