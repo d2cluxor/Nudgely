@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { can } from '@nudgely/core';
-import { listImports } from '@nudgely/db';
+import { listImports, liveNotices } from '@nudgely/db';
 import { previewImportAction, runImportAction } from '@/app/import-actions';
 import { AudienceTabs } from '@/components/audience-tabs';
 import { ImportWizard } from '@/components/import-wizard';
@@ -21,11 +21,11 @@ export default async function ImportPage({ params }: { params: Promise<{ slug: s
   const { slug } = await params;
   const { user, membership } = await requireMembership(slug);
   if (!can(membership.role, 'contacts.import')) notFound();
-  const imports = await listImports(appPool(), {
-    workspaceId: membership.workspaceId,
-    userId: user.id,
-    role: membership.role,
-  });
+  const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
+  const [imports, notices] = await Promise.all([
+    listImports(appPool(), actor),
+    liveNotices(appPool(), actor),
+  ]);
 
   return (
     <>
@@ -35,6 +35,10 @@ export default async function ImportPage({ params }: { params: Promise<{ slug: s
         <ImportWizard
           slug={slug}
           canDeclareConsent={can(membership.role, 'consents.opt_in')}
+          notices={{
+            whatsapp: notices['whatsapp:marketing'],
+            email: notices['email:marketing'],
+          }}
           preview={previewImportAction.bind(null, slug)}
           run={runImportAction.bind(null, slug)}
         />

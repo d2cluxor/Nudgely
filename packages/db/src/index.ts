@@ -21,3 +21,4 @@ export * from './webhooks';
 export * from './timeline';
 export * from './analytics';
 export * from './sending-rules';
+export * from './compliance';

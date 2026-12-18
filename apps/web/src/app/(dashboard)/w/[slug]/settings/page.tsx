@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { ChevronRight } from 'lucide-react';
 import { TopBar } from '@/components/top-bar';
 
-// Settings index (doc 09 §5.9). Team, audit log, store, channels, sending rules, webhooks and attribution are live; the rest arrive with their sprints (doc 16).
+// Settings index (doc 09 §5.9). Team, audit log, store, channels, sending rules, compliance, webhooks and attribution are live; the rest arrive with their sprints (doc 16).
 const SECTIONS = [
   { href: 'team', label: 'Team', description: 'Members, roles and invitations.', live: true },
   { href: 'audit', label: 'Audit log', description: 'Who changed what, and when.', live: true },
@@ -39,9 +39,8 @@ const SECTIONS = [
   {
     href: 'compliance',
     label: 'Compliance',
-    description: 'Consent notices, opt-out keywords, erasure.',
-    live: false,
-    sprint: 'S2–S3',
+    description: 'Consent notices, order-update consent, opting out.',
+    live: true,
   },
   {
     href: 'billing',

@@ -23,6 +23,7 @@ import {
   type PreparedContact,
 } from './contacts';
 import type { IdentityHasher } from './identity-hasher';
+import { liveNotice, type NoticeChannel } from './compliance';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -295,6 +296,15 @@ export async function runImport(pool: Pool, hasher: IdentityHasher, actor: Actor
     return r.rows[0]!.id;
   });
 
+  // A declaration quoting the live notice word for word records that version; anything else
+  // is kept as the declared text under 'import'.
+  const noticeVersion: Record<string, string> = {};
+  await withWorkspace(pool, ctx, async (db) => {
+    for (const d of req.declarations) {
+      const n = await liveNotice(db, d.channel as NoticeChannel, 'marketing');
+      noticeVersion[d.channel] = n && n.text.trim() === d.noticeText.trim() ? String(n.version) : 'import';
+    }
+  });
   const counts = { created: 0, updated: 0, skipped: 0, consentGranted: 0, consentKeptWithdrawn: 0 };
   const issues: RowIssue[] = [];
   const touched = new Set<string>();
@@ -341,10 +351,10 @@ export async function runImport(pool: Pool, hasher: IdentityHasher, actor: Actor
             await db.query(
               `insert into consent_events (workspace_id, contact_id, channel, purpose, action, notice_version, source,
                                            actor_type, actor_id, occurred_at, evidence)
-               values ($1, $2, $3, 'marketing', 'grant', 'import', 'csv_import_declared', 'user', $4, ($5::date)::timestamp at time zone 'Asia/Kolkata',
+               values ($1, $2, $3, 'marketing', 'grant', $10, 'csv_import_declared', 'user', $4, ($5::date)::timestamp at time zone 'Asia/Kolkata',
                        jsonb_build_object('import_id', $6::uuid, 'row', $7::int, 'method', $8::text,
                                           'notice_text', $9::text, 'actor_email', (select email::text from users where id = $4)))`,
-              [actor.workspaceId, res.contactId, d.channel, actor.userId, d.collectedOn, job, r.row, d.method, d.noticeText.trim()],
+              [actor.workspaceId, res.contactId, d.channel, actor.userId, d.collectedOn, job, r.row, d.method, d.noticeText.trim(), noticeVersion[d.channel] ?? 'import'],
             );
             counts.consentGranted++;
           }

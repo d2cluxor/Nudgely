@@ -57,11 +57,14 @@ const emptyDecl: Decl = { on: false, method: '', noticeText: '', collectedOn: ''
 export function ImportWizard({
   slug,
   canDeclareConsent,
+  notices = {},
   preview: previewAction,
   run: runAction,
 }: {
   slug: string;
   canDeclareConsent: boolean;
+  /** Published marketing notices by channel, to prefill "What were they told?". */
+  notices?: Partial<Record<'whatsapp' | 'email', { version: number; text: string }>>;
   preview: (p: ImportPayload) => ReturnType<typeof previewImportAction>;
   run: (p: ImportPayload) => ReturnType<typeof runImportAction>;
 }) {
@@ -75,8 +78,8 @@ export function ImportWizard({
   const [mapping, setMapping] = useState<ImportMapping>({});
   const [tag, setTag] = useState('');
   const [decls, setDecls] = useState<Record<'whatsapp' | 'email', Decl>>({
-    whatsapp: emptyDecl,
-    email: emptyDecl,
+    whatsapp: { ...emptyDecl, noticeText: notices.whatsapp?.text ?? '' },
+    email: { ...emptyDecl, noticeText: notices.email?.text ?? '' },
   });
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -361,6 +364,13 @@ export function ImportWizard({
                               placeholder="e.g. Get offers and new launches on WhatsApp. Reply STOP any time."
                               className={input + ' py-2'}
                             />
+                            {notices[c.id] ? (
+                              <p className="mt-1 text-sm text-fg-muted">
+                                {d.noticeText.trim() === notices[c.id]!.text.trim()
+                                  ? `Your published notice, version ${notices[c.id]!.version}. The consent records will quote that version.`
+                                  : `Changed from your published notice (version ${notices[c.id]!.version}), so the records keep this text instead of a version.`}
+                              </p>
+                            ) : null}
                           </div>
                           <div>
                             <label htmlFor={`date-${c.id}`} className="block text-sm font-medium">
