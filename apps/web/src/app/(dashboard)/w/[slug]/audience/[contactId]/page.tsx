@@ -3,10 +3,12 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft, Download, TriangleAlert } from 'lucide-react';
 import { can } from '@nudgely/core';
-import { contactTimeline, getContact, listContactOrders } from '@nudgely/db';
+import { contactTimeline, getContact, listContactOrders, listErasureRequests } from '@nudgely/db';
 import { changeConsentAction } from '@/app/contact-actions';
+import { requestErasureAction } from '@/app/erasure-actions';
 import { ConsentChangeForm } from '@/components/contact-forms';
 import { ContactTimeline } from '@/components/contact-timeline';
+import { RequestErasureForm } from '@/components/erasure-forms';
 import { ConsentBadge } from '@/components/status-badge';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
@@ -74,6 +76,11 @@ export default async function ContactPage({
     ? await listContactOrders(appPool(), actor, contactId, 10)
     : [];
   const timeline = await contactTimeline(appPool(), actor, contactId, { before, limit: 40 });
+  const canErase = can(membership.role, 'erasure.create');
+  const erasures = canErase
+    ? await listErasureRequests(appPool(), actor, { contactId: contact.id })
+    : [];
+  const openErasure = erasures.find((e) => !['completed', 'rejected'].includes(e.status));
 
   const name = [contact.firstName, contact.lastName].filter(Boolean).join(' ') || 'Unnamed contact';
   const canGrant = can(membership.role, 'consents.opt_in');
@@ -285,6 +292,38 @@ export default async function ContactPage({
           )}
           <p className="mt-2 text-xs text-fg-subtle">History cannot be edited or deleted.</p>
         </section>
+
+        {canErase ? (
+          <section
+            aria-labelledby="erase-title"
+            className="rounded-lg border border-border bg-surface p-5"
+          >
+            <h2 id="erase-title" className="text-h3 font-semibold">
+              Erase this contact
+            </h2>
+            <p className="mt-1 text-sm text-fg-muted">
+              When a customer asks you to delete their data. Their name, phone, email, replies and
+              message details are removed and they can’t be messaged offers again; order totals and
+              consent history stay as anonymous records. An owner or admin approves the request.
+            </p>
+            <div className="mt-3">
+              {openErasure ? (
+                <p role="status" className="rounded-md bg-warning-bg p-3 text-sm">
+                  Erasure requested{openErasure.requestedBy ? ` by ${openErasure.requestedBy}` : ''}
+                  , waiting for approval (due {timeFmt.format(openErasure.dueAt)}).{' '}
+                  <Link
+                    href={`/w/${slug}/settings/compliance#erasure-title`}
+                    className="text-primary hover:underline"
+                  >
+                    See the request
+                  </Link>
+                </p>
+              ) : (
+                <RequestErasureForm action={requestErasureAction.bind(null, slug, contact.id)} />
+              )}
+            </div>
+          </section>
+        ) : null}
       </main>
     </>
   );

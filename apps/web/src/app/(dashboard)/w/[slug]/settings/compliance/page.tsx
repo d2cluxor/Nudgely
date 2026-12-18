@@ -2,7 +2,12 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { can } from '@nudgely/core';
-import { getCompliance, getSendingRules } from '@nudgely/db';
+import {
+  erasureOriginLabel,
+  getCompliance,
+  getSendingRules,
+  listErasureRequests,
+} from '@nudgely/db';
 import {
   publishNoticeAction,
   saveNoticeDraftAction,
@@ -13,6 +18,8 @@ import {
   NoticeDraftForm,
   PublishNoticeForm,
 } from '@/components/compliance-forms';
+import { decideErasureAction } from '@/app/erasure-actions';
+import { DecideErasureForm } from '@/components/erasure-forms';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
@@ -42,6 +49,17 @@ export default async function CompliancePage({ params }: { params: Promise<{ slu
     getSendingRules(appPool(), actor),
   ]);
   const canEdit = can(membership.role, 'workspace.settings.edit');
+  const canErase = can(membership.role, 'erasure.execute');
+  const seeErasures = canErase || can(membership.role, 'erasure.create');
+  const erasures = seeErasures ? await listErasureRequests(appPool(), actor) : [];
+  const STATUS: Record<string, string> = {
+    received: 'Waiting for approval',
+    verifying: 'Waiting for approval',
+    approved: 'Approved, running',
+    in_progress: 'Running',
+    completed: 'Erased',
+    rejected: 'Rejected',
+  };
   const W = `/w/${slug}`;
   const card = 'rounded-lg border border-border bg-surface p-5';
   const txLive = c.notices.some((n) => n.purpose === 'transactional' && n.live);
@@ -207,12 +225,70 @@ export default async function CompliancePage({ params }: { params: Promise<{ slu
 
         <section aria-labelledby="erasure-title" className={card}>
           <h2 id="erasure-title" className="font-semibold">
-            Deleting customer data
+            Erasure requests
           </h2>
           <p className="mt-1 text-sm text-fg-muted">
-            Erasure requests (a customer asking you to delete their data) are not handled here yet.
-            Contact support to erase a contact.
+            Requests start from a contact’s page (Erase this contact) or from Shopify. Owners and
+            admins approve them; approval erases at once. Aim to finish within the due date.
           </p>
+          {!seeErasures ? (
+            <p className="mt-2 text-sm text-fg-muted">Your role cannot see erasure requests.</p>
+          ) : erasures.length === 0 ? (
+            <p className="mt-2 text-sm text-fg-muted">No requests yet.</p>
+          ) : (
+            <ul className="mt-3 divide-y divide-border">
+              {erasures.map((e) => {
+                const open = ['received', 'verifying'].includes(e.status);
+                return (
+                  <li key={e.id} className="space-y-2 py-3 text-sm">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <p>
+                        <span className="font-medium">{e.contact}</span>
+                        <span className="text-fg-muted">
+                          {' '}
+                          · {erasureOriginLabel(e.origin)} · {dateFmt.format(e.requestedAt)}
+                          {e.requestedBy ? ` by ${e.requestedBy}` : ''}
+                        </span>
+                      </p>
+                      <p className={e.overdue ? 'font-medium text-danger' : 'text-fg-muted'}>
+                        {STATUS[e.status] ?? e.status}
+                        {open || e.status === 'approved' || e.status === 'in_progress'
+                          ? ` · due ${dateFmt.format(e.dueAt)}${e.overdue ? ' (overdue)' : ''}`
+                          : e.completedAt
+                            ? ` · ${dateFmt.format(e.completedAt)}`
+                            : ''}
+                      </p>
+                    </div>
+                    {e.steps[0]?.note && e.steps[0].step === 'received' ? (
+                      <p className="text-fg-muted">Verified: “{e.steps[0].note}”</p>
+                    ) : null}
+                    {e.rejectionReason ? (
+                      <p className="text-fg-muted">Reason: “{e.rejectionReason}”</p>
+                    ) : null}
+                    {open && canErase && e.origin !== 'shopify_shop_redact' ? (
+                      <DecideErasureForm
+                        action={decideErasureAction.bind(null, slug, e.id)}
+                        label={e.contact}
+                      />
+                    ) : null}
+                    {e.origin === 'shopify_shop_redact' && open ? (
+                      <p className="text-fg-muted">
+                        Removing a whole store’s data is done by support; they have been told.
+                      </p>
+                    ) : null}
+                    {e.status === 'completed' ? (
+                      <Link
+                        href={`${W}/settings/compliance/erasure/${e.id}`}
+                        className="text-primary hover:underline"
+                      >
+                        Certificate of erasure
+                      </Link>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </section>
       </main>
     </>

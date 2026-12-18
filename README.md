@@ -28,13 +28,13 @@ packages/
               normaliser + store settings, journeys (install, enroll, runner), job sweeps
   jobs/       Runtime-agnostic task + schedule definitions, cron, in-process LocalRunner
 db/
-  migrations/ 001–031 SQL (forced RLS on every tenant table; 013 = auth tables + app_auth role,
+  migrations/ 001–032 SQL (forced RLS on every tenant table; 013 = auth tables + app_auth role,
               014 = audit actor email, 015 imports, 016 template drafts, 017 segment names,
               018 job sweeps + RFM snapshots, 019 campaigns, 020 links/attribution, 021 Shopify sync,
               022 journey runner, 023 keyword confirmation replies, 024 marketing-granted event,
               025 outbound webhooks, 026 order status page + order_cancelled trigger,
               027 parcel line items, 028 welcome code, 029 attribution recompute,
-              030 message first-click backfill, 031 consent notice guards)
+              030 message first-click backfill, 031 consent notice guards, 032 erasure sweep)
   seed/       Plans, playbooks, roles, feature flags
   tests/      run_validation.sh + rls_isolation_test.sql
 docs/plan/    Planning pack (docs 00–17, research)
@@ -146,6 +146,7 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 | 56  | One list of skip and failure reasons                  | Doc 09 §12.2 N3 asks for failure reasons with a suggested fix                                                                                                                            | `@nudgely/core` `skipInfo` / `failureInfo` hold every reason: our own skip reasons and error kinds, internal codes (interrupted send, missing details) and the common WhatsApp delivery-receipt codes [EXT-VERIFY against Meta's list]. Unknown codes still show readably. Journey skips are read from step runs, because no message exists for them                                                                                                                                                            |
 | 57  | Sending-rule guardrails                               | Doc 07 §9: quiet hours can be narrowed but not below 8 h; caps 2 per 24 h and 5 per 7 days, configurable                                                                                 | Quiet hours must last 8–16 hours, so they cannot be switched off from the page (a journey can still opt out of them, and an admin can override for one campaign). Daily limit 1–5, weekly 1–20 and at least the daily one. Stored in `messaging_policies` without touching its other keys; the table's audit trigger records each change, and saving the same values writes nothing                                                                                                                             |
 | 58  | Consent notices in fixed versions                     | Doc 09 S8: notice version editor, immutable once published; doc 07 §3 consent evidence quotes the notice                                                                                 | One draft and one live version per channel, purpose and language (English only for now), 20–1,000 characters with an optional https policy link. Migration 031 blocks any change to a published version except retiring it. Imports record the version number only when the declared text matches the live notice exactly; otherwise `import` with the text, as before. Manual consent changes still record a note, not a version                                                                               |
+| 59  | Erasure without losing evidence                       | Doc 07 §11, doc 10 §18, FR-ERA-001–006: erasure requests, approval, certificate                                                                                                          | The contact row stays as an empty tombstone so consent events and orders keep their link; identities and segment memberships are deleted; phone and email go on the suppression list as keyed hashes only. Requests from the team need owner or admin approval, Shopify redacts run without it. Shopify `shop/redact` (whole store) is not built yet and cannot be approved here. Migration 032 adds the approved status, `requested_by` and the worker sweep                                                   |
 
 ## Contacts and consent notes
 
@@ -253,7 +254,17 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
   records quote that version instead of just the text. The page also has the switch for
   order-derived consent to order updates (FR-CNS-005, counsel OPEN; it needs a live
   order-updates notice), a summary of opt-out keywords and confirmation replies, and the
-  sending rules. Erasure requests still go through support.
+  sending rules.
+- **Erasing a customer's data** (FR-ERA-001–006): owners, admins and support record a request on
+  the contact page, with a note on how the customer was checked (not their phone or email).
+  Owners and admins approve or reject it under Settings → Compliance, with a 7-day due date.
+  Approval erases at once: the phone, email and name, store IDs, reply text, message addresses
+  and content, order and checkout contact fields, and personal fields in stored webhook
+  payloads. Consent history, order totals and message counts stay, tied to an empty contact.
+  Keyed hashes of the phone and email go on the suppression list so a later import or store
+  sync cannot message them again. Shopify `customers/redact` requests run automatically in the
+  worker every 10 minutes. Each finished request has a printable certificate, and webhooks get a
+  `contact.erased` event.
 - **Settings → Sending rules** sets marketing quiet hours (half-hour steps, India time, 8 to 16
   hours long) and how many marketing messages one customer can get in 24 hours (1–5) and in 7
   days (1–20, never below the daily limit). Owners and admins can change them; everyone else

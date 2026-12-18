@@ -17,6 +17,7 @@ export const WEBHOOK_EVENT_TYPES = [
   { type: 'inbound.button_reply', label: 'Customer tapped a button', group: 'Replies' },
   { type: 'inbound.text', label: 'Customer sent a message', group: 'Replies' },
   { type: 'inbound.opt_out', label: 'Customer opted out by keyword', group: 'Replies' },
+  { type: 'contact.erased', label: 'Contact data erased', group: 'Contacts' },
 ] as const;
 export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number]['type'] | 'ping';
 export const WEBHOOK_TYPE_SET: ReadonlySet<string> = new Set(

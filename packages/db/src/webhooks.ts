@@ -452,6 +452,17 @@ async function buildObject(db: Queryable, ev: EventRow, pii: boolean): Promise<R
       ...(await contactBits(db, ev.contact_id, pii)),
     };
   }
+  if (ev.event_type === 'contact.erased') {
+    // Never personal data: the person is gone. The Shopify ID lets the merchant find their copy.
+    return {
+      object: 'contact',
+      id: ev.contact_id,
+      erased: true,
+      shopify_customer_id: p.shopify_customer_id ?? null,
+      erasure_request_id: p.erasure_request_id ?? null,
+      erased_at: p.erased_at ?? ev.occurred_at,
+    };
+  }
   if (ev.event_type.startsWith('inbound.')) {
     const m = await db.query<{ id: string; message_type: string; intent: string; body: string | null; payload: Record<string, unknown>; received_at: Date }>(
       `select id, message_type, intent::text, body, payload, received_at from inbound_messages where id = $1`,
