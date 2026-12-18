@@ -931,7 +931,7 @@ values
  '[{"key": "cod_to_prepaid_link_offer", "channel": "whatsapp"}, {"key": "cod_to_prepaid_link", "channel": "whatsapp"}]'::jsonb),
 
 ('welcome_series', 'Welcome series',
- 'Welcome message after marketing opt-in, follow-up email if no order.',
+ 'Three WhatsApp messages after a marketing opt-in (right away, day 2, day 5), with your welcome code if you have one. Stops at the first order.',
  'lifecycle', 'P1', 'marketing_consent_granted',
  $j${
  "schema_version": "1.0",
@@ -955,23 +955,10 @@ values
   {
    "id": "n_w1",
    "type": "send_whatsapp",
-   "label": "Welcome + offer",
+   "label": "Welcome message",
    "config": {
     "template_key": "welcome_offer",
-    "variables": {
-     "1": {
-      "source": "contact.first_name",
-      "default": "there"
-     },
-     "2": {
-      "source": "workspace.settings.welcome_code",
-      "default": ""
-     },
-     "btn_url_suffix": {
-      "source": "workspace.store_url",
-      "transform": "short_link"
-     }
-    },
+    "code_template_key": "welcome_code_offer",
     "fallback": {
      "on": [
       "not_whatsapp_user",
@@ -983,34 +970,39 @@ values
    }
   },
   {
-   "id": "n_wait",
+   "id": "n_wait1",
    "type": "wait_delay",
    "config": {
-    "duration": "P3D"
-   }
-  },
-  {
-   "id": "n_ordered",
-   "type": "condition",
-   "config": {
-    "if": {
-     "op": "and",
-     "rules": [
-      {
-       "field": "contact.orders_count",
-       "operator": "gt",
-       "value": 0
-      }
-     ]
-    }
+    "duration": "P2D",
+    "variant": "three"
    }
   },
   {
    "id": "n_w2",
-   "type": "send_email",
-   "label": "Bestsellers email",
+   "type": "send_whatsapp",
+   "label": "Bestsellers (day 2)",
    "config": {
-    "email_template_key": "email_welcome_bestsellers",
+    "template_key": "welcome_bestsellers",
+    "variant": "three",
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_wait2",
+   "type": "wait_delay",
+   "config": {
+    "duration": "P3D",
+    "variant": "three"
+   }
+  },
+  {
+   "id": "n_w3",
+   "type": "send_whatsapp",
+   "label": "Reminder (day 5)",
+   "config": {
+    "template_key": "welcome_reminder",
+    "code_template_key": "welcome_reminder_code",
+    "variant": "three",
     "max_delay": "PT12H"
    }
   },
@@ -1036,24 +1028,22 @@ values
   },
   {
    "from": "n_w1",
-   "to": "n_wait"
+   "to": "n_wait1"
   },
   {
-   "from": "n_wait",
-   "to": "n_ordered"
-  },
-  {
-   "from": "n_ordered",
-   "to": "n_tag",
-   "port": "true"
-  },
-  {
-   "from": "n_ordered",
-   "to": "n_w2",
-   "port": "false"
+   "from": "n_wait1",
+   "to": "n_w2"
   },
   {
    "from": "n_w2",
+   "to": "n_wait2"
+  },
+  {
+   "from": "n_wait2",
+   "to": "n_w3"
+  },
+  {
+   "from": "n_w3",
    "to": "n_tag"
   },
   {
@@ -1068,7 +1058,7 @@ values
   "max_enrollment_age": "P14D"
  }
 }$j$::jsonb,
- '[{"key": "welcome_offer", "channel": "whatsapp"}, {"key": "email_welcome", "channel": "email"}]'::jsonb),
+ '[{"key": "welcome_offer", "channel": "whatsapp"}, {"key": "welcome_code_offer", "channel": "whatsapp"}, {"key": "welcome_bestsellers", "channel": "whatsapp"}, {"key": "welcome_reminder", "channel": "whatsapp"}, {"key": "welcome_reminder_code", "channel": "whatsapp"}, {"key": "email_welcome", "channel": "email"}]'::jsonb),
 
 ('browse_abandonment', 'Browse abandonment',
  'Reminds a known contact about a product they viewed. Needs storefront pixel events.',

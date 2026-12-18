@@ -153,7 +153,13 @@ export interface SetupSlot {
   /** Suggested template id (same name as the key). */
   suggestedTemplateId: string | null;
   defaultText: string;
+  /**
+   * Setup choices this slot depends on: "three" (the three-message series), "code" (a welcome
+   * code is set) or "no_code". Empty means always needed.
+   */
+  needs: SlotNeed[];
 }
+export type SlotNeed = 'three' | 'code' | 'no_code';
 export interface TemplateOption {
   id: string;
   name: string;
@@ -172,6 +178,8 @@ export interface PlaybookSetup {
   notes: string[];
   /** Welcome-style journeys: offer to include contacts whose consent came from a CSV import. */
   asksAboutImports: boolean;
+  /** Welcome series choices (F-11D): message count, welcome code, keep going after an order. */
+  welcome: { currentCode: string | null } | null;
 }
 
 /** Consent sources a welcome journey skips unless the merchant opts in (F-11D rule 5). */
@@ -224,6 +232,17 @@ function installNotes(def: JourneyDefinition): string[] {
     const w = def.nodes.find((n) => n.config.send_window)!.config.send_window as { start: string; end: string };
     notes.push(`“Out for delivery” is only sent between ${w.start} and ${w.end} India time. An update outside those hours waits until ${w.start}, and is dropped if the parcel is delivered first.`);
   }
+  if (def.trigger?.type === 'marketing_consent_granted') {
+    const sends = def.nodes.filter((n) => n.type === 'send_whatsapp').length;
+    if (sends > 1) notes.push(`Sends ${sends} WhatsApp messages: right away, after 2 days and after 5 days. Quiet hours and message limits apply.`);
+    if (def.nodes.some((n) => n.config.uses_welcome_code))
+      notes.push('Quotes your welcome code. Nudgely does not create or check the code: keep it active in Shopify, and change it here if you replace it.');
+    notes.push(
+      def.goals?.length
+        ? 'Stops when they place their first order (within 14 days).'
+        : 'Keeps going after an order, so first-time customers get the whole series.',
+    );
+  }
   if (def.nodes.some((n) => n.type === 'send_whatsapp' && n.config.template_key === 'order_shipped_partial'))
     notes.push('When an order ships in more than one parcel, each parcel gets its own message naming the items in it.');
   return notes;
@@ -234,20 +253,59 @@ function slotsOf(def: JourneyDefinition): Array<Omit<SetupSlot, 'suggestedTempla
   for (const n of orderedNodes(def)) {
     if (n.type !== 'send_whatsapp') continue;
     const key = String(n.config.template_key ?? '');
-    if (!key || out.has(key)) continue;
+    const codeKey = typeof n.config.code_template_key === 'string' ? n.config.code_template_key : null;
+    const three: SlotNeed[] = n.config.variant === 'three' ? ['three'] : [];
     const payloads = (n.config.button_payloads ?? {}) as Record<string, string>;
     const buttons = Object.keys(payloads)
       .sort((a, b) => Number(a) - Number(b))
       .map((i) => BUTTON_LABELS[payloads[i]!] ?? payloads[i]!);
-    out.set(key, {
-      key,
-      kind: key.startsWith('session:') ? 'session' : 'template',
-      stepLabel: SESSION_LABELS[key] ?? n.label ?? NODE_TYPE_LABELS[n.type]!,
-      buttons,
-      defaultText: DEFAULT_SESSION_TEXT[key] ?? '',
-    });
+    const label = SESSION_LABELS[key] ?? n.label ?? NODE_TYPE_LABELS[n.type]!;
+    if (key && !out.has(key))
+      out.set(key, {
+        key,
+        kind: key.startsWith('session:') ? 'session' : 'template',
+        stepLabel: label,
+        buttons,
+        defaultText: DEFAULT_SESSION_TEXT[key] ?? '',
+        needs: codeKey ? [...three, 'no_code'] : three,
+      });
+    if (codeKey && !out.has(codeKey))
+      out.set(codeKey, { key: codeKey, kind: 'template', stepLabel: `${label}, with the welcome code`, buttons, defaultText: '', needs: [...three, 'code'] });
   }
   return [...out.values()];
+}
+
+/** A welcome code as the merchant created it in Shopify: letters, digits, - and _. */
+export const WELCOME_CODE_PATTERN = /^[A-Za-z0-9_-]{3,30}$/;
+
+function cleanWelcomeCode(raw: string | null | undefined): string | null {
+  const code = (raw ?? '').trim();
+  if (!code) return null;
+  if (!WELCOME_CODE_PATTERN.test(code))
+    throw new JourneyError('invalid', 'Enter the code exactly as it is in Shopify: 3 to 30 letters, digits, - or _.');
+  return code;
+}
+
+async function saveWelcomeCode(db: Queryable, actor: Actor, code: string | null) {
+  await db.query(
+    `insert into workspace_settings (workspace_id, welcome_code, updated_by) values ($1, $2, $3)
+     on conflict (workspace_id) do update set welcome_code = excluded.welcome_code, updated_by = excluded.updated_by, updated_at = now()`,
+    [actor.workspaceId, code, actor.userId],
+  );
+}
+
+/**
+ * Remove steps from a straight run of the graph, joining each removed step's way in to its
+ * way out (used for the one-message welcome).
+ */
+function dropSteps(def: JourneyDefinition, drop: (n: JourneyDefinition['nodes'][number]) => boolean) {
+  for (const n of def.nodes.filter(drop)) {
+    const ins = def.edges.filter((x) => x.to === n.id);
+    const outs = def.edges.filter((x) => x.from === n.id);
+    def.edges = def.edges.filter((x) => x.to !== n.id && x.from !== n.id);
+    for (const i of ins) for (const o of outs) def.edges.push({ ...i, to: o.to });
+    def.nodes = def.nodes.filter((x) => x.id !== n.id);
+  }
 }
 
 async function templateOptions(db: Queryable): Promise<TemplateOption[]> {
@@ -284,6 +342,9 @@ export async function playbookSetup(pool: Pool, actor: Actor, key: string): Prom
       templates,
       notes: installNotes(p.default_definition),
       asksAboutImports: p.trigger_type === 'marketing_consent_granted',
+      welcome: p.default_definition.nodes.some((n) => n.config.code_template_key || n.config.variant)
+        ? { currentCode: (await db.query<{ welcome_code: string | null }>(`select welcome_code from workspace_settings limit 1`)).rows[0]?.welcome_code ?? null }
+        : null,
     };
   });
 }
@@ -363,6 +424,60 @@ export function starterTemplates(linkBase: string): Record<string, TemplateDraft
       variables: {
         'body.1': name,
         'body.2': { sample: 'Chai Co', binding: 'shop.name' },
+        'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'link.tracked' },
+      },
+    },
+    welcome_code_offer: {
+      ...base,
+      name: 'welcome_code_offer',
+      category: 'marketing',
+      body: 'Hi {{1}}, welcome to {{2}}! Thank you for subscribing. As a welcome gift, use code {{3}} on your first order. Tap below to start shopping.',
+      footer: 'Reply STOP to opt out',
+      buttons: [{ type: 'url', text: 'Shop now', url: `${linkBase}/l/{{1}}` }],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: 'Chai Co', binding: 'shop.name' },
+        'body.3': { sample: 'WELCOME10', binding: 'shop.welcome_code' },
+        'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'link.tracked' },
+      },
+    },
+    welcome_bestsellers: {
+      ...base,
+      name: 'welcome_bestsellers',
+      category: 'marketing',
+      body: 'Hi {{1}}, here is what customers at {{2}} keep coming back for. Tap below to see our bestsellers.',
+      footer: 'Reply STOP to opt out',
+      buttons: [{ type: 'url', text: 'See bestsellers', url: `${linkBase}/l/{{1}}` }],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: 'Chai Co', binding: 'shop.name' },
+        'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'link.tracked' },
+      },
+    },
+    welcome_reminder: {
+      ...base,
+      name: 'welcome_reminder',
+      category: 'marketing',
+      body: 'Hi {{1}}, still deciding? New arrivals at {{2}} are waiting for you. Tap below to have a look.',
+      footer: 'Reply STOP to opt out',
+      buttons: [{ type: 'url', text: 'Shop now', url: `${linkBase}/l/{{1}}` }],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: 'Chai Co', binding: 'shop.name' },
+        'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'link.tracked' },
+      },
+    },
+    welcome_reminder_code: {
+      ...base,
+      name: 'welcome_reminder_code',
+      category: 'marketing',
+      body: 'Hi {{1}}, a reminder from {{2}}: your welcome code {{3}} still works on your first order. Tap below to use it.',
+      footer: 'Reply STOP to opt out',
+      buttons: [{ type: 'url', text: 'Shop now', url: `${linkBase}/l/{{1}}` }],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: 'Chai Co', binding: 'shop.name' },
+        'body.3': { sample: 'WELCOME10', binding: 'shop.welcome_code' },
         'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'link.tracked' },
       },
     },
@@ -473,6 +588,12 @@ export interface InstallInput {
   sessionTexts?: Record<string, string>;
   /** Welcome journeys: also welcome contacts imported from a file (off by default). */
   includeImported?: boolean;
+  /** Welcome journeys: three messages (day 0, 2, 5; the default) or one. */
+  messages?: 1 | 3;
+  /** Welcome journeys: the merchant's Shopify discount code; empty for none. */
+  welcomeCode?: string | null;
+  /** Welcome journeys: keep sending after their first order (the default stops the series). */
+  continueAfterOrder?: boolean;
 }
 
 export async function installPlaybook(pool: Pool, actor: Actor, key: string, input: InstallInput): Promise<string> {
@@ -484,6 +605,20 @@ export async function installPlaybook(pool: Pool, actor: Actor, key: string, inp
     if (existing.rowCount) throw new JourneyError('exists', 'This playbook is already set up. Open it from the journeys list.');
     const def = structuredClone(p.default_definition);
     const options = await templateOptions(db);
+    if (def.nodes.some((n) => n.config.code_template_key || n.config.variant)) {
+      if (input.messages === 1) dropSteps(def, (n) => n.config.variant === 'three');
+      const code = cleanWelcomeCode(input.welcomeCode);
+      for (const n of def.nodes) {
+        if (code && typeof n.config.code_template_key === 'string') {
+          n.config.template_key = n.config.code_template_key;
+          n.config.uses_welcome_code = true;
+        }
+        delete n.config.code_template_key;
+        delete n.config.variant;
+      }
+      if (code) await saveWelcomeCode(db, actor, code);
+      if (input.continueAfterOrder) def.goals = [];
+    }
     for (const n of def.nodes) {
       if (n.type !== 'send_whatsapp') continue;
       const tk = String(n.config.template_key ?? '');
@@ -520,6 +655,21 @@ export async function installPlaybook(pool: Pool, actor: Actor, key: string, inp
   });
 }
 
+/**
+ * Change the welcome code the welcome messages quote (the merchant replaced it in Shopify). It
+ * cannot be removed while a journey quotes it: those messages would have nothing to say.
+ */
+export async function setWelcomeCode(pool: Pool, actor: Actor, raw: string): Promise<string> {
+  assertCan(actor.role, 'journeys.write');
+  const code = cleanWelcomeCode(raw);
+  if (!code) throw new JourneyError('invalid', 'Enter the welcome code. To stop using one, set up the welcome journey again without a code.');
+  // workspace_settings changes are audited by its trigger.
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    await saveWelcomeCode(db, actor, code);
+    return code;
+  });
+}
+
 async function latestVersion(db: Queryable, journeyId: string) {
   const r = await db.query<{ id: string; definition: JourneyDefinition; version: number }>(
     `select id, definition, version from journey_versions where journey_id = $1 order by version desc limit 1`,
@@ -545,6 +695,10 @@ async function journeyProblems(db: Queryable, def: JourneyDefinition): Promise<D
     if (!t.approved) {
       problems.push({ nodeId: n.id, message: `Template ${t.name} for "${label}" is not approved yet.` });
       continue;
+    }
+    if (Object.entries(t.approved.draft.variables).some(([slot, v]) => slot.startsWith('button.') && v.binding === 'link.tracked')) {
+      const store = await db.query(`select 1 from stores where uninstalled_at is null limit 1`);
+      if (!store.rowCount) problems.push({ nodeId: n.id, message: `Connect your Shopify store first: the button in "${label}" links to it.` });
     }
     const payloads = (n.config.button_payloads ?? {}) as Record<string, string>;
     for (const i of Object.keys(payloads))
@@ -631,6 +785,8 @@ export interface JourneyDetail {
   goals: string[];
   enrollments: EnrollmentRow[];
   totals: { entered: number; inProgress: number; completed: number; goalMet: number; exited: number };
+  /** Set when the journey's messages quote the workspace's welcome code. */
+  welcomeCode: { code: string | null } | null;
 }
 
 const SKIP_LABELS: Record<string, string> = {
@@ -643,7 +799,7 @@ const SKIP_LABELS: Record<string, string> = {
   template_not_approved: 'Template not approved',
   channel_paused: 'No WhatsApp number connected',
   outside_session_window: 'No recent reply (24-hour window)',
-  missing_variable: 'Missing order or cart details',
+  missing_variable: 'Missing details for the message',
   not_available: 'Not available yet',
   no_order: 'No order',
   already_delivered: 'Already delivered',
@@ -794,6 +950,9 @@ export async function getJourney(pool: Pool, actor: Actor, id: string): Promise<
         waitingUntil: x.waiting_until,
       })),
       totals: { entered: t.rows[0]!.entered, inProgress: t.rows[0]!.in_progress, completed: t.rows[0]!.completed, goalMet: t.rows[0]!.goal_met, exited: t.rows[0]!.exited },
+      welcomeCode: def.nodes.some((n) => n.config.uses_welcome_code)
+        ? { code: (await db.query<{ welcome_code: string | null }>(`select welcome_code from workspace_settings limit 1`)).rows[0]?.welcome_code ?? null }
+        : null,
     };
   });
 }
@@ -1157,7 +1316,7 @@ async function waitUntil(db: Queryable, e: EnrollmentRowFull, runId: string, at:
 
 async function workspaceSettings(db: Queryable): Promise<Record<string, unknown>> {
   const r = await db.query<Record<string, unknown>>(
-    `select cod_confirmation_timeout_hours, cart_offer_code, prepaid_offer_text, allow_journey_order_cancel from workspace_settings limit 1`,
+    `select cod_confirmation_timeout_hours, cart_offer_code, prepaid_offer_text, allow_journey_order_cancel, welcome_code from workspace_settings limit 1`,
   );
   return r.rows[0] ?? {};
 }
@@ -1387,6 +1546,7 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
       firstName: contact.first_name,
       fullName: [contact.first_name, contact.last_name].filter(Boolean).join(' '),
       shopName: (await db.query<{ name: string }>(`select name from workspaces where id = $1`, [workspaceId])).rows[0]?.name ?? '',
+      welcomeCode: (await db.query<{ welcome_code: string | null }>(`select welcome_code from workspace_settings limit 1`)).rows[0]?.welcome_code ?? null,
       linkCode,
       orderName: (order.name as string | null) ?? null,
       orderTotal: formatInr(order.total),

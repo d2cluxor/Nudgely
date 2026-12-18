@@ -3,9 +3,10 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { can } from '@nudgely/core';
 import { exitLabel, getJourney, skipLabel } from '@nudgely/db';
-import { setJourneyStatusAction } from '@/app/journey-actions';
+import { setJourneyStatusAction, setWelcomeCodeAction } from '@/app/journey-actions';
 import { AutoRefresh } from '@/components/campaign-forms';
 import { ActionButton } from '@/components/forms';
+import { WelcomeCodeForm } from '@/components/journey-forms';
 import { EnrollmentStatusBadge, JourneyStatusBadge } from '@/components/journey-status';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
@@ -165,6 +166,29 @@ export default async function JourneyPage({
             </ul>
           ) : null}
         </section>
+
+        {j.welcomeCode ? (
+          <section
+            aria-labelledby="code-title"
+            className="rounded-lg border border-border bg-surface p-5"
+          >
+            <h2 id="code-title" className="font-semibold">
+              Welcome code
+            </h2>
+            <p className="mb-3 text-sm text-fg-muted">
+              The welcome messages quote this code. If you replace it in Shopify, change it here
+              too.
+            </p>
+            {can(membership.role, 'journeys.write') ? (
+              <WelcomeCodeForm
+                action={setWelcomeCodeAction.bind(null, slug, j.id)}
+                code={j.welcomeCode.code}
+              />
+            ) : (
+              <p className="font-mono text-sm">{j.welcomeCode.code ?? 'Not set'}</p>
+            )}
+          </section>
+        ) : null}
 
         <section aria-labelledby="people-title">
           <h2 id="people-title" className="mb-2 font-semibold">

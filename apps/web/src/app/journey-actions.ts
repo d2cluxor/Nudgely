@@ -8,6 +8,7 @@ import {
   JourneyError,
   TemplateError,
   createStarterTemplates,
+  setWelcomeCode,
   installPlaybook,
   listChannelAccounts,
   setJourneyStatus,
@@ -99,6 +100,9 @@ export async function installPlaybookAction(
       templates,
       sessionTexts,
       includeImported: form.get('includeImported') === 'on',
+      messages: form.get('messages') === '1' ? 1 : 3,
+      welcomeCode: String(form.get('welcomeCode') ?? ''),
+      continueAfterOrder: form.get('continueAfterOrder') === 'on',
     });
   } catch (err) {
     const msg = friendly(err);
@@ -107,6 +111,24 @@ export async function installPlaybookAction(
   }
   revalidatePath(`/w/${slug}/journeys`);
   redirect(`/w/${slug}/journeys/${id}`);
+}
+
+export async function setWelcomeCodeAction(
+  slug: string,
+  journeyId: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const values = { welcomeCode: String(form.get('welcomeCode') ?? '') };
+  try {
+    await setWelcomeCode(appPool(), await actorFor(slug), values.welcomeCode);
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg, values };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/journeys/${journeyId}`);
+  return { ok: true, values };
 }
 
 export async function setJourneyStatusAction(

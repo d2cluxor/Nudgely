@@ -53,6 +53,7 @@ export const BINDING_SOURCES = [
   { value: 'checkout.total', label: 'Cart total', group: 'Cart' },
   { value: 'checkout.first_item', label: 'First item in cart', group: 'Cart' },
   { value: 'shop.name', label: 'Store name', group: 'Store' },
+  { value: 'shop.welcome_code', label: 'Welcome code', group: 'Store' },
   { value: 'link.tracked', label: 'Tracked link (campaign destination)', group: 'Link' },
   { value: 'static', label: 'Fixed text', group: 'Other' },
 ] as const;

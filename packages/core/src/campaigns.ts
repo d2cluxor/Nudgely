@@ -127,6 +127,8 @@ export interface SendValues {
   firstName?: string | null;
   fullName?: string | null;
   shopName?: string | null;
+  /** The merchant's welcome discount code (workspace setting). */
+  welcomeCode?: string | null;
   /** Short-link code for a tracked-link button (one per message). */
   linkCode?: string | null;
   // Journey sends: values from the order or cart that started the journey.
@@ -157,6 +159,9 @@ function valueFor(d: TemplateDraft, slot: string, v: SendValues): string {
       break;
     case 'shop.name':
       value = v.shopName?.trim() ?? '';
+      break;
+    case 'shop.welcome_code':
+      value = v.welcomeCode?.trim() ?? '';
       break;
     case 'static':
       value = fallback;

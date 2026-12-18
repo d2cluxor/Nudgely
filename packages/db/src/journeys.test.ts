@@ -23,6 +23,7 @@ import {
   saveTemplate,
   sendTestStoreEvent,
   setJourneyStatus,
+  setWelcomeCode,
   simulateSandboxReply,
   starterTemplates,
   submitTemplate,
@@ -524,13 +525,29 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     await setJourneyStatus(pool, as(), journeys.cancel!, 'paused');
   });
 
-  it('welcomes new subscribers once, skips imported lists and stops when they buy', async () => {
+  it('welcomes new subscribers once with three messages, skips imported lists and stops when they buy', async () => {
+    // Days pass by moving enrollments back; sent messages keep their real time, so lift the
+    // 24-hour marketing cap for this test.
+    await pool.query(`update messaging_policies set freq_caps = '{"marketing": {"whatsapp": {"max": 10, "per": "P1D"}}}' where workspace_id = $1`, [ws.workspaceId]);
     const setup = await playbookSetup(pool, as(), 'welcome_series');
     expect(setup.asksAboutImports).toBe(true);
+    expect(setup.welcome).toEqual({ currentCode: null });
     expect(setup.notes.join(' ')).toContain('Email fallback');
+    expect(setup.slots.map((x) => [x.key, x.needs.join('+')])).toEqual([
+      ['welcome_offer', 'no_code'],
+      ['welcome_code_offer', 'code'],
+      ['welcome_bestsellers', 'three'],
+      ['welcome_reminder', 'three+no_code'],
+      ['welcome_reminder_code', 'three+code'],
+    ]);
     journeys.welcome = await installPlaybook(pool, as(), 'welcome_series', { templates });
+    const installed = (await getJourney(pool, as(), journeys.welcome!))!;
+    expect(installed.notes.join(' ')).toContain('Sends 3 WhatsApp messages');
+    expect(installed.notes.join(' ')).toContain('Stops when they place their first order');
+    expect(installed.welcomeCode).toBeNull();
     await setJourneyStatus(pool, as(), journeys.welcome!, 'active');
     sentTemplates.length = 0;
+    const welcomeSends = () => sentTemplates.filter((x) => x.templateName.startsWith('welcome')).map((x) => `${x.templateName} ${x.to}`);
 
     const person = async (firstName: string, phone: string) =>
       (await upsertContact(pool, hasher, as(), { firstName, phone, source: 'manual' })).contactId;
@@ -549,7 +566,7 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     );
     const t = await tick();
     expect(t.enrolled).toBe(2);
-    expect(sentTemplates.map((x) => `${x.templateName} ${x.to}`).sort()).toEqual(['welcome_offer +919876543220', 'welcome_offer +919876543222']);
+    expect(welcomeSends().sort()).toEqual(['welcome_offer +919876543220', 'welcome_offer +919876543222']);
     expect(JSON.stringify(sentTemplates[0]!.components)).toContain('Chai Co');
 
     // Farah buys on day 1: her series ends on the goal.
@@ -558,9 +575,13 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     const byContact = async () => Object.fromEntries((await enrollmentsOf('welcome')).map((x) => [x.contact_id, x]));
     expect((await byContact())[farah]).toMatchObject({ status: 'exited', exit_reason: 'goal:g_first_order' });
 
-    // Dev: after three days with no order, the email step is skipped (not available yet) and he is tagged.
+    // Dev: bestsellers on day 2, the reminder on day 5, then he is tagged.
+    await shift(49);
+    await tick();
+    expect(welcomeSends().slice(2)).toEqual(['welcome_bestsellers +919876543220']);
     await shift(73);
     await tick();
+    expect(welcomeSends().slice(2)).toEqual(['welcome_bestsellers +919876543220', 'welcome_reminder +919876543220']);
     expect((await byContact())[dev]).toMatchObject({ status: 'completed' });
     const [tags] = await q<{ tags: string[] }>(`select tags from contacts where workspace_id = $1 and id = $2`, [dev]);
     expect(tags!.tags).toContain('welcomed');
@@ -569,8 +590,56 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     await changeConsentManually(pool, as(), dev, { channel: 'whatsapp', purpose: 'marketing', action: 'withdraw', note: 'Asked to stop' });
     await grant(dev, 'Changed their mind');
     expect((await tick()).enrolled).toBe(0);
-    expect(sentTemplates).toHaveLength(2);
+    expect(welcomeSends()).toHaveLength(4);
     const [ev] = await q<{ n: number }>(`select count(*)::int as n from domain_events where workspace_id = $1 and event_type = 'consent.marketing_granted' and contact_id = $2`, [dev]);
     expect(ev!.n).toBe(2);
+  });
+
+  it('quotes the welcome code, sends one message when asked, and can keep going after an order', async () => {
+    await pool.query(`update journeys set status = 'archived' where id = $1`, [journeys.welcome]);
+    await expect(
+      installPlaybook(pool, as(), 'welcome_series', { templates, welcomeCode: 'TEN OFF!' }),
+    ).rejects.toMatchObject({ code: 'invalid' });
+    journeys.welcome = await installPlaybook(pool, as(), 'welcome_series', {
+      templates,
+      messages: 1,
+      welcomeCode: ' WELCOME10 ',
+      continueAfterOrder: true,
+    });
+    expect((await playbookSetup(pool, as(), 'welcome_series')).welcome).toEqual({ currentCode: 'WELCOME10' });
+    const j = (await getJourney(pool, as(), journeys.welcome!))!;
+    expect(j.steps.map((x) => x.id)).toEqual(['n_w1', 'n_tag', 'n_exit']);
+    expect(j.goals).toEqual([]);
+    expect(j.welcomeCode).toEqual({ code: 'WELCOME10' });
+    expect(j.notes.join(' ')).toContain('Keeps going after an order');
+    expect(j.notes.join(' ')).toContain('Quotes your welcome code');
+    // The buttons open the store, so a journey without one cannot be turned on.
+    await pool.query(`update stores set uninstalled_at = now() where workspace_id = $1`, [ws.workspaceId]);
+    expect((await getJourney(pool, as(), journeys.welcome!))!.problems.map((x) => x.message)).toContain(
+      'Connect your Shopify store first: the button in "Welcome message" links to it.',
+    );
+    await pool.query(`update stores set uninstalled_at = null where workspace_id = $1`, [ws.workspaceId]);
+    await setJourneyStatus(pool, as(), journeys.welcome!, 'active');
+    sentTemplates.length = 0;
+
+    const hari = (await upsertContact(pool, hasher, as(), { firstName: 'Hari', phone: '9876543230', source: 'manual' })).contactId;
+    await changeConsentManually(pool, as(), hari, { channel: 'whatsapp', purpose: 'marketing', action: 'grant', note: 'Asked to join' });
+    await tick();
+    expect(sentTemplates.map((x) => x.templateName)).toEqual(['welcome_code_offer']);
+    expect(JSON.stringify(sentTemplates[0]!.components)).toContain('WELCOME10');
+    const [hariRun] = (await enrollmentsOf('welcome')).filter((x) => x.contact_id === hari);
+    expect(hariRun).toMatchObject({ status: 'completed' });
+
+    // The merchant replaces the code: later messages quote the new one. It cannot be emptied.
+    await expect(setWelcomeCode(pool, as('analyst'), 'SPRING15')).rejects.toThrow();
+    await expect(setWelcomeCode(pool, as(), '  ')).rejects.toMatchObject({ code: 'invalid' });
+    await setWelcomeCode(pool, as(), 'SPRING15');
+    const isha = (await upsertContact(pool, hasher, as(), { firstName: 'Isha', phone: '9876543231', source: 'manual' })).contactId;
+    await changeConsentManually(pool, as(), isha, { channel: 'whatsapp', purpose: 'marketing', action: 'grant', note: 'Asked to join' });
+    await tick();
+    expect(JSON.stringify(sentTemplates.at(-1)!.components)).toContain('SPRING15');
+    const [audit] = await q<{ n: number }>(`select count(*)::int as n from audit_logs where workspace_id = $1 and target_type = 'workspace_settings'`);
+    expect(audit!.n).toBeGreaterThan(0);
+    await setJourneyStatus(pool, as(), journeys.welcome!, 'paused');
   });
 });

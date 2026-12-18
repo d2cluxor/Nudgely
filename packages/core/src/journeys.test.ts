@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { buildSendComponents } from './campaigns';
+import { BROADCAST_SOURCES, buildSendComponents } from './campaigns';
 import {
   describeDuration,
   evaluateRules,
@@ -164,6 +164,17 @@ describe('journey send values', () => {
       'Cotton kurta ×1, Dupatta ×2',
     );
     expect(text({ parcelItems: null })).toContain('some of your items');
+  });
+
+  it('fills the welcome code, which a broadcast cannot use', () => {
+    const d = emptyDraft('welcome_code_offer', 'marketing');
+    d.body = 'Use code {{1}}.';
+    d.variables = { 'body.1': { sample: 'WELCOME10', binding: 'shop.welcome_code' } };
+    expect(
+      JSON.stringify(buildSendComponents(d, { welcomeCode: 'SPRING15' }).components),
+    ).toContain('SPRING15');
+    expect(buildSendComponents(d, {}).missing).toEqual(['body.1']);
+    expect(BROADCAST_SOURCES.has('shop.welcome_code')).toBe(false);
   });
 
   it('fills order fields, the recovery link and quick-reply payloads', () => {
