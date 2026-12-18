@@ -1205,7 +1205,7 @@ values
  '[{"key": "browse_reminder", "channel": "whatsapp"}, {"key": "email_browse", "channel": "email"}]'::jsonb),
 
 ('order_status_updates', 'Order and shipping status',
- 'Utility updates on fulfilment status changes (shipped, out for delivery, delivered).',
+ 'Utility updates on fulfilment status changes (shipped, per parcel when an order ships in parts; out for delivery, sent 07:00-21:00; delivered).',
  'transactional', 'P1', 'fulfillment_status_changed',
  $j${
  "schema_version": "1.0",
@@ -1284,11 +1284,41 @@ values
    "type": "send_whatsapp",
    "config": {
     "template_key": "out_for_delivery",
+    "send_window": {
+     "start": "07:00",
+     "end": "21:00"
+    },
+    "max_delay": "PT14H",
+    "skip_if_delivered": true,
     "variables": {
      "1": {
       "source": "context.order.name"
      }
     }
+   }
+  },
+  {
+   "id": "n_partial_check",
+   "type": "condition",
+   "label": "Part of the order?",
+   "config": {
+    "if": {
+     "op": "and",
+     "rules": [
+      {
+       "field": "context.fulfillment.partial",
+       "operator": "eq",
+       "value": true
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "n_shipped_partial",
+   "type": "send_whatsapp",
+   "config": {
+    "template_key": "order_shipped_partial"
    }
   },
   {
@@ -1339,8 +1369,22 @@ values
   },
   {
    "from": "n_ofd_check",
+   "to": "n_partial_check",
+   "port": "false"
+  },
+  {
+   "from": "n_partial_check",
+   "to": "n_shipped_partial",
+   "port": "true"
+  },
+  {
+   "from": "n_partial_check",
    "to": "n_shipped",
    "port": "false"
+  },
+  {
+   "from": "n_shipped_partial",
+   "to": "n_exit"
   },
   {
    "from": "n_delivered",
@@ -1362,7 +1406,7 @@ values
   "max_enrollment_age": "P1D"
  }
 }$j$::jsonb,
- '[{"key": "order_delivered", "channel": "whatsapp"}, {"key": "out_for_delivery", "channel": "whatsapp"}, {"key": "order_shipped", "channel": "whatsapp"}]'::jsonb),
+ '[{"key": "order_delivered", "channel": "whatsapp"}, {"key": "out_for_delivery", "channel": "whatsapp"}, {"key": "order_shipped", "channel": "whatsapp"}, {"key": "order_shipped_partial", "channel": "whatsapp"}]'::jsonb),
 
 ('order_confirmation', 'Order confirmation',
  'Utility message when a prepaid order is placed (COD orders get the COD confirmation instead).',

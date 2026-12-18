@@ -187,7 +187,21 @@ describe('shopify readers', () => {
       tracking_urls: ['https://track.example/1'],
     })!;
     expect(f.trackingUrl).toBe('https://track.example/1');
+    expect(f.lineItems).toEqual([]);
     expect(parseFulfillment({ id: 3 })).toBeNull();
+    // A parcel lists its own line items: bad quantities and ids are dropped.
+    const part = parseFulfillment({
+      id: 4,
+      order_id: 5001,
+      status: 'success',
+      line_items: [{ id: 50011, quantity: 2 }, { id: 50012, quantity: 0 }, { quantity: 1 }, 'x'],
+    })!;
+    expect(part.lineItems).toEqual([{ lineId: '50011', quantity: 2 }]);
+    const two = parseOrder(sampleOrderPayload({ id: 77, total: 999, twoItems: true }))!;
+    expect(two.lineItems.map((l) => [l.title, l.unitPrice])).toEqual([
+      ['Sample product', 499.5],
+      ['Second sample product', 499.5],
+    ]);
 
     const pv = parsePrivacy({
       shop_domain: 'x.myshopify.com',

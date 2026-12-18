@@ -247,6 +247,12 @@ const FIELD_LABELS: Record<string, string> = {
   'contact.orders_count': 'Orders placed',
 };
 
+/** Whole sentences for yes/no conditions that read badly as "<field> is true". */
+const RULE_SENTENCES: Record<string, string> = {
+  'context.fulfillment.partial=true': 'The order ships in more than one parcel',
+  'context.fulfillment.partial=false': 'The order ships in one parcel',
+};
+
 function valueText(v: unknown): string {
   if (Array.isArray(v)) return v.map(valueText).join(' or ');
   return typeof v === 'string' ? v.replace(/_/g, ' ') : String(v);
@@ -257,6 +263,10 @@ export function describeRules(group: RuleGroup | undefined): string {
   if (!group?.rules?.length) return 'Always';
   const parts = group.rules.map((r) => {
     if ('rules' in r) return `(${describeRules(r)})`;
+    if (r.operator === 'eq' && typeof r.value === 'boolean') {
+      const sentence = RULE_SENTENCES[`${r.field}=${r.value}`];
+      if (sentence) return sentence;
+    }
     const f = FIELD_LABELS[r.field] ?? r.field.split('.').pop()!.replace(/_/g, ' ');
     switch (r.operator) {
       case 'eq':

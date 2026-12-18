@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { LocalKeyProvider } from '@nudgely/crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   IdentityHasher,
   abandonCheckouts,
@@ -34,6 +34,16 @@ import {
 } from './index';
 
 const url = process.env.DATABASE_URL_TEST;
+
+const IST = 330 * 60_000;
+/** Now, or the last 20:30 India time if now is outside 07:00–21:00 (the "out for delivery" window). */
+function dayClock(): Date {
+  const now = new Date();
+  const ist = new Date(now.getTime() + IST);
+  const h = ist.getUTCHours();
+  if (h >= 7 && h < 21) return now;
+  return new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate() - (h < 7 ? 1 : 0), 20, 30) - IST);
+}
 
 describe.skipIf(!url)('journeys against Postgres', () => {
   const pool = createPool(url ?? '');
@@ -111,6 +121,9 @@ describe.skipIf(!url)('journeys against Postgres', () => {
   });
   afterAll(async () => {
     await pool.end();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('installs playbooks with the workspace templates and blocks turning on until approved', async () => {
@@ -340,6 +353,7 @@ describe.skipIf(!url)('journeys against Postgres', () => {
   });
 
   it('sends order updates once per parcel status, with a tracked link, and never late', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: dayClock() });
     journeys.status = await installPlaybook(pool, as(), 'order_status_updates', { templates });
     expect((await getJourney(pool, as(), journeys.status!))!.notes.join(' ')).toContain('shipping app');
     await setJourneyStatus(pool, as(), journeys.status!, 'active');
@@ -394,6 +408,70 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     expect(sentTemplates).toHaveLength(3);
     const d = (await getJourney(pool, as(), journeys.status!))!;
     expect(d.steps.find((x) => x.id === 'n_delivered')).toMatchObject({ sent: 1, skipped: [{ reason: 'no_consent', count: 1 }] });
+  });
+
+  it('names the items in each parcel of a split order and holds late "out for delivery" updates', async () => {
+    // One evening and the next morning, India time, ending before now (Shopify updates must
+    // move forward in time).
+    const ist = new Date(Date.now() + IST);
+    const back = ist.getUTCHours() * 60 + ist.getUTCMinutes() < 7 * 60 + 30 ? 1 : 0;
+    const at = (day: number, hh: number, mm: number) =>
+      new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate() - back + day, hh, mm) - IST);
+    vi.useFakeTimers({ toFake: ['Date'], now: at(-1, 20, 0) });
+    const notes = (await getJourney(pool, as(), journeys.status!))!.notes.join(' ');
+    expect(notes).toContain('between 07:00 and 21:00');
+    expect(notes).toContain('own message');
+    const esha = (await upsertContact(pool, hasher, as(), { firstName: 'Esha', phone: '9876543216', source: 'manual' })).contactId;
+    await changeConsentManually(pool, as(), esha, { channel: 'whatsapp', purpose: 'marketing', action: 'grant', note: 'Signed up in store' });
+    await sendTestStoreEvent(pool, as(), { kind: 'order', phone: '9876543216', firstName: 'Esha', amount: 1200, twoItems: true });
+    await tick();
+    await expect(
+      sendTestStoreEvent(pool, as(), { kind: 'shipment', phone: '9876543210', shipmentStatus: 'shipped', partial: true }),
+    ).rejects.toMatchObject({ code: 'invalid' }); // Asha's latest order has one item
+    sentTemplates.length = 0;
+    const ship = async (shipmentStatus: 'shipped' | 'out_for_delivery' | 'delivered', partial: boolean) => {
+      await sendTestStoreEvent(pool, as(), { kind: 'shipment', phone: '9876543216', shipmentStatus, partial });
+      return tick();
+    };
+
+    // Two parcels: each gets the split wording with its own items and its own tracking link.
+    await ship('shipped', true);
+    await ship('shipped', false);
+    expect(sentTemplates.map((t) => t.templateName)).toEqual(['order_shipped_partial', 'order_shipped_partial']);
+    const [first, second] = sentTemplates.map((t) => JSON.stringify(t.components));
+    expect(first).toContain('Sample product ×1');
+    expect(first).not.toContain('Second sample product');
+    expect(second).toContain('Second sample product ×1');
+    const links = await q<{ destination_url: string }>(
+      `select l.destination_url from short_links l join messages m on m.id = l.message_id
+        where l.workspace_id = $1 and m.contact_id = $2 order by l.created_at`,
+      [esha],
+    );
+    expect(new Set(links.map((l) => l.destination_url.split('?')[0])).size).toBe(2);
+
+    // Both parcels go out for delivery at 21:30: neither message is sent at night.
+    vi.setSystemTime(at(-1, 21, 30));
+    await ship('out_for_delivery', true);
+    await ship('out_for_delivery', false);
+    expect(sentTemplates).toHaveLength(2);
+    const held = await q<{ status: string; next_run_at: Date }>(
+      `select status, next_run_at from journey_enrollments where workspace_id = $1 and contact_id = $2 and current_node_id = 'n_ofd'`,
+      [esha],
+    );
+    expect(held).toHaveLength(2);
+    for (const h of held) expect(h.next_run_at.getTime()).toBe(at(0, 7, 0).getTime());
+
+    // The second parcel arrives at 22:00; in the morning only the first one's update is sent.
+    vi.setSystemTime(at(-1, 22, 0));
+    await ship('delivered', false);
+    expect(sentTemplates.map((t) => t.templateName).at(-1)).toBe('order_delivered');
+    vi.setSystemTime(at(0, 7, 30));
+    await tick();
+    expect(sentTemplates.filter((t) => t.templateName === 'out_for_delivery')).toHaveLength(1);
+    const d = (await getJourney(pool, as(), journeys.status!))!;
+    expect(d.steps.find((x) => x.id === 'n_ofd')!.skipped).toContainEqual({ reason: 'already_delivered', count: 1 });
+    expect(d.steps.find((x) => x.id === 'n_shipped_partial')).toMatchObject({ sent: 2 });
+    await setJourneyStatus(pool, as(), journeys.status!, 'paused');
   });
 
   it('confirms prepaid orders (not COD) and tells customers about cancellations', async () => {

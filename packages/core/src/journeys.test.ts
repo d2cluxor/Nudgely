@@ -148,6 +148,24 @@ describe('replies', () => {
 });
 
 describe('journey send values', () => {
+  it('names the items in a parcel, with a fallback when they are unknown', () => {
+    const d = emptyDraft('order_shipped_partial', 'utility');
+    d.body = 'Your parcel has {{1}}.';
+    d.variables = {
+      'body.1': {
+        sample: 'Kurta ×1',
+        binding: 'fulfillment.items',
+        fallback: 'some of your items',
+      },
+    };
+    const text = (v: Parameters<typeof buildSendComponents>[1]) =>
+      JSON.stringify(buildSendComponents(d, v).components);
+    expect(text({ parcelItems: 'Cotton kurta ×1, Dupatta ×2' })).toContain(
+      'Cotton kurta ×1, Dupatta ×2',
+    );
+    expect(text({ parcelItems: null })).toContain('some of your items');
+  });
+
   it('fills order fields, the recovery link and quick-reply payloads', () => {
     const d = emptyDraft('cod_confirm', 'utility');
     d.body = 'Hi {{1}}, confirm order {{2}} of {{3}}?';
@@ -230,6 +248,12 @@ describe('describeRules', () => {
         ],
       }),
     ).toBe('Prepaid incentive is turned on or Orders placed is more than 0');
+    expect(
+      describeRules({
+        op: 'and',
+        rules: [{ field: 'context.fulfillment.partial', operator: 'eq', value: true }],
+      }),
+    ).toBe('The order ships in more than one parcel');
     expect(describeRules(undefined)).toBe('Always');
   });
 });

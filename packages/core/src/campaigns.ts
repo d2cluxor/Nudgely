@@ -135,6 +135,8 @@ export interface SendValues {
   paymentMethod?: string | null;
   trackingUrl?: string | null;
   courier?: string | null;
+  /** The items in this parcel, e.g. "Kurta ×1, Dupatta ×2". */
+  parcelItems?: string | null;
   checkoutRecoveryUrl?: string | null;
   checkoutTotal?: string | null;
   checkoutFirstItem?: string | null;
@@ -177,6 +179,9 @@ function valueFor(d: TemplateDraft, slot: string, v: SendValues): string {
       break;
     case 'order.courier':
       value = v.courier?.trim() ?? '';
+      break;
+    case 'fulfillment.items':
+      value = v.parcelItems?.trim() ?? '';
       break;
     case 'checkout.recovery_url':
       // In a URL button the parameter is the tracked short-link code; in text, the full link.

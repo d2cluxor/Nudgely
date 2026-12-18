@@ -355,6 +355,13 @@ export interface TestEventInput {
   shipmentStatus?: TestShipmentStatus | null;
   /** Shipment only: leave the tracking link out. */
   noTracking?: boolean;
+  /** Order only: two line items, so the order can ship in two parcels. */
+  twoItems?: boolean;
+  /**
+   * Shipment only: this is the first parcel of a split order, holding only the first item. A
+   * later shipment without it is the second parcel, with everything else.
+   */
+  partial?: boolean;
 }
 
 /** A stable fake Shopify customer id per phone/email, so repeat events land on one customer. */
@@ -391,6 +398,7 @@ export async function sendTestStoreEvent(pool: Pool, actor: Actor, input: TestEv
         cod: input.kind === 'cod_order',
         customerId,
         emailMarketing: input.emailMarketing,
+        twoItems: input.twoItems,
         landingSite: input.linkCode ? `/collections/all?utm_source=whatsapp&utm_medium=nudgely_campaign&ndg_ct=${input.linkCode}` : '/',
       });
       break;
@@ -472,11 +480,12 @@ export async function sendTestStoreEvent(pool: Pool, actor: Actor, input: TestEv
       });
     }
     if (input.kind === 'shipment') {
-      // The parcel of this customer's latest test-store order: one fulfilment per order, so
-      // "shipped", "out for delivery" and "delivered" update the same one.
+      // A parcel of this customer's latest test-store order: "shipped", "out for delivery" and
+      // "delivered" update the same one. A split order has two: the first item alone (partial)
+      // and the rest.
       const e164 = phone ? normalizePhone(phone) : null;
-      const o = await db.query<{ external_id: string; shipped: boolean }>(
-        `select o.external_id, exists (select 1 from fulfillments f where f.order_id = o.id) as shipped
+      const o = await db.query<{ id: string; external_id: string }>(
+        `select o.id, o.external_id
            from orders o join contacts c on c.id = o.contact_id
           where o.store_id = $1 and o.cancelled_at is null
             and ((c.phone_e164 is not null and c.phone_e164 = $2) or (c.email is not null and c.email = $3::citext))
@@ -485,9 +494,19 @@ export async function sendTestStoreEvent(pool: Pool, actor: Actor, input: TestEv
       );
       const order = o.rows[0];
       if (!order) throw new StoreError('not_found', 'Send a test order for this customer first.');
-      const fid = 500_000_000 + (Number.parseInt(createHash('sha256').update(order.external_id).digest('hex').slice(0, 8), 16) % 400_000_000);
+      const parcelId = (key: string) => 500_000_000 + (Number.parseInt(createHash('sha256').update(key).digest('hex').slice(0, 8), 16) % 400_000_000);
+      const firstPartId = parcelId(`${order.external_id}:part1`);
+      const fid = input.partial ? firstPartId : parcelId(order.external_id);
+      const items = await db.query<{ external_line_id: string; quantity: number }>(
+        `select external_line_id, quantity from order_items where order_id = $1 and external_line_id ~ '^[0-9]+$' order by external_line_id`,
+        [order.id],
+      );
+      const parcels = await db.query<{ external_id: string }>(`select external_id from fulfillments where order_id = $1`, [order.id]);
+      const has = (pid: number) => parcels.rows.some((r) => r.external_id === String(pid));
+      if (input.partial && items.rows.length < 2) throw new StoreError('invalid', 'Split shipments need a test order with two items.');
+      const lines = items.rows.map((r) => ({ id: Number(r.external_line_id), quantity: r.quantity }));
       const awb = `TST${fid}`;
-      topic = order.shipped ? 'fulfillments/update' : 'fulfillments/create';
+      topic = has(fid) ? 'fulfillments/update' : 'fulfillments/create';
       payload = sampleFulfillmentPayload({
         id: fid,
         orderId: order.external_id,
@@ -496,6 +515,7 @@ export async function sendTestStoreEvent(pool: Pool, actor: Actor, input: TestEv
         trackingCompany: 'Test Courier',
         trackingNumber: awb,
         trackingUrl: input.noTracking ? null : `https://track.example.com/${awb}`,
+        lineItems: input.partial ? lines.slice(0, 1) : has(firstPartId) ? lines.slice(1) : lines,
       });
     }
     const r = await db.query<{ id: string }>(`select app.ingest_test_store_event($1, $2) as id`, [topic, payload]);

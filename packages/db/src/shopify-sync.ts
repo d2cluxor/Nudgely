@@ -631,16 +631,21 @@ async function handleFulfillment(c: Ctx, payload: unknown): Promise<Outcome> {
   if (before?.external_updated_at && f.updatedAt && before.external_updated_at > f.updatedAt) return { status: 'ignored', note: 'older version' };
   const r = await c.db.query<{ id: string }>(
     `insert into fulfillments (workspace_id, order_id, external_id, status, shipment_status, tracking_company, tracking_number,
-                               tracking_url, estimated_delivery_at, delivered_at, external_updated_at)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, case when $5 = 'delivered' then coalesce($10, now()) end, $10)
+                               tracking_url, estimated_delivery_at, delivered_at, external_updated_at, line_items)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, case when $5 = 'delivered' then coalesce($10, now()) end, $10, $11)
      on conflict (workspace_id, order_id, external_id) do update set
        status = excluded.status, shipment_status = excluded.shipment_status, tracking_company = excluded.tracking_company,
        tracking_number = excluded.tracking_number, tracking_url = excluded.tracking_url,
        estimated_delivery_at = excluded.estimated_delivery_at,
        delivered_at = coalesce(fulfillments.delivered_at, excluded.delivered_at),
-       external_updated_at = excluded.external_updated_at
+       external_updated_at = excluded.external_updated_at,
+       -- updates often leave the items out; keep what the parcel was created with
+       line_items = case when jsonb_array_length(excluded.line_items) > 0 then excluded.line_items else fulfillments.line_items end
      returning id`,
-    [c.workspaceId, order.id, f.externalId, f.status, f.shipmentStatus, f.trackingCompany, f.trackingNumber, f.trackingUrl, f.estimatedDeliveryAt, f.updatedAt],
+    [
+      c.workspaceId, order.id, f.externalId, f.status, f.shipmentStatus, f.trackingCompany, f.trackingNumber, f.trackingUrl, f.estimatedDeliveryAt, f.updatedAt,
+      JSON.stringify(f.lineItems.map((l) => ({ line_id: l.lineId, quantity: l.quantity }))),
+    ],
   );
   if (!order.is_test) {
     const id = r.rows[0]!.id;

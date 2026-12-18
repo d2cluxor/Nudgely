@@ -87,6 +87,7 @@ export const INSTALLABLE_PLAYBOOKS = [
 ] as const;
 /** A send whose outcome was never recorded for this long is marked failed, never re-sent. */
 const STALE_SEND_MINUTES = 10;
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 /** Steps one advance call may run for one enrollment (guards against runaway graphs). */
 const MAX_STEPS_PER_CALL = 30;
 /** Short-link lifetime for journey messages. */
@@ -182,6 +183,7 @@ const SESSION_LABELS: Record<string, string> = {
   out_for_delivery: 'Tell them it is out for delivery',
   order_delivered: 'Tell them it was delivered',
   order_confirmed: 'Confirm the order',
+  order_shipped_partial: 'Tell them part of the order shipped',
   order_cancelled: 'Tell them it was cancelled',
   'session:cod_confirmed_ack': 'Reply after the customer confirms',
   'session:cod_cancel_ack': 'Reply after a cancel request',
@@ -218,6 +220,12 @@ function installNotes(def: JourneyDefinition): string[] {
     notes.push(
       '“Shipped” goes out when you fulfil an order in Shopify. “Out for delivery” and “Delivered” need a shipping app (such as your courier aggregator) that updates the shipment status in Shopify.',
     );
+  if (def.nodes.some((n) => n.config.send_window)) {
+    const w = def.nodes.find((n) => n.config.send_window)!.config.send_window as { start: string; end: string };
+    notes.push(`“Out for delivery” is only sent between ${w.start} and ${w.end} India time. An update outside those hours waits until ${w.start}, and is dropped if the parcel is delivered first.`);
+  }
+  if (def.nodes.some((n) => n.type === 'send_whatsapp' && n.config.template_key === 'order_shipped_partial'))
+    notes.push('When an order ships in more than one parcel, each parcel gets its own message naming the items in it.');
   return notes;
 }
 
@@ -368,6 +376,20 @@ export function starterTemplates(linkBase: string): Record<string, TemplateDraft
         'body.1': name,
         'body.2': { sample: '#1001', binding: 'order.name' },
         'body.3': { sample: 'Delhivery', binding: 'order.courier', fallback: 'our courier' },
+        'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'order.tracking_url' },
+      },
+    },
+    order_shipped_partial: {
+      ...base,
+      name: 'order_shipped_partial',
+      category: 'utility',
+      body: 'Hi {{1}}, a parcel from your order {{2}} has shipped with {{3}}. It has {{4}}. Tap below to track this parcel.',
+      buttons: [{ type: 'url', text: 'Track this parcel', url: `${linkBase}/l/{{1}}` }],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: '#1001', binding: 'order.name' },
+        'body.3': { sample: 'Delhivery', binding: 'order.courier', fallback: 'our courier' },
+        'body.4': { sample: 'Cotton kurta ×1', binding: 'fulfillment.items', fallback: 'some of your items' },
         'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'order.tracking_url' },
       },
     },
@@ -624,6 +646,7 @@ const SKIP_LABELS: Record<string, string> = {
   missing_variable: 'Missing order or cart details',
   not_available: 'Not available yet',
   no_order: 'No order',
+  already_delivered: 'Already delivered',
 };
 export const skipLabel = (r: string) => SKIP_LABELS[r] ?? r.replace(/_/g, ' ');
 
@@ -897,6 +920,35 @@ async function orderContext(db: Queryable, orderId: string): Promise<Record<stri
   };
 }
 
+/**
+ * What is in one parcel, and whether the order ships in more than one (F-11F: "Part of your
+ * order has shipped", one message per parcel naming its items). Unknown when Shopify sent no
+ * line items: then the parcel is treated as the whole order.
+ */
+async function parcelContents(db: Queryable, fulfillmentId: string, orderId: string): Promise<{ partial: boolean; items: string | null }> {
+  const r = await db.query<{ items: Array<{ title: string; quantity: number }>; ordered: number; shipped: number; parcels: number }>(
+    `with mine as (
+       select li->>'line_id' as line_id, (li->>'quantity')::int as quantity
+         from fulfillments f, jsonb_array_elements(f.line_items) li where f.id = $1)
+     select coalesce((select jsonb_agg(jsonb_build_object('title', coalesce(oi.title, 'Item'), 'quantity', m.quantity) order by oi.title)
+                        from mine m left join order_items oi on oi.order_id = $2 and oi.external_line_id = m.line_id), '[]') as items,
+            coalesce((select sum(quantity) from order_items where order_id = $2), 0)::int as ordered,
+            coalesce((select sum((li->>'quantity')::int) from fulfillments f, jsonb_array_elements(f.line_items) li
+                       where f.order_id = $2 and f.status not in ('cancelled', 'error', 'failure')), 0)::int as shipped,
+            (select count(*) from fulfillments f where f.order_id = $2 and f.status not in ('cancelled', 'error', 'failure')
+                and jsonb_array_length(f.line_items) > 0)::int as parcels`,
+    [fulfillmentId, orderId],
+  );
+  const x = r.rows[0]!;
+  if (!x.items.length || !x.ordered) return { partial: false, items: null };
+  const listed = x.items.slice(0, 3).map((i) => `${i.title} ×${i.quantity}`);
+  const more = x.items.length - listed.length;
+  return {
+    partial: x.parcels > 1 || x.shipped < x.ordered,
+    items: (listed.join(', ') + (more > 0 ? ` and ${more} more` : '')).slice(0, 200),
+  };
+}
+
 async function triggerContext(db: Queryable, ev: DomainEventRow): Promise<Record<string, unknown> | null> {
   if (ev.aggregate_type === 'checkout' && ev.aggregate_id) {
     const r = await db.query<{ id: string; total: string | null; first_item: string | null; recovery_url: string | null; phone_e164: string | null; email: string | null; status: string }>(
@@ -925,9 +977,11 @@ async function triggerContext(db: Queryable, ev: DomainEventRow): Promise<Record
     if (!row) return null;
     const order = await orderContext(db, row.order_id);
     if (!order) return null;
+    const parcel = await parcelContents(db, row.id, row.order_id);
     return {
       order,
       fulfillment: {
+        ...parcel,
         id: row.id,
         shipment_status: (ev.payload.shipment_status as string | undefined) ?? row.shipment_status,
         tracking_company: row.tracking_company,
@@ -1253,6 +1307,27 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
       await waitUntil(db, e, run.id, at, 'deferred');
       return { kind: 'idle' };
     }
+    // A step's own send window (F-11F rule 5: "out for delivery" only 07:00–21:00), for any
+    // purpose. Outside it the step waits for the window to open.
+    const win = node.config.send_window as { start?: unknown; end?: unknown } | undefined;
+    if (win && typeof win.start === 'string' && typeof win.end === 'string' && HHMM.test(win.start) && HHMM.test(win.end)) {
+      const closed = { start: win.end, end: win.start };
+      if (inQuietHours(new Date(), closed)) {
+        const at = nextSendableTime(new Date(), closed);
+        const maxDelay = parseDuration(node.config.max_delay);
+        if (maxDelay != null && at.getTime() > run.started_at.getTime() + maxDelay) return skip('max_delay');
+        await waitUntil(db, e, run.id, at, 'deferred');
+        return { kind: 'idle' };
+      }
+    }
+    // A parcel update that waited for its window is pointless once the parcel has arrived.
+    if (node.config.skip_if_delivered === true) {
+      const fid = (e.context.fulfillment as { id?: unknown } | undefined)?.id;
+      if (typeof fid === 'string' && isUuid(fid)) {
+        const d = await db.query(`select 1 from fulfillments where id = $1 and delivered_at is not null`, [fid]);
+        if (d.rowCount) return skip('already_delivered');
+      }
+    }
   }
 
   const acc = await db.query<{ id: string; provider: string }>(
@@ -1318,6 +1393,7 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
       paymentMethod: order.payment_method === 'cod' ? 'Cash on delivery' : order.payment_method === 'prepaid' ? 'Prepaid' : null,
       trackingUrl: (fulfillment.tracking_url as string | null) ?? null,
       courier: (fulfillment.tracking_company as string | null) ?? null,
+      parcelItems: (fulfillment.items as string | null) ?? null,
       checkoutRecoveryUrl: (checkout.recovery_url as string | null) ?? null,
       checkoutTotal: formatInr(checkout.total),
       checkoutFirstItem: (checkout.first_item_title as string | null) ?? null,

@@ -87,6 +87,8 @@ export async function sendTestEventAction(
     quiet: form.get('quiet') === 'on' ? 'on' : '',
     shipmentStatus: String(form.get('shipmentStatus') ?? 'shipped'),
     noTracking: form.get('noTracking') === 'on' ? 'on' : '',
+    twoItems: form.get('twoItems') === 'on' ? 'on' : '',
+    partial: form.get('partial') === 'on' ? 'on' : '',
   };
   if (!(TEST_EVENT_KINDS as readonly string[]).includes(values.kind))
     return { error: 'Choose what should happen.', values };
@@ -107,6 +109,8 @@ export async function sendTestEventAction(
       quietMinutes: values.quiet === 'on' ? 45 : 0,
       shipmentStatus: values.shipmentStatus as TestShipmentStatus,
       noTracking: values.noTracking === 'on',
+      twoItems: values.twoItems === 'on',
+      partial: values.partial === 'on',
     });
   } catch (err) {
     const msg = friendly(err);

@@ -524,6 +524,8 @@ export interface ShopifyFulfillment {
   trackingUrl: string | null;
   estimatedDeliveryAt: Date | null;
   updatedAt: Date | null;
+  /** What is in this parcel: Shopify line item id and quantity (titles come from the order). */
+  lineItems: Array<{ lineId: string; quantity: number }>;
 }
 
 export function parseFulfillment(v: unknown): ShopifyFulfillment | null {
@@ -545,6 +547,18 @@ export function parseFulfillment(v: unknown): ShopifyFulfillment | null {
       (Array.isArray(f.tracking_urls) ? httpsUrl(f.tracking_urls[0]) : null),
     estimatedDeliveryAt: time(f.estimated_delivery_at),
     updatedAt: time(f.updated_at) ?? time(f.created_at),
+    lineItems: (Array.isArray(f.line_items) ? f.line_items : [])
+      .map((li) => {
+        const x = obj(li);
+        const lineId = shopifyId(x.id);
+        const quantity =
+          typeof x.quantity === 'number' && Number.isInteger(x.quantity) && x.quantity > 0
+            ? x.quantity
+            : 0;
+        return lineId && quantity ? { lineId, quantity } : null;
+      })
+      .filter((x): x is { lineId: string; quantity: number } => x !== null)
+      .slice(0, 250),
   };
 }
 
@@ -603,6 +617,8 @@ export interface SampleOrderInput {
   statusUrl?: string | null;
   customerId?: number;
   product?: { id: number; variantId: number; title: string };
+  /** Add a second line item (for split-shipment tests); the total is shared between them. */
+  twoItems?: boolean;
 }
 
 export function sampleOrderPayload(i: SampleOrderInput): Record<string, unknown> {
@@ -662,9 +678,23 @@ export function sampleOrderPayload(i: SampleOrderInput): Record<string, unknown>
         title: i.product?.title ?? 'Sample product',
         sku: null,
         quantity: 1,
-        price: total,
+        price: i.twoItems ? (i.total / 2).toFixed(2) : total,
         total_discount: '0.00',
       },
+      ...(i.twoItems
+        ? [
+            {
+              id: i.id * 10 + 2,
+              product_id: null,
+              variant_id: null,
+              title: 'Second sample product',
+              sku: null,
+              quantity: 1,
+              price: (i.total - Number((i.total / 2).toFixed(2))).toFixed(2),
+              total_discount: '0.00',
+            },
+          ]
+        : []),
     ],
   };
 }
@@ -714,6 +744,8 @@ export interface SampleFulfillmentInput {
   trackingNumber?: string | null;
   trackingUrl?: string | null;
   updatedAt?: Date;
+  /** Line items in the parcel (Shopify line item id and quantity); none means not given. */
+  lineItems?: Array<{ id: number; quantity: number }>;
 }
 
 /** A fulfilments/create or /update webhook body, for the test store. */
@@ -729,6 +761,7 @@ export function sampleFulfillmentPayload(i: SampleFulfillmentInput): Record<stri
     tracking_numbers: i.trackingNumber ? [i.trackingNumber] : [],
     tracking_url: i.trackingUrl ?? null,
     tracking_urls: i.trackingUrl ? [i.trackingUrl] : [],
+    line_items: (i.lineItems ?? []).map((l) => ({ id: l.id, quantity: l.quantity })),
     created_at: at,
     updated_at: at,
   };

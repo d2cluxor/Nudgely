@@ -149,6 +149,12 @@ export function TestEventForm({ action }: { action: Action }) {
           They ticked “Email me with news and offers”
         </label>
       ) : null}
+      {isOrder ? (
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" name="twoItems" defaultChecked={state.values?.twoItems === 'on'} />
+          Two items (so it can ship in two parcels)
+        </label>
+      ) : null}
       {kind === 'shipment' ? (
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
@@ -173,6 +179,10 @@ export function TestEventForm({ action }: { action: Action }) {
               defaultChecked={state.values?.noTracking === 'on'}
             />
             No tracking link
+          </label>
+          <label className="flex items-center gap-2 text-sm sm:col-span-2">
+            <input type="checkbox" name="partial" defaultChecked={state.values?.partial === 'on'} />
+            First parcel of a split order (only the first item; leave unticked for the rest)
           </label>
         </div>
       ) : null}
