@@ -64,6 +64,8 @@ const RESULT: Record<TestEventKind, string> = {
     'Checkout sent. If it was quiet for 30 minutes or more, it is marked abandoned within a minute.',
   shipment:
     'Parcel update sent for their latest order. An order-update journey picks it up within a minute.',
+  cancel:
+    'Cancellation sent for their latest open order. An order-cancelled journey picks it up within a minute.',
   customer: 'Customer sent. They appear in Audience within a minute.',
   uninstall: 'Uninstall sent. Within a minute the store disconnects and running campaigns pause.',
 };

@@ -81,6 +81,27 @@ describe('shopify readers', () => {
     expect(utmFromLandingSite(o.landingSite)).toEqual({ source: 'whatsapp', campaign: 'diwali' });
   });
 
+  it('keeps the order status page only when it is https, and cancellation as a fresh update', () => {
+    const base = { id: 9, total: 100, statusUrl: 'https://shop.myshopify.com/1/orders/abc' };
+    expect(parseOrder(sampleOrderPayload(base))!.statusUrl).toBe(
+      'https://shop.myshopify.com/1/orders/abc',
+    );
+    expect(
+      parseOrder(sampleOrderPayload({ ...base, statusUrl: 'http://x.test/o' }))!.statusUrl,
+    ).toBeNull();
+    const created = new Date('2026-12-01T10:00:00Z');
+    const c = parseOrder(
+      sampleOrderPayload({
+        ...base,
+        createdAt: created,
+        cancelled: true,
+        cancelledAt: new Date('2026-12-02T10:00:00Z'),
+      }),
+    )!;
+    expect(c.cancelledAt?.toISOString()).toBe('2026-12-02T10:00:00.000Z');
+    expect(c.updatedAt.getTime()).toBeGreaterThan(created.getTime());
+  });
+
   it('rejects orders without the fields a row needs', () => {
     expect(parseOrder({ id: 1, created_at: '2026-12-01T10:00:00Z' })).toBeNull();
     expect(parseOrder({ total_price: '10.00', created_at: '2026-12-01T10:00:00Z' })).toBeNull();

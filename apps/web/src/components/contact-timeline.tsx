@@ -269,6 +269,7 @@ function Item({ item, slug }: { item: TimelineItem; slug: string }) {
                 ? ' · Paid online'
                 : ''}
             {item.test ? ' · Test order' : ''}
+            {item.cancelled ? ' · Cancelled' : ''}
           </p>
         </Row>
       );

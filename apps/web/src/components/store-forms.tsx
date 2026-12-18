@@ -29,6 +29,7 @@ const KINDS = [
   { value: 'cod_order', label: 'Customer places a cash-on-delivery order' },
   { value: 'checkout', label: 'Customer starts a checkout' },
   { value: 'shipment', label: 'Their latest order ships or is delivered' },
+  { value: 'cancel', label: 'Their latest order is cancelled' },
   { value: 'customer', label: 'Customer creates an account' },
   { value: 'uninstall', label: 'Merchant uninstalls the app' },
 ];

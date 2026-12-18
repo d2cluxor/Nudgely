@@ -239,6 +239,8 @@ export interface ShopifyOrder {
   sourceName: string | null;
   landingSite: string | null;
   referringSite: string | null;
+  /** Shopify's order status page for the customer (https only). */
+  statusUrl: string | null;
   buyerAcceptsMarketing: boolean | null;
   placedAt: Date;
   cancelledAt: Date | null;
@@ -302,6 +304,10 @@ export function parseOrder(v: unknown): ShopifyOrder | null {
     sourceName: str(o.source_name, 100),
     landingSite: str(o.landing_site, 2000),
     referringSite: str(o.referring_site, 2000),
+    statusUrl: (() => {
+      const u = str(o.order_status_url, 2000);
+      return u && /^https:\/\//.test(u) ? u : null;
+    })(),
     buyerAcceptsMarketing:
       typeof o.buyer_accepts_marketing === 'boolean' ? o.buyer_accepts_marketing : null,
     placedAt,
@@ -591,7 +597,10 @@ export interface SampleOrderInput {
   checkoutToken?: string | null;
   emailMarketing?: boolean;
   cancelled?: boolean;
+  cancelledAt?: Date;
   createdAt?: Date;
+  /** The order status page, e.g. https://shop.myshopify.com/.../orders/<token> */
+  statusUrl?: string | null;
   customerId?: number;
   product?: { id: number; variantId: number; title: string };
 }
@@ -612,6 +621,7 @@ export function sampleOrderPayload(i: SampleOrderInput): Record<string, unknown>
       }
     : null;
   const total = i.total.toFixed(2);
+  const cancelledAt = i.cancelled ? (i.cancelledAt ?? new Date()).toISOString() : null;
   return {
     id: i.id,
     name: `#${1000 + (i.id % 9000)}`,
@@ -633,8 +643,9 @@ export function sampleOrderPayload(i: SampleOrderInput): Record<string, unknown>
     buyer_accepts_marketing: Boolean(i.emailMarketing),
     created_at: at,
     processed_at: at,
-    updated_at: at,
-    cancelled_at: i.cancelled ? at : null,
+    updated_at: cancelledAt ?? at,
+    cancelled_at: cancelledAt,
+    order_status_url: i.statusUrl ?? null,
     test: false,
     customer,
     shipping_address: {

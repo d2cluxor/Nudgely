@@ -77,7 +77,14 @@ const isUuid = (v: unknown): v is string =>
   typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 
 /** Playbooks this release can install (both run on WhatsApp with the test store). */
-export const INSTALLABLE_PLAYBOOKS = ['abandoned_cart_3_step', 'cod_confirmation', 'order_status_updates', 'welcome_series'] as const;
+export const INSTALLABLE_PLAYBOOKS = [
+  'abandoned_cart_3_step',
+  'cod_confirmation',
+  'order_confirmation',
+  'order_status_updates',
+  'order_cancellation',
+  'welcome_series',
+] as const;
 /** A send whose outcome was never recorded for this long is marked failed, never re-sent. */
 const STALE_SEND_MINUTES = 10;
 /** Steps one advance call may run for one enrollment (guards against runaway graphs). */
@@ -174,6 +181,8 @@ const SESSION_LABELS: Record<string, string> = {
   order_shipped: 'Tell them it shipped',
   out_for_delivery: 'Tell them it is out for delivery',
   order_delivered: 'Tell them it was delivered',
+  order_confirmed: 'Confirm the order',
+  order_cancelled: 'Tell them it was cancelled',
   'session:cod_confirmed_ack': 'Reply after the customer confirms',
   'session:cod_cancel_ack': 'Reply after a cancel request',
   'session:cod_address_ack': 'Reply after an address change request',
@@ -201,6 +210,10 @@ function installNotes(def: JourneyDefinition): string[] {
       notes.push(`The "${n.label ?? NODE_TYPE_LABELS[n.type] ?? n.type}" step is skipped until ${n.type === 'webhook_call' ? 'webhooks are' : 'that channel is'} available.`);
   if (def.nodes.some((n) => n.type === 'commerce_action'))
     notes.push('Order tags are saved in Nudgely. Writing them to Shopify needs the Shopify app connection.');
+  if (def.trigger?.type === 'order_created')
+    notes.push('Cash-on-delivery orders are left out: the COD confirmation playbook asks those customers to confirm instead.');
+  if (def.trigger?.type === 'order_cancelled')
+    notes.push('Sent when an order is cancelled in Shopify, including COD orders the customer asked to cancel once you cancel them there.');
   if (def.trigger?.type === 'fulfillment_status_changed')
     notes.push(
       '“Shipped” goes out when you fulfil an order in Shopify. “Out for delivery” and “Delivered” need a shipping app (such as your courier aggregator) that updates the shipment status in Shopify.',
@@ -371,6 +384,27 @@ export function starterTemplates(linkBase: string): Record<string, TemplateDraft
       name: 'order_delivered',
       category: 'utility',
       body: 'Hi {{1}}, your order {{2}} has been delivered. If anything is wrong, reply to this message.',
+      buttons: [],
+      variables: { 'body.1': name, 'body.2': { sample: '#1001', binding: 'order.name' } },
+    },
+    order_confirmed: {
+      ...base,
+      name: 'order_confirmed',
+      category: 'utility',
+      body: 'Hi {{1}}, thank you for your order {{2}} of {{3}}. We are getting it ready and will message you when it ships.',
+      buttons: [{ type: 'url', text: 'View order', url: `${linkBase}/l/{{1}}` }],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: '#1001', binding: 'order.name' },
+        'body.3': { sample: '₹999', binding: 'order.total' },
+        'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'link.tracked' },
+      },
+    },
+    order_cancelled: {
+      ...base,
+      name: 'order_cancelled',
+      category: 'utility',
+      body: 'Hi {{1}}, your order {{2}} has been cancelled. If you paid online, the refund goes back to your original payment method. Questions? Reply to this message.',
       buttons: [],
       variables: { 'body.1': name, 'body.2': { sample: '#1001', binding: 'order.name' } },
     },
@@ -846,8 +880,8 @@ async function applyGoals(db: Queryable, ev: DomainEventRow): Promise<number> {
 }
 
 async function orderContext(db: Queryable, orderId: string): Promise<Record<string, unknown> | null> {
-  const r = await db.query<{ id: string; order_number: string | null; total: string; financial_status: string | null; payment_method: string; cod_status: string }>(
-    `select id, order_number, total::text, financial_status, payment_method::text, cod_status::text from orders where id = $1`,
+  const r = await db.query<{ id: string; order_number: string | null; total: string; financial_status: string | null; payment_method: string; cod_status: string; status_url: string | null }>(
+    `select id, order_number, total::text, financial_status, payment_method::text, cod_status::text, status_url from orders where id = $1`,
     [orderId],
   );
   const o = r.rows[0];
@@ -859,6 +893,7 @@ async function orderContext(db: Queryable, orderId: string): Promise<Record<stri
     financial_status: o.financial_status,
     payment_method: o.payment_method,
     cod_status: o.cod_status,
+    status_url: o.status_url,
   };
 }
 
@@ -1318,7 +1353,8 @@ function replyNodeFor(def: JourneyDefinition, send: JourneyNode): string {
 async function linkDestination(db: Queryable, e: EnrollmentRowFull): Promise<string | null> {
   const checkout = (e.context.checkout ?? {}) as Record<string, unknown>;
   const fulfillment = (e.context.fulfillment ?? {}) as Record<string, unknown>;
-  for (const url of [fulfillment.tracking_url, checkout.recovery_url])
+  const order = (e.context.order ?? {}) as Record<string, unknown>;
+  for (const url of [fulfillment.tracking_url, checkout.recovery_url, order.status_url])
     if (typeof url === 'string' && /^https:\/\//.test(url)) return url;
   const s = await db.query<{ shop_domain: string }>(`select shop_domain::text from stores where uninstalled_at is null order by created_at limit 1`);
   return s.rows[0] ? `https://${s.rows[0].shop_domain}/` : null;

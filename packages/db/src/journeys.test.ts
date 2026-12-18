@@ -115,7 +115,14 @@ describe.skipIf(!url)('journeys against Postgres', () => {
 
   it('installs playbooks with the workspace templates and blocks turning on until approved', async () => {
     const list = await listPlaybooks(pool, as('analyst'));
-    expect(list.map((p) => p.key)).toEqual(['abandoned_cart_3_step', 'cod_confirmation', 'order_status_updates', 'welcome_series']);
+    expect(list.map((p) => p.key)).toEqual([
+      'abandoned_cart_3_step',
+      'cod_confirmation',
+      'order_confirmation',
+      'order_status_updates',
+      'order_cancellation',
+      'welcome_series',
+    ]);
     const setup = await playbookSetup(pool, as(), 'cod_confirmation');
     expect(setup.slots.map((s) => [s.key, s.kind])).toEqual([
       ['cod_confirm', 'template'],
@@ -387,6 +394,56 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     expect(sentTemplates).toHaveLength(3);
     const d = (await getJourney(pool, as(), journeys.status!))!;
     expect(d.steps.find((x) => x.id === 'n_delivered')).toMatchObject({ sent: 1, skipped: [{ reason: 'no_consent', count: 1 }] });
+  });
+
+  it('confirms prepaid orders (not COD) and tells customers about cancellations', async () => {
+    journeys.confirm = await installPlaybook(pool, as(), 'order_confirmation', { templates });
+    journeys.cancel = await installPlaybook(pool, as(), 'order_cancellation', { templates });
+    expect((await getJourney(pool, as(), journeys.confirm!))!.notes.join(' ')).toContain('Cash-on-delivery orders are left out');
+    expect((await getJourney(pool, as(), journeys.cancel!))!.notes.join(' ')).toContain('cancelled in Shopify');
+    await setJourneyStatus(pool, as(), journeys.confirm!, 'active');
+    await setJourneyStatus(pool, as(), journeys.cancel!, 'active');
+    sentTemplates.length = 0;
+    const divya = (await upsertContact(pool, hasher, as(), { firstName: 'Divya', phone: '9876543215', source: 'manual' })).contactId;
+    await changeConsentManually(pool, as(), divya, { channel: 'whatsapp', purpose: 'marketing', action: 'grant', note: 'Signed up in store' });
+    await tick();
+    sentTemplates.length = 0;
+
+    await sendTestStoreEvent(pool, as(), { kind: 'order', phone: '9876543215', firstName: 'Divya', amount: 1499 });
+    await tick();
+    expect(sentTemplates.map((t) => t.templateName)).toEqual(['order_confirmed']);
+    const body = JSON.stringify(sentTemplates[0]!.components);
+    expect(body).toContain('Divya');
+    expect(body).toContain('1,499');
+    const [link] = await q<{ code: string; destination_url: string }>(
+      `select l.code, l.destination_url from short_links l join messages m on m.id = l.message_id where l.workspace_id = $1 and m.journey_id = $2`,
+      [journeys.confirm!],
+    );
+    expect(body).toContain(link!.code);
+    expect(link!.destination_url).toMatch(/^https:\/\/nudgely-test-[0-9a-f]+\.myshopify\.com\/orders\/[0-9a-f]{24}\?utm_source=whatsapp/);
+
+    // COD orders are confirmed by the COD playbook, not here.
+    await sendTestStoreEvent(pool, as(), { kind: 'cod_order', phone: '9876543215', firstName: 'Divya', amount: 650 });
+    await tick();
+    expect(sentTemplates.map((t) => t.templateName).filter((n) => n === 'order_confirmed')).toHaveLength(1);
+
+    // Cancelling the latest open order (the COD one) sends one cancellation; a repeat does nothing.
+    const sentBefore = sentTemplates.length;
+    await sendTestStoreEvent(pool, as(), { kind: 'cancel', phone: '9876543215' });
+    await tick();
+    const cancelled = sentTemplates.slice(sentBefore).filter((t) => t.templateName === 'order_cancelled');
+    expect(cancelled).toHaveLength(1);
+    expect(JSON.stringify(cancelled[0]!.components)).toContain('Divya');
+    const [cod] = await q<{ cancelled: boolean }>(
+      `select cancelled_at is not null as cancelled from orders where workspace_id = $1 and total = 650 order by created_at desc limit 1`,
+    );
+    expect(cod!.cancelled).toBe(true);
+    await sendTestStoreEvent(pool, as(), { kind: 'cancel', phone: '9876543215' }); // now cancels the paid order
+    await tick();
+    expect(sentTemplates.filter((t) => t.templateName === 'order_cancelled')).toHaveLength(2);
+    await expect(sendTestStoreEvent(pool, as(), { kind: 'cancel', phone: '9876543215' })).rejects.toMatchObject({ code: 'not_found' });
+    await setJourneyStatus(pool, as(), journeys.confirm!, 'paused');
+    await setJourneyStatus(pool, as(), journeys.cancel!, 'paused');
   });
 
   it('welcomes new subscribers once, skips imported lists and stops when they buy', async () => {

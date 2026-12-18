@@ -1362,7 +1362,129 @@ values
   "max_enrollment_age": "P1D"
  }
 }$j$::jsonb,
- '[{"key": "order_delivered", "channel": "whatsapp"}, {"key": "out_for_delivery", "channel": "whatsapp"}, {"key": "order_shipped", "channel": "whatsapp"}]'::jsonb)
+ '[{"key": "order_delivered", "channel": "whatsapp"}, {"key": "out_for_delivery", "channel": "whatsapp"}, {"key": "order_shipped", "channel": "whatsapp"}]'::jsonb),
+
+('order_confirmation', 'Order confirmation',
+ 'Utility message when a prepaid order is placed (COD orders get the COD confirmation instead).',
+ 'transactional', 'P1', 'order_created',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "order_created",
+  "filters": {
+   "op": "and",
+   "rules": [
+    {
+     "field": "context.order.payment_method",
+     "operator": "not_in",
+     "value": [
+      "cod"
+     ]
+    }
+   ]
+  }
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "order:{{event.order_id}}:confirmed"
+ },
+ "goals": [],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Confirm the order",
+   "config": {
+    "template_key": "order_confirmed",
+    "variables": {
+     "1": {
+      "source": "context.order.name"
+     }
+    }
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": false,
+  "respect_frequency_caps": false,
+  "max_enrollment_age": "P2D"
+ }
+}$j$::jsonb,
+ '[{"key": "order_confirmed", "channel": "whatsapp"}]'::jsonb),
+
+('order_cancellation', 'Order cancelled',
+ 'Utility message when an order is cancelled in Shopify.',
+ 'transactional', 'P1', 'order_cancelled',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "order_cancelled",
+  "filters": {
+   "op": "and",
+   "rules": []
+  }
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "order:{{event.order_id}}:cancelled"
+ },
+ "goals": [],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Tell them it was cancelled",
+   "config": {
+    "template_key": "order_cancelled",
+    "variables": {
+     "1": {
+      "source": "context.order.name"
+     }
+    }
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": false,
+  "respect_frequency_caps": false,
+  "max_enrollment_age": "P2D"
+ }
+}$j$::jsonb,
+ '[{"key": "order_cancelled", "channel": "whatsapp"}]'::jsonb)
 on conflict (key) do update set name = excluded.name, description = excluded.description,
   default_definition = excluded.default_definition, required_templates = excluded.required_templates,
   trigger_type = excluded.trigger_type, version = playbooks.version + 1;

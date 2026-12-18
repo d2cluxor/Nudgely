@@ -335,7 +335,7 @@ export async function disconnectTestStore(pool: Pool, actor: Actor): Promise<voi
   });
 }
 
-export const TEST_EVENT_KINDS = ['order', 'cod_order', 'checkout', 'shipment', 'customer', 'uninstall'] as const;
+export const TEST_EVENT_KINDS = ['order', 'cod_order', 'checkout', 'shipment', 'cancel', 'customer', 'uninstall'] as const;
 export const TEST_SHIPMENT_STATUSES = ['shipped', 'out_for_delivery', 'delivered'] as const;
 export type TestShipmentStatus = (typeof TEST_SHIPMENT_STATUSES)[number];
 export type TestEventKind = (typeof TEST_EVENT_KINDS)[number];
@@ -430,6 +430,10 @@ export async function sendTestStoreEvent(pool: Pool, actor: Actor, input: TestEv
       topic = 'app/uninstalled';
       payload = { id, name: 'Test store' };
       break;
+    case 'cancel':
+      topic = 'orders/cancelled';
+      payload = {}; // built below from the customer's latest order
+      break;
     case 'shipment':
       if (!(TEST_SHIPMENT_STATUSES as readonly string[]).includes(input.shipmentStatus ?? ''))
         throw new StoreError('invalid', 'Choose what happened to the parcel.');
@@ -440,6 +444,33 @@ export async function sendTestStoreEvent(pool: Pool, actor: Actor, input: TestEv
   return withWorkspace(pool, userCtx(actor), async (db) => {
     const store = await latestStore(db);
     if (!store || !store.test || store.uninstalledAt) throw new StoreError('not_found', 'Connect the test store first.');
+    if (input.kind === 'order' || input.kind === 'cod_order')
+      payload.order_status_url = `https://${store.shopDomain}/orders/${randomBytes(12).toString('hex')}`;
+    if (input.kind === 'cancel') {
+      const e164 = phone ? normalizePhone(phone) : null;
+      const o = await db.query<{ external_id: string; total: string; payment_method: string; placed_at: Date; first_name: string | null; status_url: string | null }>(
+        `select o.external_id, o.total::text, o.payment_method::text, o.placed_at, c.first_name, o.status_url
+           from orders o join contacts c on c.id = o.contact_id
+          where o.store_id = $1 and o.cancelled_at is null
+            and ((c.phone_e164 is not null and c.phone_e164 = $2) or (c.email is not null and c.email = $3::citext))
+          order by o.created_at desc limit 1`,
+        [store.id, e164?.ok ? e164.e164 : null, email],
+      );
+      const order = o.rows[0];
+      if (!order) throw new StoreError('not_found', 'This customer has no open test order to cancel.');
+      payload = sampleOrderPayload({
+        id: Number(order.external_id),
+        phone,
+        email,
+        firstName: order.first_name ?? undefined,
+        total: Number(order.total),
+        cod: order.payment_method === 'cod',
+        customerId,
+        cancelled: true,
+        createdAt: order.placed_at,
+        statusUrl: order.status_url,
+      });
+    }
     if (input.kind === 'shipment') {
       // The parcel of this customer's latest test-store order: one fulfilment per order, so
       // "shipped", "out for delivery" and "delivered" update the same one.

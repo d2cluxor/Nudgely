@@ -349,9 +349,9 @@ async function handleOrder(c: Ctx, payload: unknown): Promise<Outcome> {
     `insert into orders (workspace_id, store_id, external_id, order_number, contact_id, email, phone_e164, currency,
                          subtotal, discount_total, tax_total, shipping_total, total, payment_method, payment_gateway,
                          financial_status, fulfillment_status, cod_status, checkout_external_id, source_name,
-                         landing_site, referring_site, utm, placed_at, cancelled_at, external_updated_at, is_test)
+                         landing_site, referring_site, utm, placed_at, cancelled_at, external_updated_at, is_test, status_url)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::payment_method_kind, $15, $16, $17,
-             $18::cod_status, $19, $20, $21, $22, $23, $24, $25, $26, $27)
+             $18::cod_status, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
      on conflict (workspace_id, store_id, external_id) do update set
        order_number = excluded.order_number, contact_id = coalesce(excluded.contact_id, orders.contact_id),
        email = excluded.email, phone_e164 = excluded.phone_e164, currency = excluded.currency,
@@ -364,7 +364,8 @@ async function handleOrder(c: Ctx, payload: unknown): Promise<Outcome> {
        checkout_external_id = excluded.checkout_external_id, source_name = excluded.source_name,
        landing_site = excluded.landing_site, referring_site = excluded.referring_site, utm = excluded.utm,
        placed_at = excluded.placed_at, cancelled_at = excluded.cancelled_at,
-       external_updated_at = excluded.external_updated_at, is_test = excluded.is_test
+       external_updated_at = excluded.external_updated_at, is_test = excluded.is_test,
+       status_url = coalesce(excluded.status_url, orders.status_url)
      returning id`,
     [
       c.workspaceId,
@@ -394,6 +395,7 @@ async function handleOrder(c: Ctx, payload: unknown): Promise<Outcome> {
       o.cancelledAt,
       o.updatedAt,
       o.test,
+      o.statusUrl,
     ],
   );
   const orderId = r.rows[0]!.id;

@@ -43,7 +43,7 @@ export type TimelineItem =
   | { kind: 'journey_started'; id: string; at: Date; journeyId: string; journey: string }
   | { kind: 'journey_ended'; id: string; at: Date; journeyId: string; journey: string; status: string; reason: string }
   | { kind: 'cod_decision'; id: string; at: Date; orderId: string; number: string | null; decision: 'confirmed' | 'cancelled' }
-  | { kind: 'order'; id: string; at: Date; number: string | null; total: string; currency: string; payment: string; codStatus: string; test: boolean };
+  | { kind: 'order'; id: string; at: Date; number: string | null; total: string; currency: string; payment: string; codStatus: string; test: boolean; cancelled: boolean };
 
 export interface Timeline {
   items: TimelineItem[];
@@ -127,8 +127,8 @@ export async function contactTimeline(
         args,
       ),
       orders
-        ? db.query<{ id: string; at: Date; order_number: string | null; total: string; currency: string; payment_method: string; cod_status: string; is_test: boolean }>(
-            `select id, placed_at as at, order_number, total::text, currency, payment_method::text, cod_status::text, is_test
+        ? db.query<{ id: string; at: Date; order_number: string | null; total: string; currency: string; payment_method: string; cod_status: string; is_test: boolean; cancelled: boolean }>(
+            `select id, placed_at as at, order_number, total::text, currency, payment_method::text, cod_status::text, is_test, cancelled_at is not null as cancelled
                from orders where contact_id = $1 and placed_at < $2 order by placed_at desc limit $3`,
             args,
           )
@@ -224,6 +224,7 @@ export async function contactTimeline(
           payment: o.payment_method,
           codStatus: o.cod_status,
           test: o.is_test,
+          cancelled: o.cancelled,
         }),
       ),
     ].sort((a, b) => b.at.getTime() - a.at.getTime() || a.id.localeCompare(b.id));
