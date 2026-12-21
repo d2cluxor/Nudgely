@@ -3,7 +3,9 @@
 import { revalidatePath } from 'next/cache';
 import { AUTO_REPLY_ACTIONS, type KeywordAction, type KeywordMatch } from '@nudgely/core';
 import {
+  InboxError,
   ReplyError,
+  sendAgentReply,
   addKeywordRule,
   deleteKeywordRule,
   saveAutoReplies,
@@ -20,7 +22,7 @@ async function actorFor(slug: string) {
 }
 
 function friendly(err: unknown): string | null {
-  if (err instanceof ReplyError) return err.message;
+  if (err instanceof ReplyError || err instanceof InboxError) return err.message;
   if (err instanceof Error && err.name === 'ForbiddenError') return 'Your role cannot do this.';
   return null;
 }
@@ -142,4 +144,27 @@ export async function saveAutoRepliesAction(
   }
   revalidatePath(`/w/${slug}/inbox`);
   return { ok: true, values: { ...values, result: 'Saved.' } };
+}
+
+/** Shared inbox: a team member's reply inside the 24-hour window. */
+export async function sendReplyAction(
+  slug: string,
+  contactId: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  try {
+    await sendAgentReply(
+      appPool(),
+      await actorFor(slug),
+      contactId,
+      String(form.get('text') ?? ''),
+    );
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg, values: { text: String(form.get('text') ?? '') } };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/inbox`);
+  return { ok: true };
 }

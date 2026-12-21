@@ -104,7 +104,10 @@ export function TemplateBuilder({
   save,
   newVersionNotice,
   linkBase,
+  businessName,
 }: {
+  /** Shown as the sender in the phone preview. */
+  businessName?: string;
   initial: TemplateDraft;
   editable: boolean;
   /** Name and language are fixed once submitted. */
@@ -636,7 +639,7 @@ export function TemplateBuilder({
             {theme === 'light' ? 'Light chat' : 'Dark chat'}
           </button>
         </div>
-        <WhatsAppPreview draft={draft} mode={mode} theme={theme} />
+        <WhatsAppPreview draft={draft} mode={mode} theme={theme} businessName={businessName} />
 
         <section
           aria-labelledby="checks-title"

@@ -1,0 +1,179 @@
+import { randomUUID } from 'node:crypto';
+import { assertCan, can, maskPhone, type InboundIntent, type WorkspaceRole } from '@nudgely/core';
+import { withWorkspace, type Pool, type Queryable } from './with-workspace';
+
+/**
+ * The shared inbox (doc 09 §5.6): one row per customer with WhatsApp activity, newest first, and
+ * free-form replies from a team member inside the 24-hour customer-service window.
+ *
+ * A reply is queued like the keyword confirmations (idempotency key 'auto:agent:…'), so the
+ * worker's journeys sweep sends it as a session message within about a minute and records
+ * delivery and read like any other message.
+ */
+interface Actor {
+  workspaceId: string;
+  userId: string;
+  role: WorkspaceRole;
+}
+const ctx = (a: Actor) => ({ workspaceId: a.workspaceId, userId: a.userId, actorType: 'user' as const });
+
+export const CONVERSATION_FILTERS = ['all', 'unread', 'stop', 'buttons', 'free_text'] as const;
+export type ConversationFilter = (typeof CONVERSATION_FILTERS)[number];
+
+/** WhatsApp's customer-service window. */
+export const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
+export const AGENT_REPLY_MAX = 4096;
+
+export interface ConversationRow {
+  contactId: string;
+  name: string | null;
+  phone: string | null;
+  lastAt: Date;
+  /** Last message in the chat, as shown in the list ("You: …" when ours). */
+  lastText: string | null;
+  lastFromUs: boolean;
+  lastStatus: string | null;
+  lastIntent: InboundIntent | null;
+  /** Customer messages since our last message. */
+  unread: number;
+  /** When the 24-hour window closes, or null if it is closed. */
+  windowEndsAt: Date | null;
+}
+
+export class InboxError extends Error {
+  constructor(
+    public readonly code: 'window_closed' | 'opted_out' | 'invalid' | 'not_found',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'InboxError';
+  }
+}
+
+export async function listConversations(
+  pool: Pool,
+  actor: Actor,
+  opts: { filter?: ConversationFilter; search?: string; limit?: number } = {},
+): Promise<ConversationRow[]> {
+  assertCan(actor.role, 'timeline.read');
+  const pii = can(actor.role, 'contacts.read_pii');
+  const filter = opts.filter ?? 'all';
+  const search = (opts.search ?? '').trim().toLowerCase().slice(0, 60);
+  const limit = Math.min(Math.max(opts.limit ?? 60, 1), 200);
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const r = await db.query<{
+      contact_id: string; first_name: string | null; last_name: string | null; phone_e164: string | null;
+      in_at: Date | null; in_body: string | null; in_intent: InboundIntent | null; in_payload: Record<string, unknown> | null;
+      out_at: Date | null; out_text: string | null; out_status: string | null; unread: number;
+    }>(
+      `with li as (
+         select distinct on (contact_id) contact_id, received_at, body, intent, payload
+           from inbound_messages where contact_id is not null
+          order by contact_id, received_at desc),
+       lo as (
+         select distinct on (m.contact_id) m.contact_id, coalesce(m.sent_at, m.created_at) as at, m.status::text as status,
+                coalesce(m.rendered->>'text', t.name) as text
+           from messages m left join templates t on t.id = m.template_id
+          where m.contact_id is not null and m.channel = 'whatsapp' and m.created_at > now() - interval '180 days'
+          order by m.contact_id, m.created_at desc),
+       ids as (select contact_id from li union select contact_id from lo)
+       select c.id as contact_id, c.first_name, c.last_name, c.phone_e164,
+              li.received_at as in_at, li.body as in_body, li.intent as in_intent, li.payload as in_payload,
+              lo.at as out_at, lo.text as out_text, lo.status as out_status,
+              (select count(*) from inbound_messages i where i.contact_id = c.id
+                 and i.received_at > coalesce(lo.at, '-infinity'))::int as unread
+         from ids join contacts c on c.id = ids.contact_id and c.deleted_at is null
+         left join li on li.contact_id = c.id
+         left join lo on lo.contact_id = c.id
+        where ($1 = 'all'
+               or ($1 = 'unread' and li.received_at > coalesce(lo.at, '-infinity'))
+               or ($1 = 'stop' and li.intent = 'stop')
+               or ($1 = 'buttons' and li.intent in ('button_reply', 'quick_reply'))
+               or ($1 = 'free_text' and li.intent in ('free_text', 'other')))
+          and ($2 = '' or lower(coalesce(c.first_name, '') || ' ' || coalesce(c.last_name, '')) like '%' || $2 || '%'
+               or ($4 and coalesce(c.phone_e164, '') like '%' || $2 || '%'))
+        order by greatest(coalesce(li.received_at, '-infinity'), coalesce(lo.at, '-infinity')) desc
+        limit $3`,
+      [filter, search, limit, pii],
+    );
+    return r.rows.map((x) => {
+      const inAt = x.in_at?.getTime() ?? -Infinity;
+      const outAt = x.out_at?.getTime() ?? -Infinity;
+      const fromUs = outAt >= inAt;
+      const typed = x.in_intent === 'free_text' || x.in_intent === 'other';
+      const inText = typed && !pii ? 'Message' : (x.in_body ?? (x.in_payload?.button_payload as string | undefined) ?? null);
+      const windowEnd = x.in_at ? x.in_at.getTime() + SERVICE_WINDOW_MS : 0;
+      return {
+        contactId: x.contact_id,
+        name: [x.first_name, x.last_name].filter(Boolean).join(' ') || null,
+        phone: x.phone_e164 ? (pii ? x.phone_e164 : maskPhone(x.phone_e164)) : null,
+        lastAt: new Date(Math.max(inAt, outAt)),
+        lastText: fromUs ? x.out_text : inText,
+        lastFromUs: fromUs,
+        lastStatus: fromUs ? x.out_status : null,
+        lastIntent: x.in_intent,
+        unread: x.unread,
+        windowEndsAt: windowEnd > Date.now() ? new Date(windowEnd) : null,
+      };
+    });
+  });
+}
+
+/** Whether a team member can type a reply to this contact now, and why not. */
+export interface ReplyWindow {
+  open: boolean;
+  endsAt: Date | null;
+  reason: 'open' | 'window_closed' | 'opted_out' | 'no_number';
+}
+
+export async function replyWindow(pool: Pool, actor: Actor, contactId: string): Promise<ReplyWindow> {
+  assertCan(actor.role, 'timeline.read');
+  return withWorkspace(pool, ctx(actor), (db) => windowFor(db, contactId));
+}
+
+async function windowFor(db: Queryable, contactId: string): Promise<ReplyWindow & { channelAccountId: string | null; to: string | null }> {
+  const r = await db.query<{ received_at: Date; channel_account_id: string; account_ok: boolean; phone: string | null; opted_out: boolean }>(
+    `select i.received_at, i.channel_account_id, a.status = 'active' as account_ok, c.phone_e164 as phone,
+            coalesce((select k.status = 'withdrawn' from consents k where k.contact_id = c.id and k.channel = 'whatsapp' and k.purpose = 'transactional'), false) as opted_out
+       from contacts c
+       join inbound_messages i on i.contact_id = c.id
+       join channel_accounts a on a.id = i.channel_account_id
+      where c.id = $1 order by i.received_at desc limit 1`,
+    [contactId],
+  );
+  const row = r.rows[0];
+  if (!row) return { open: false, endsAt: null, reason: 'window_closed', channelAccountId: null, to: null };
+  const endsAt = new Date(row.received_at.getTime() + SERVICE_WINDOW_MS);
+  const base = { endsAt: endsAt.getTime() > Date.now() ? endsAt : null, channelAccountId: row.channel_account_id, to: row.phone };
+  if (row.opted_out) return { ...base, open: false, reason: 'opted_out' };
+  if (!row.phone || !row.account_ok) return { ...base, open: false, reason: 'no_number' };
+  if (!base.endsAt) return { ...base, open: false, reason: 'window_closed' };
+  return { ...base, open: true, reason: 'open' };
+}
+
+/** Queue a free-form reply. Fails outside the 24-hour window or after an opt-out from all WhatsApp. */
+export async function sendAgentReply(pool: Pool, actor: Actor, contactId: string, text: string): Promise<{ messageId: string }> {
+  assertCan(actor.role, 'inbox.reply');
+  const body = text.replace(/\r\n/g, '\n').trim();
+  if (!body) throw new InboxError('invalid', 'Type a message first.');
+  if (body.length > AGENT_REPLY_MAX) throw new InboxError('invalid', `Keep it under ${AGENT_REPLY_MAX} characters.`);
+  if (!/^[0-9a-f-]{36}$/i.test(contactId)) throw new InboxError('not_found', 'Conversation not found.');
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const w = await windowFor(db, contactId);
+    if (w.reason === 'opted_out') throw new InboxError('opted_out', 'They opted out of all WhatsApp messages, so you cannot reply.');
+    if (w.reason === 'no_number') throw new InboxError('not_found', 'This chat has no working WhatsApp number to reply from.');
+    if (!w.open)
+      throw new InboxError('window_closed', 'More than 24 hours since their last message. WhatsApp only allows an approved template now.');
+    const r = await db.query<{ id: string }>(
+      `insert into messages (workspace_id, channel, channel_account_id, contact_id, to_address, purpose, idempotency_key, status, pricing_category, rendered)
+       values ($1, 'whatsapp', $2, $3, $4, 'service', $5, 'queued', 'service', $6) returning id`,
+      [actor.workspaceId, w.channelAccountId, contactId, w.to, `auto:agent:${randomUUID()}`, { kind: 'agent_reply', text: body, by: actor.userId }],
+    );
+    await db.query(
+      `insert into audit_logs (workspace_id, actor_type, actor_id, actor_label, action, target_type, target_id, after)
+       values ($1, 'user', $2, (select email::text from users where id = $2), 'inbox.reply_sent', 'contacts', $3, $4)`,
+      [actor.workspaceId, actor.userId, contactId, { message_id: r.rows[0]!.id, length: body.length }],
+    );
+    return { messageId: r.rows[0]!.id };
+  });
+}

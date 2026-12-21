@@ -1,0 +1,564 @@
+import {
+  Bot,
+  CircleAlert,
+  Clock3,
+  Copy,
+  ExternalLink,
+  Flag,
+  Lock,
+  Megaphone,
+  MousePointerClick,
+  Phone,
+  Play,
+  Reply,
+  ShoppingBag,
+  Zap,
+  type LucideIcon,
+} from 'lucide-react';
+import { formatWhatsApp, type TextToken } from '@nudgely/core/templates';
+import type { TimelineItem } from '@nudgely/db';
+
+/**
+ * Chat building blocks with the familiar WhatsApp look: wallpaper, bubbles with tails, delivery
+ * ticks, day chips and system notes. Used by the inbox, the contact page and template previews.
+ * Colours come from the --wa-* tokens in globals.css (light and dark).
+ */
+const IST = 'Asia/Kolkata';
+const timeFmt = new Intl.DateTimeFormat('en-IN', {
+  hour: 'numeric',
+  minute: '2-digit',
+  hour12: true,
+  timeZone: IST,
+});
+const dayKeyFmt = new Intl.DateTimeFormat('en-CA', { timeZone: IST });
+const dayFmt = new Intl.DateTimeFormat('en-IN', {
+  day: 'numeric',
+  month: 'long',
+  year: 'numeric',
+  timeZone: IST,
+});
+const weekdayFmt = new Intl.DateTimeFormat('en-IN', { weekday: 'long', timeZone: IST });
+
+export const chatTime = (d: Date) => timeFmt.format(d).toLowerCase();
+
+/** "Today", "Yesterday", a weekday within a week, else the date (as WhatsApp labels days). */
+export function dayLabel(d: Date, now = new Date()): string {
+  const key = dayKeyFmt.format(d);
+  if (key === dayKeyFmt.format(now)) return 'Today';
+  if (key === dayKeyFmt.format(new Date(now.getTime() - 86_400_000))) return 'Yesterday';
+  if (now.getTime() - d.getTime() < 6 * 86_400_000) return weekdayFmt.format(d);
+  return dayFmt.format(d);
+}
+
+/** List time: clock time today, "Yesterday", weekday, or a short date. */
+export function listTime(d: Date, now = new Date()): string {
+  const label = dayLabel(d, now);
+  if (label === 'Today') return chatTime(d);
+  if (label === 'Yesterday') return label;
+  if (now.getTime() - d.getTime() < 6 * 86_400_000) return label;
+  return new Intl.DateTimeFormat('en-IN', {
+    day: '2-digit',
+    month: '2-digit',
+    year: '2-digit',
+    timeZone: IST,
+  }).format(d);
+}
+
+// ---------------------------------------------------------------------------
+// Avatar
+// ---------------------------------------------------------------------------
+const AVATAR_COLORS = [
+  '#0ea5e9',
+  '#8b5cf6',
+  '#ec4899',
+  '#f97316',
+  '#14b8a6',
+  '#6366f1',
+  '#84cc16',
+  '#e11d48',
+  '#0891b2',
+  '#a855f7',
+];
+
+export function Avatar({
+  name,
+  size = 40,
+  className = '',
+}: {
+  name: string | null;
+  size?: number;
+  className?: string;
+}) {
+  const label = (name ?? '').trim();
+  const initials = label
+    ? label
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((w) => w[0]!.toUpperCase())
+        .join('')
+    : '#';
+  let h = 0;
+  for (const ch of label) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return (
+    <span
+      aria-hidden
+      className={`grid shrink-0 place-items-center rounded-full font-semibold text-white ${className}`}
+      style={{
+        width: size,
+        height: size,
+        fontSize: size * 0.38,
+        background: label ? AVATAR_COLORS[h % AVATAR_COLORS.length] : '#94a3b8',
+      }}
+    >
+      {initials}
+    </span>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Text and ticks
+// ---------------------------------------------------------------------------
+const URL_RE = /(https?:\/\/[^\s]+)/g;
+
+function Token({ t, varBg }: { t: TextToken; varBg?: string }) {
+  const style: React.CSSProperties = {
+    fontWeight: t.bold ? 600 : undefined,
+    fontStyle: t.italic ? 'italic' : undefined,
+    textDecoration: t.strike ? 'line-through' : undefined,
+    fontFamily: t.mono ? 'ui-monospace, monospace' : undefined,
+    background: t.variable ? (varBg ?? '#fef3c7') : undefined,
+    borderRadius: t.variable ? 3 : undefined,
+  };
+  const pieces = t.text.split(URL_RE);
+  return (
+    <span style={style}>
+      {pieces.map((p, i) =>
+        /^https?:\/\//.test(p) ? (
+          <span key={i} className="break-all text-wa-link underline">
+            {p}
+          </span>
+        ) : (
+          p
+        ),
+      )}
+    </span>
+  );
+}
+
+/** WhatsApp formatting (*bold*, _italic_, ~strike~, ```mono```) with links coloured. */
+export function WaText({
+  text,
+  tokens,
+  varBg,
+}: {
+  text?: string;
+  tokens?: TextToken[];
+  varBg?: string;
+}) {
+  const list = tokens ?? formatWhatsApp([{ text: text ?? '', variable: false }]);
+  return (
+    <span className="whitespace-pre-wrap break-words">
+      {list.map((t, i) => (
+        <Token key={i} t={t} varBg={varBg} />
+      ))}
+    </span>
+  );
+}
+
+function DoubleCheck({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 18 11"
+      className={className}
+      aria-hidden
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M1 6l3.2 3.2L11 2" />
+      <path d="M7.5 8.6l.6.6L15 2" />
+    </svg>
+  );
+}
+function SingleCheck({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 12 11"
+      className={className}
+      aria-hidden
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M1.5 6l3.2 3.2L10.5 2" />
+    </svg>
+  );
+}
+
+const STATUS_LABEL: Record<string, string> = {
+  queued: 'Waiting to send',
+  sending: 'Sending',
+  sent: 'Sent',
+  delivered: 'Delivered',
+  read: 'Read',
+  failed: 'Not delivered',
+  cancelled: 'Cancelled',
+  suppressed: 'Not sent',
+};
+
+/** Clock while waiting, ✓ sent, ✓✓ delivered, blue ✓✓ read, red ! failed. */
+export function Ticks({ status }: { status: string }) {
+  const label = STATUS_LABEL[status] ?? status;
+  if (status === 'queued' || status === 'sending')
+    return <Clock3 role="img" aria-label={label} className="size-3.5 text-wa-meta" />;
+  if (status === 'sent')
+    return (
+      <span role="img" aria-label={label}>
+        <SingleCheck className="h-[11px] w-3 text-wa-meta" />
+      </span>
+    );
+  if (status === 'delivered')
+    return (
+      <span role="img" aria-label={label}>
+        <DoubleCheck className="h-[11px] w-[18px] text-wa-meta" />
+      </span>
+    );
+  if (status === 'read')
+    return (
+      <span role="img" aria-label={label}>
+        <DoubleCheck className="h-[11px] w-[18px] text-wa-tick-read" />
+      </span>
+    );
+  return <CircleAlert role="img" aria-label={label} className="size-3.5 text-danger" />;
+}
+
+// ---------------------------------------------------------------------------
+// Bubbles
+// ---------------------------------------------------------------------------
+function Tail({ side }: { side: 'in' | 'out' }) {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 8 13"
+      className={`absolute top-0 h-[13px] w-2 ${side === 'out' ? '-right-2 text-wa-out' : '-left-2 text-wa-in'}`}
+    >
+      <path
+        fill="currentColor"
+        d={
+          side === 'out'
+            ? 'M0 0h8L1.5 9.5C1 10.3 0 10 0 9V0z'
+            : 'M8 0H0l6.5 9.5c.5.8 1.5.5 1.5-.5V0z'
+        }
+      />
+    </svg>
+  );
+}
+
+export interface WaButton {
+  text: string;
+  kind?: 'reply' | 'url' | 'phone' | 'copy';
+}
+const BUTTON_ICON: Record<NonNullable<WaButton['kind']>, LucideIcon> = {
+  reply: Reply,
+  url: ExternalLink,
+  phone: Phone,
+  copy: Copy,
+};
+
+export function WaBubble({
+  side,
+  time,
+  status,
+  tail = true,
+  label,
+  media,
+  children,
+  buttons = [],
+  footer,
+  problem,
+}: {
+  side: 'in' | 'out';
+  time?: string;
+  status?: string;
+  tail?: boolean;
+  /** Small line at the top of the bubble (who or what sent it). */
+  label?: React.ReactNode;
+  media?: React.ReactNode;
+  children: React.ReactNode;
+  buttons?: WaButton[];
+  footer?: React.ReactNode;
+  problem?: string | null;
+}) {
+  const bg = side === 'out' ? 'bg-wa-out' : 'bg-wa-in';
+  return (
+    <div
+      className={`flex ${side === 'out' ? 'justify-end' : 'justify-start'} ${tail ? 'mt-2' : 'mt-0.5'}`}
+    >
+      <div className="max-w-[85%] sm:max-w-[65%]">
+        <div
+          className={`relative ${bg} rounded-lg text-wa-text shadow-[0_1px_0.5px_rgb(11_20_26/0.13)] ${tail ? (side === 'out' ? 'rounded-tr-none' : 'rounded-tl-none') : ''} ${buttons.length ? 'rounded-b-none' : ''}`}
+        >
+          {tail ? <Tail side={side} /> : null}
+          {media ? <div className="p-1 pb-0">{media}</div> : null}
+          <div className="px-2 pt-1.5 pb-2 text-[0.9375rem] leading-[1.35]">
+            {label ? (
+              <div className="mb-0.5 flex items-center gap-1 text-xs font-medium text-wa-meta">
+                {label}
+              </div>
+            ) : null}
+            {children}
+            {footer ? <div className="mt-1 text-[0.8125rem] text-wa-meta">{footer}</div> : null}
+            {time ? (
+              <>
+                {/* Invisible spacer reserves room on the last line, so the time never overflows. */}
+                <span
+                  aria-hidden
+                  className={`inline-block h-3 align-middle ${status && side === 'out' ? 'w-[4.75rem]' : 'w-14'}`}
+                />
+                <span className="absolute right-2 bottom-1 inline-flex items-center gap-1 text-[0.6875rem] text-wa-meta">
+                  {time}
+                  {status && side === 'out' ? <Ticks status={status} /> : null}
+                </span>
+              </>
+            ) : null}
+          </div>
+        </div>
+        {buttons.length ? (
+          <div
+            className={`divide-y divide-black/5 overflow-hidden rounded-b-lg ${bg} shadow-[0_1px_0.5px_rgb(11_20_26/0.13)] dark:divide-white/10`}
+          >
+            {buttons.map((b, i) => {
+              const Icon = BUTTON_ICON[b.kind ?? 'reply'];
+              return (
+                <div
+                  key={i}
+                  className="flex min-h-10 items-center justify-center gap-1.5 px-3 text-sm font-medium text-wa-link"
+                >
+                  <Icon aria-hidden className="size-4" />
+                  {b.text}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+        {problem ? (
+          <p
+            className={`mt-1 flex items-center gap-1 text-xs text-danger ${side === 'out' ? 'justify-end' : ''}`}
+          >
+            <CircleAlert aria-hidden className="size-3.5" />
+            {problem}
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function WaDayChip({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="sticky top-2 z-10 my-3 flex justify-center">
+      <span className="rounded-lg bg-wa-chip px-3 py-1 text-xs font-medium text-wa-meta uppercase shadow-[0_1px_0.5px_rgb(11_20_26/0.13)]">
+        {children}
+      </span>
+    </div>
+  );
+}
+
+export function WaNote({ icon: Icon, children }: { icon?: LucideIcon; children: React.ReactNode }) {
+  return (
+    <div className="my-2 flex justify-center">
+      <span className="inline-flex max-w-[90%] items-center gap-1.5 rounded-lg bg-wa-note px-3 py-1.5 text-center text-xs text-wa-note-fg shadow-[0_1px_0.5px_rgb(11_20_26/0.13)]">
+        {Icon ? <Icon aria-hidden className="size-3.5 shrink-0" /> : null}
+        <span>{children}</span>
+      </span>
+    </div>
+  );
+}
+
+/** Green header bar of a chat: avatar, name, a status line, actions on the right. */
+export function WaHeader({
+  name,
+  sub,
+  right,
+  avatar,
+}: {
+  name: string;
+  sub?: React.ReactNode;
+  right?: React.ReactNode;
+  avatar?: React.ReactNode;
+}) {
+  return (
+    <div className="flex min-h-14 items-center gap-3 bg-wa-header px-4 py-2 text-wa-header-fg">
+      {avatar ?? <Avatar name={name} size={40} />}
+      <div className="min-w-0 flex-1">
+        <p className="truncate font-medium">{name}</p>
+        {sub ? <p className="truncate text-xs opacity-80">{sub}</p> : null}
+      </div>
+      {right}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// A contact's whole conversation from timeline items
+// ---------------------------------------------------------------------------
+const CHOICE: Record<string, string> = {
+  confirm: 'confirmed',
+  cancel: 'asked to cancel',
+  change_address: 'asked to change the address',
+};
+
+function sourceLabel(m: Extract<TimelineItem, { kind: 'sent' }>): React.ReactNode {
+  if (m.source.type === 'campaign')
+    return (
+      <>
+        <Megaphone aria-hidden className="size-3" />
+        {m.source.name ?? 'Campaign'}
+      </>
+    );
+  if (m.source.type === 'journey')
+    return (
+      <>
+        <Zap aria-hidden className="size-3" />
+        {m.source.name ?? 'Journey'}
+      </>
+    );
+  if (m.source.type === 'auto_reply')
+    return (
+      <>
+        <Bot aria-hidden className="size-3" />
+        {m.template ? 'Automatic reply' : 'Reply'}
+      </>
+    );
+  return null;
+}
+
+/** Renders timeline items (any order) as a chat, oldest at the top. */
+export function WaConversation({
+  items,
+  empty,
+}: {
+  items: TimelineItem[];
+  empty?: React.ReactNode;
+}) {
+  const sorted = [...items].sort(
+    (a, b) => a.at.getTime() - b.at.getTime() || a.id.localeCompare(b.id),
+  );
+  const out: React.ReactNode[] = [];
+  let lastDay = '';
+  let lastSide: string | null = null;
+  for (const it of sorted) {
+    const day = dayKeyFmt.format(it.at);
+    if (day !== lastDay) {
+      out.push(<WaDayChip key={`d-${day}`}>{dayLabel(it.at)}</WaDayChip>);
+      lastDay = day;
+      lastSide = null;
+    }
+    if (it.kind === 'sent') {
+      out.push(
+        <WaBubble
+          key={it.id}
+          side="out"
+          tail={lastSide !== 'out'}
+          time={chatTime(it.at)}
+          status={it.status}
+          label={sourceLabel(it)}
+          buttons={it.buttons.map((t) => ({ text: t }))}
+          footer={
+            it.clickedAt ? (
+              <span className="inline-flex items-center gap-1">
+                <MousePointerClick aria-hidden className="size-3" />
+                Link opened {chatTime(it.clickedAt)}
+              </span>
+            ) : undefined
+          }
+          problem={it.problem}
+        >
+          {it.text ? (
+            <WaText text={it.text} />
+          ) : (
+            <span className="italic text-wa-meta">
+              {it.template ? `Template “${it.template}”` : 'Message'}
+            </span>
+          )}
+        </WaBubble>,
+      );
+      lastSide = 'out';
+    } else if (it.kind === 'received') {
+      const content = it.hidden ? (
+        <span className="inline-flex items-center gap-1 italic text-wa-meta">
+          <Lock aria-hidden className="size-3.5" />
+          Message hidden: your role cannot see personal data
+        </span>
+      ) : it.button ? (
+        <span className="inline-flex items-center gap-1.5">
+          <Reply aria-hidden className="size-3.5 text-wa-meta" />
+          {it.button}
+        </span>
+      ) : (
+        <WaText text={it.text ?? ''} />
+      );
+      out.push(
+        <WaBubble
+          key={it.id}
+          side="in"
+          tail={lastSide !== 'in'}
+          time={chatTime(it.at)}
+          footer={it.keyword ? `Keyword “${it.keyword}”` : undefined}
+        >
+          {content}
+        </WaBubble>,
+      );
+      lastSide = 'in';
+      if (it.journey?.choice && CHOICE[it.journey.choice])
+        out.push(
+          <WaNote key={`${it.id}-c`} icon={Zap}>
+            {it.journey.name}: customer {CHOICE[it.journey.choice]}
+          </WaNote>,
+        );
+    } else {
+      lastSide = null;
+      if (it.kind === 'journey_started')
+        out.push(
+          <WaNote key={it.id} icon={Play}>
+            Entered journey “{it.journey}”
+          </WaNote>,
+        );
+      else if (it.kind === 'journey_ended')
+        out.push(
+          <WaNote key={it.id} icon={Flag}>
+            Left “{it.journey}”: {it.reason}
+          </WaNote>,
+        );
+      else if (it.kind === 'order')
+        out.push(
+          <WaNote key={it.id} icon={ShoppingBag}>
+            Order {it.number ?? ''} ·{' '}
+            {new Intl.NumberFormat('en-IN', { style: 'currency', currency: it.currency }).format(
+              Number(it.total),
+            )}
+            {it.payment === 'cod' ? ' · Cash on delivery' : ''}
+            {it.cancelled ? ' · Cancelled' : ''}
+          </WaNote>,
+        );
+      else if (it.kind === 'cod_decision')
+        out.push(
+          <WaNote key={it.id} icon={ShoppingBag}>
+            Team {it.decision} COD order {it.number ?? ''}
+          </WaNote>,
+        );
+    }
+  }
+  return (
+    <div className="px-3 pb-4 sm:px-[6%]">
+      <WaNote icon={Lock}>
+        Messages to and from this customer on WhatsApp, with your journeys and orders in between.
+      </WaNote>
+      {out.length ? out : empty}
+    </div>
+  );
+}

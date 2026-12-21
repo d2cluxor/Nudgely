@@ -538,6 +538,14 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 - Not yet: an embedded admin app (App Bridge), Shopify Billing, GDPR data-request export to the
   merchant (requests are logged), multi-store workspaces.
 
+## Inbox notes
+
+- **Inbox** (sidebar) is a shared WhatsApp-style inbox: chats on the left (search, filters for unread, opt-outs, button replies and typed messages), the conversation on the right with journeys and orders shown as notes between bubbles.
+- Your team can reply in the chat while WhatsApp's 24-hour reply window is open (it opens each time the customer messages you). Replies are free, queued as session messages and sent by the worker within about a minute. When the window has closed, or the customer opted out of order updates, the reply box is locked and says why.
+- Replying needs the new `inbox.reply` permission: owners, admins, marketers and support have it; analysts can read but not reply. Each reply is written to the audit log.
+- A contact's page shows the same chat under Activity (switch to Timeline for the plain list). Template previews show a phone with your brand name.
+- Keyword replies, automatic replies and the reply simulator are at the bottom of the Inbox page.
+
 ## Webhook notes
 
 - **Settings → Webhooks** (owner, admin, developer): add an HTTPS endpoint (port 443/8443, public address), choose events, and copy the signing secret, which is shown once and stored encrypted in the credential vault. The endpoint page lists recent deliveries and offers **Send test event** (`ping`), **Rotate signing secret** (the old secret also signs for 24 hours), **Pause/Resume**, **Remove** and **Replay** for failed deliveries (one, or all).

@@ -8,6 +8,7 @@ import { changeConsentAction } from '@/app/contact-actions';
 import { requestErasureAction } from '@/app/erasure-actions';
 import { ConsentChangeForm } from '@/components/contact-forms';
 import { ContactTimeline } from '@/components/contact-timeline';
+import { WaConversation, WaHeader, WaNote } from '@/components/wa-chat';
 import { RequestErasureForm } from '@/components/erasure-forms';
 import { ConsentBadge } from '@/components/status-badge';
 import { TopBar } from '@/components/top-bar';
@@ -64,10 +65,11 @@ export default async function ContactPage({
   searchParams,
 }: {
   params: Promise<{ slug: string; contactId: string }>;
-  searchParams: Promise<{ notice?: string; before?: string }>;
+  searchParams: Promise<{ notice?: string; before?: string; view?: string }>;
 }) {
   const { slug, contactId } = await params;
-  const { notice, before } = await searchParams;
+  const { notice, before, view } = await searchParams;
+  const listView = view === 'list' || Boolean(before);
   const { user, membership } = await requireMembership(slug);
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
   const contact = await getContact(appPool(), actor, contactId);
@@ -242,22 +244,88 @@ export default async function ContactPage({
         ) : null}
 
         <section aria-labelledby="activity-title" id="activity">
-          <h2 id="activity-title" className="text-h3 font-semibold">
-            Activity
-          </h2>
-          <p className="text-sm text-fg-muted">
-            Messages, replies, journeys and orders, newest first. Times are IST.
-          </p>
-          <ContactTimeline
-            items={timeline.items}
-            slug={slug}
-            olderHref={
-              timeline.nextBefore
-                ? `/w/${slug}/audience/${contact.id}?before=${encodeURIComponent(timeline.nextBefore)}#activity`
-                : null
-            }
-            newestHref={before ? `/w/${slug}/audience/${contact.id}#activity` : null}
-          />
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="flex-1">
+              <h2 id="activity-title" className="text-h3 font-semibold">
+                Activity
+              </h2>
+              <p className="text-sm text-fg-muted">
+                {listView
+                  ? 'Messages, replies, journeys and orders, newest first. Times are IST.'
+                  : 'The WhatsApp chat as the customer saw it, with journeys and orders in between.'}
+              </p>
+            </div>
+            <div
+              role="tablist"
+              aria-label="Activity view"
+              className="inline-flex rounded-full bg-surface-2 p-1 text-sm"
+            >
+              <Link
+                role="tab"
+                aria-selected={!listView}
+                href={`/w/${slug}/audience/${contact.id}#activity`}
+                className={`rounded-full px-3 py-1 ${!listView ? 'bg-bg font-medium shadow-sm' : 'text-fg-muted'}`}
+              >
+                Chat
+              </Link>
+              <Link
+                role="tab"
+                aria-selected={listView}
+                href={`/w/${slug}/audience/${contact.id}?view=list#activity`}
+                className={`rounded-full px-3 py-1 ${listView ? 'bg-bg font-medium shadow-sm' : 'text-fg-muted'}`}
+              >
+                Timeline
+              </Link>
+            </div>
+          </div>
+          {listView ? (
+            <>
+              <ContactTimeline
+                items={timeline.items}
+                slug={slug}
+                olderHref={
+                  timeline.nextBefore
+                    ? `/w/${slug}/audience/${contact.id}?before=${encodeURIComponent(timeline.nextBefore)}#activity`
+                    : null
+                }
+                newestHref={before ? `/w/${slug}/audience/${contact.id}#activity` : null}
+              />
+            </>
+          ) : (
+            <div className="mt-3 overflow-hidden rounded-xl border border-border shadow-sm">
+              <WaHeader
+                name={name}
+                sub={contact.phone ?? undefined}
+                right={
+                  can(membership.role, 'timeline.read') ? (
+                    <Link
+                      href={`/w/${slug}/inbox?c=${contact.id}`}
+                      className="rounded-full bg-white/15 px-3 py-1.5 text-sm hover:bg-white/25"
+                    >
+                      Open in inbox
+                    </Link>
+                  ) : null
+                }
+              />
+              <div className="wa-wall max-h-[560px] overflow-y-auto">
+                <WaConversation
+                  items={timeline.items}
+                  empty={<WaNote>No messages with this customer yet.</WaNote>}
+                />
+              </div>
+              {timeline.nextBefore ? (
+                <p className="bg-wa-panel px-4 py-2 text-center text-xs text-wa-meta">
+                  Showing the latest 40 events.{' '}
+                  <Link
+                    href={`/w/${slug}/audience/${contact.id}?view=list#activity`}
+                    className="text-primary hover:underline"
+                  >
+                    See all in the timeline
+                  </Link>
+                </p>
+              ) : null}
+            </div>
+          )}
         </section>
 
         <section aria-labelledby="history-title">

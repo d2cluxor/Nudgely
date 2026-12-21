@@ -107,6 +107,7 @@ export default async function TemplatePage({
           locked={t.everSubmitted}
           newVersionNotice={!t.currentIsDraft}
           linkBase={linkBase()}
+          businessName={membership.name}
           save={saveTemplateAction.bind(null, slug, t.id)}
         />
 

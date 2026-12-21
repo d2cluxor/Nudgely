@@ -58,9 +58,9 @@ export const NAV_AREAS: NavArea[] = [
   },
   {
     slug: 'inbox',
-    label: 'Replies',
+    label: 'Inbox',
     icon: Inbox,
-    description: 'Button replies and opt-outs. The full shared inbox comes in P2.',
+    description: 'WhatsApp chats with your customers: replies, button taps and opt-outs.',
     sprint: 'S3',
   },
   {

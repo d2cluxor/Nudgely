@@ -31,3 +31,4 @@ export * from './home';
 export * from './storefront';
 export * from './whatsapp';
 export * from './shopify-app';
+export * from './conversations';

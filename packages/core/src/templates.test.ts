@@ -135,6 +135,15 @@ describe('helpers', () => {
     ]);
   });
 
+  it('keeps markers aligned after emoji', () => {
+    const t = formatWhatsApp([{ text: 'Sure 😊👋 after *5 pm* today', variable: false }]);
+    expect(t.map((x) => [x.text, x.bold])).toEqual([
+      ['Sure 😊👋 after ', false],
+      ['5 pm', true],
+      [' today', false],
+    ]);
+  });
+
   it('formats WhatsApp markup into tokens', () => {
     const t = formatWhatsApp(
       fillVariables(

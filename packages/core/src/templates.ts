@@ -620,12 +620,18 @@ export function formatWhatsApp(parts: Array<{ text: string; variable: boolean }>
       prev.text += ch;
     } else out.push({ text: ch, ...style });
   };
-  const str = chars.map((c) => c.ch).join('');
+  // Index by code point (not UTF-16 unit) so emoji before a marker don't shift positions.
+  const cps = chars.map((c) => c.ch);
+  const at = (mark: string, from: number) => [...mark].every((m, k) => cps[from + k] === m);
+  const find = (mark: string, from: number) => {
+    for (let j = from; j < cps.length; j++) if (at(mark, j)) return j;
+    return -1;
+  };
   let i = 0;
   while (i < chars.length) {
     let matched = false;
     for (const [mark, key] of MARKS) {
-      if (chars[i]!.variable || !str.startsWith(mark, i)) continue;
+      if (chars[i]!.variable || !at(mark, i)) continue;
       if (state[key]) {
         state[key] = false;
         i += mark.length;
@@ -633,8 +639,8 @@ export function formatWhatsApp(parts: Array<{ text: string; variable: boolean }>
         break;
       }
       // Opening marker needs a closing one later on the same line, with text between.
-      const close = str.indexOf(mark, i + mark.length);
-      const newline = str.indexOf('\n', i);
+      const close = find(mark, i + mark.length);
+      const newline = find('\n', i);
       if (close > i + mark.length && (newline === -1 || close < newline || key === 'mono')) {
         state[key] = true;
         i += mark.length;

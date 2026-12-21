@@ -1,77 +1,39 @@
 'use client';
 
 import {
-  Copy,
-  ExternalLink,
+  ArrowLeft,
+  BadgeCheck,
+  Camera,
+  EllipsisVertical,
   FileText,
   Image as ImageIcon,
+  Mic,
+  Paperclip,
   Phone,
-  Reply,
+  Smile,
   Video,
 } from 'lucide-react';
-import {
-  fillVariables,
-  formatWhatsApp,
-  type TemplateDraft,
-  type TextToken,
-} from '@nudgely/core/templates';
-
-// Preview colours approximate WhatsApp's chat look (doc 09 §9.4); preview-only, not brand tokens.
-const THEMES = {
-  light: {
-    wall: '#EFEAE2',
-    bubble: '#FFFFFF',
-    text: '#111B21',
-    meta: '#667781',
-    link: '#027EB5',
-    divider: '#E9EDEF',
-    varBg: '#FEF3C7',
-  },
-  dark: {
-    wall: '#0B141A',
-    bubble: '#202C33',
-    text: '#E9EDEF',
-    meta: '#8696A0',
-    link: '#53BDEB',
-    divider: '#2A3942',
-    varBg: '#4B3B0A',
-  },
-} as const;
-
-function Tokens({ tokens, varBg }: { tokens: TextToken[]; varBg: string }) {
-  return (
-    <>
-      {tokens.map((t, i) => {
-        const style: React.CSSProperties = {
-          fontWeight: t.bold ? 600 : undefined,
-          fontStyle: t.italic ? 'italic' : undefined,
-          textDecoration: t.strike ? 'line-through' : undefined,
-          fontFamily: t.mono ? 'ui-monospace, monospace' : undefined,
-          background: t.variable ? varBg : undefined,
-          borderRadius: t.variable ? 3 : undefined,
-        };
-        return (
-          <span key={i} style={style}>
-            {t.text}
-          </span>
-        );
-      })}
-    </>
-  );
-}
+import { fillVariables, formatWhatsApp, type TemplateDraft } from '@nudgely/core/templates';
+import { Avatar, WaBubble, WaDayChip, WaText, type WaButton } from './wa-chat';
 
 const MEDIA = { image: ImageIcon, video: Video, document: FileText } as const;
 
+/**
+ * How the customer sees the template on their phone: a chat with the brand, the message as an
+ * incoming bubble with its buttons. Light and dark follow WhatsApp's two chat themes.
+ */
 export function WhatsAppPreview({
   draft,
   mode,
   theme,
+  businessName = 'Your brand',
 }: {
   draft: TemplateDraft;
   mode: 'samples' | 'names';
   theme: 'light' | 'dark';
+  businessName?: string;
 }) {
-  const c = THEMES[theme];
+  const varBg = theme === 'dark' ? '#4b3b0a' : '#fef3c7';
   const body = formatWhatsApp(
     fillVariables(draft.body || 'Your message appears here.', 'body', draft, mode),
   );
@@ -83,73 +45,94 @@ export function WhatsAppPreview({
   const cta = draft.buttons.filter((b) => b.type !== 'quick_reply');
   // WhatsApp shows up to 3 buttons and folds the rest into "See all options" [EXT-VERIFY].
   const visible = [...cta, ...quick];
-  const shown = visible.length > 3 ? visible.slice(0, 2) : visible;
+  const shown: WaButton[] = (visible.length > 3 ? visible.slice(0, 2) : visible).map((b) => ({
+    text: b.type === 'copy_code' ? 'Copy offer code' : b.text || 'Button',
+    kind:
+      b.type === 'url'
+        ? 'url'
+        : b.type === 'phone'
+          ? 'phone'
+          : b.type === 'copy_code'
+            ? 'copy'
+            : 'reply',
+  }));
+  if (visible.length > 3) shown.push({ text: 'See all options', kind: 'reply' });
 
   return (
-    <figure aria-label="Message preview" className="rounded-xl p-4" style={{ background: c.wall }}>
-      <div
-        className="max-w-[20rem] overflow-hidden rounded-lg shadow-sm"
-        style={{ background: c.bubble, color: c.text }}
-      >
-        {Media ? (
-          <div
-            className="grid h-36 place-items-center"
-            style={{ background: c.divider, color: c.meta }}
-          >
-            <Media aria-hidden className="size-10" />
-            <span className="sr-only">{draft.header.type} header</span>
+    <figure
+      aria-label="Message preview"
+      className={`${theme === 'dark' ? 'wa-dark' : 'wa-light'} mx-auto w-full max-w-[360px]`}
+    >
+      <div className="rounded-[2.4rem] bg-neutral-900 p-2.5 shadow-xl ring-1 ring-black/10">
+        <div className="relative overflow-hidden rounded-[1.9rem] bg-wa-wall">
+          {/* status bar */}
+          <div className="flex h-7 items-center justify-between bg-wa-header px-6 text-[0.6875rem] font-semibold text-wa-header-fg">
+            <span>10:42</span>
+            <span
+              className="absolute left-1/2 top-1.5 h-4 w-20 -translate-x-1/2 rounded-full bg-neutral-900"
+              aria-hidden
+            />
+            <span aria-hidden>●●● 5G ▮</span>
           </div>
-        ) : null}
-        <div className="space-y-1 px-2.5 pb-1.5 pt-2 text-[0.9rem] leading-snug">
-          {header ? (
-            <p className="font-semibold">
-              <Tokens
-                tokens={header.map((p) => ({ text: p.text, variable: p.variable }))}
-                varBg={c.varBg}
-              />
-            </p>
-          ) : null}
-          <p className="whitespace-pre-wrap break-words">
-            <Tokens tokens={body} varBg={c.varBg} />
-          </p>
-          {draft.footer ? (
-            <p className="text-[0.8rem]" style={{ color: c.meta }}>
-              {draft.footer}
-            </p>
-          ) : null}
-          <p className="text-right text-[0.7rem]" style={{ color: c.meta }}>
-            10:42
-          </p>
-        </div>
-        {shown.map((b, i) => {
-          const Icon =
-            b.type === 'url'
-              ? ExternalLink
-              : b.type === 'phone'
-                ? Phone
-                : b.type === 'copy_code'
-                  ? Copy
-                  : Reply;
-          const label = b.type === 'copy_code' ? 'Copy offer code' : b.text || 'Button';
-          return (
-            <div
-              key={i}
-              className="flex min-h-10 items-center justify-center gap-1.5 border-t text-[0.9rem] font-medium"
-              style={{ borderColor: c.divider, color: c.link }}
-            >
-              <Icon aria-hidden className="size-4" />
-              {label}
+          {/* chat header */}
+          <div className="flex items-center gap-2 bg-wa-header px-2 pb-2 text-wa-header-fg">
+            <ArrowLeft aria-hidden className="size-5" />
+            <Avatar name={businessName} size={34} />
+            <div className="min-w-0 flex-1 leading-tight">
+              <p className="flex items-center gap-1 truncate text-[0.9375rem] font-medium">
+                {businessName}
+                <BadgeCheck
+                  aria-label="Business account"
+                  className="size-4 shrink-0 fill-wa-accent text-wa-header"
+                />
+              </p>
+              <p className="text-[0.6875rem] opacity-80">Business account</p>
             </div>
-          );
-        })}
-        {visible.length > 3 ? (
-          <div
-            className="flex min-h-10 items-center justify-center border-t text-[0.9rem] font-medium"
-            style={{ borderColor: c.divider, color: c.link }}
-          >
-            See all options
+            <Video aria-hidden className="size-5" />
+            <Phone aria-hidden className="size-[18px]" />
+            <EllipsisVertical aria-hidden className="size-5" />
           </div>
-        ) : null}
+          {/* chat */}
+          <div className="wa-wall min-h-[380px] px-3 pb-3">
+            <WaDayChip>Today</WaDayChip>
+            <WaBubble
+              side="in"
+              time="10:42 am"
+              buttons={shown}
+              media={
+                Media ? (
+                  <div className="grid h-40 place-items-center rounded-md bg-black/10 text-wa-meta">
+                    <Media aria-hidden className="size-10" />
+                    <span className="sr-only">{draft.header.type} header</span>
+                  </div>
+                ) : undefined
+              }
+              footer={draft.footer || undefined}
+            >
+              {header ? (
+                <p className="mb-1 font-semibold">
+                  <WaText
+                    tokens={header.map((p) => ({ text: p.text, variable: p.variable }))}
+                    varBg={varBg}
+                  />
+                </p>
+              ) : null}
+              <WaText tokens={body} varBg={varBg} />
+            </WaBubble>
+          </div>
+          {/* input bar (decorative) */}
+          <div aria-hidden className="flex items-center gap-2 bg-wa-wall px-2 pb-3 pt-1">
+            <div className="flex h-10 flex-1 items-center gap-2 rounded-full bg-wa-in px-3 text-wa-meta">
+              <Smile className="size-5" />
+              <span className="flex-1 text-sm">Message</span>
+              <Paperclip className="size-5" />
+              <Camera className="size-5" />
+            </div>
+            <span className="grid size-10 place-items-center rounded-full bg-wa-accent text-white">
+              <Mic className="size-5" />
+            </span>
+          </div>
+        </div>
       </div>
       <figcaption className="sr-only">
         {mode === 'samples' ? 'Shown with sample values' : 'Shown with variable numbers'}

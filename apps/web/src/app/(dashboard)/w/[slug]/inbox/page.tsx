@@ -1,66 +1,53 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import {
+  ArrowLeft,
   CircleSlash,
-  MessageSquareText,
+  MessageCircleMore,
   MousePointerClick,
-  RotateCcw,
-  Inbox,
-  type LucideIcon,
+  Search,
+  ShieldCheck,
+  UserRound,
 } from 'lucide-react';
-import { can, type InboundIntent, type KeywordAction } from '@nudgely/core';
+import { can, type KeywordAction } from '@nudgely/core';
 import {
-  REPLY_FILTERS,
+  CONVERSATION_FILTERS,
+  contactTimeline,
   getAutoReplies,
+  getContact,
   listChannelAccounts,
+  listConversations,
   listKeywordRules,
-  listReplies,
-  type ReplyFilter,
+  replyWindow,
+  type ConversationFilter,
+  type ConversationRow,
 } from '@nudgely/db';
 import {
   addKeywordAction,
   deleteKeywordAction,
   saveAutoRepliesAction,
+  sendReplyAction,
   simulateReplyAction,
 } from '@/app/reply-actions';
-import { EmptyState } from '@/components/empty-state';
 import { ActionButton } from '@/components/forms';
 import { AddKeywordForm, AutoRepliesForm, SimulateReplyForm } from '@/components/reply-forms';
+import { ScrollToBottom } from '@/components/scroll-to-bottom';
 import { TopBar } from '@/components/top-bar';
+import { Avatar, listTime, Ticks, WaConversation, WaHeader, WaNote } from '@/components/wa-chat';
+import { WaComposer } from '@/components/wa-composer';
 import { appPool } from '@/lib/db';
 import { sandboxChannelEnabled } from '@/lib/flags';
 import { requireMembership } from '@/lib/session';
 
-export const metadata: Metadata = { title: 'Replies' };
+export const metadata: Metadata = { title: 'Inbox' };
+export const dynamic = 'force-dynamic';
 
-const timeFmt = new Intl.DateTimeFormat('en-IN', {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-  timeZone: 'Asia/Kolkata',
-});
-
-const FILTER_LABEL: Record<ReplyFilter, string> = {
+const FILTER_LABEL: Record<ConversationFilter, string> = {
   all: 'All',
+  unread: 'Unread',
   stop: 'Opt-outs',
-  start: 'Opt-ins',
   buttons: 'Button replies',
   free_text: 'Messages',
-};
-
-// Icon + word, never colour alone (doc 09 §6).
-const CHOICE: Record<string, string> = {
-  confirm: 'Confirmed',
-  cancel: 'Cancel',
-  change_address: 'Change address',
-};
-
-const INTENT: Record<InboundIntent, { label: string; icon: LucideIcon; className: string }> = {
-  stop: { label: 'Opted out', icon: CircleSlash, className: 'bg-danger-bg text-danger' },
-  start: { label: 'Opted in', icon: RotateCcw, className: 'bg-success-bg text-success' },
-  button_reply: { label: 'Button', icon: MousePointerClick, className: 'bg-info-bg text-info' },
-  quick_reply: { label: 'Button', icon: MousePointerClick, className: 'bg-info-bg text-info' },
-  free_text: { label: 'Message', icon: MessageSquareText, className: 'bg-surface-2 text-fg-muted' },
-  other: { label: 'Other', icon: MessageSquareText, className: 'bg-surface-2 text-fg-muted' },
 };
 
 const ACTION_TEXT: Record<KeywordAction, string> = {
@@ -69,262 +56,360 @@ const ACTION_TEXT: Record<KeywordAction, string> = {
   optin_marketing: 'Subscribe again (only people who opted in before)',
 };
 
-export default async function RepliesPage({
+const isUuid = (v: string | undefined): v is string => !!v && /^[0-9a-f-]{36}$/i.test(v);
+
+function hoursLeft(d: Date): string {
+  const m = Math.max(1, Math.round((d.getTime() - Date.now()) / 60_000));
+  return m < 60 ? `${m} min` : `${Math.round(m / 60)} h`;
+}
+
+function ChatRow({ c, href, active }: { c: ConversationRow; href: string; active: boolean }) {
+  const name = c.name ?? c.phone ?? 'Customer';
+  return (
+    <li>
+      <Link
+        href={href}
+        aria-current={active ? 'true' : undefined}
+        className={`flex items-center gap-3 px-3 py-2.5 transition-colors hover:bg-wa-selected ${active ? 'bg-wa-selected' : ''}`}
+      >
+        <Avatar name={c.name ?? c.phone} size={48} />
+        <span className="min-w-0 flex-1 border-b border-border/60 pb-2.5">
+          <span className="flex items-baseline gap-2">
+            <span className="flex-1 truncate font-medium text-fg">{name}</span>
+            <span
+              className={`shrink-0 text-xs ${c.unread ? 'font-semibold text-wa-accent' : 'text-fg-subtle'}`}
+            >
+              {listTime(c.lastAt)}
+            </span>
+          </span>
+          <span className="mt-0.5 flex items-center gap-1.5 text-sm text-fg-muted">
+            {c.lastFromUs && c.lastStatus ? <Ticks status={c.lastStatus} /> : null}
+            {!c.lastFromUs && c.lastIntent === 'stop' ? (
+              <CircleSlash aria-label="Opted out" className="size-3.5 shrink-0 text-danger" />
+            ) : null}
+            {!c.lastFromUs &&
+            (c.lastIntent === 'button_reply' || c.lastIntent === 'quick_reply') ? (
+              <MousePointerClick aria-label="Button reply" className="size-3.5 shrink-0" />
+            ) : null}
+            <span className="flex-1 truncate">{c.lastText ?? 'Message'}</span>
+            {c.unread ? (
+              <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-wa-accent px-1.5 text-[0.6875rem] font-semibold text-white">
+                {c.unread}
+              </span>
+            ) : null}
+          </span>
+        </span>
+      </Link>
+    </li>
+  );
+}
+
+export default async function InboxPage({
   params,
   searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ filter?: string }>;
+  searchParams: Promise<{ filter?: string; q?: string; c?: string }>;
 }) {
   const { slug } = await params;
-  const { filter: rawFilter } = await searchParams;
+  const q = await searchParams;
   const { user, membership } = await requireMembership(slug);
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
   if (!can(membership.role, 'timeline.read'))
     return (
       <>
-        <TopBar title="Replies" />
+        <TopBar title="Inbox" />
         <main className="p-4 lg:p-6">
-          <p className="text-fg-muted">Your role cannot see customer replies.</p>
+          <p className="text-fg-muted">Your role cannot see customer chats.</p>
         </main>
       </>
     );
-  const filter = (REPLY_FILTERS as readonly string[]).includes(rawFilter ?? '')
-    ? (rawFilter as ReplyFilter)
+  const filter = (CONVERSATION_FILTERS as readonly string[]).includes(q.filter ?? '')
+    ? (q.filter as ConversationFilter)
     : 'all';
+  const search = (q.q ?? '').slice(0, 60);
+  const selected = isUuid(q.c) ? q.c : null;
   const canManageKeywords = can(membership.role, 'workspace.settings.edit');
-  const [replies, keywords, accounts, autoReplies] = await Promise.all([
-    listReplies(appPool(), actor, { filter }),
-    can(membership.role, 'consents.read')
-      ? listKeywordRules(appPool(), actor)
-      : Promise.resolve([]),
-    can(membership.role, 'channels.read')
-      ? listChannelAccounts(appPool(), actor)
-      : Promise.resolve([]),
-    can(membership.role, 'consents.read')
-      ? getAutoReplies(appPool(), actor)
-      : Promise.resolve(null),
+  const pool = appPool();
+  const [chats, keywords, accounts, autoReplies] = await Promise.all([
+    listConversations(pool, actor, { filter, search }),
+    can(membership.role, 'consents.read') ? listKeywordRules(pool, actor) : Promise.resolve([]),
+    can(membership.role, 'channels.read') ? listChannelAccounts(pool, actor) : Promise.resolve([]),
+    can(membership.role, 'consents.read') ? getAutoReplies(pool, actor) : Promise.resolve(null),
   ]);
+  const [timeline, window, contact] = selected
+    ? await Promise.all([
+        contactTimeline(pool, actor, selected, { limit: 120 }),
+        replyWindow(pool, actor, selected),
+        getContact(pool, actor, selected),
+      ])
+    : [null, null, null];
   const offerSimulate =
     sandboxChannelEnabled() &&
     can(membership.role, 'campaigns.send') &&
     accounts.some((a) => a.sandbox && a.status === 'active');
   const builtIn = keywords.filter((k) => k.builtIn);
   const custom = keywords.filter((k) => !k.builtIn);
+  const qs = (extra: Record<string, string | null>) => {
+    const p = new URLSearchParams();
+    if (filter !== 'all') p.set('filter', filter);
+    if (search) p.set('q', search);
+    for (const [k, v] of Object.entries(extra))
+      if (v) p.set(k, v);
+      else p.delete(k);
+    const s = p.toString();
+    return `/w/${slug}/inbox${s ? `?${s}` : ''}`;
+  };
+  const contactName = contact
+    ? [contact.firstName, contact.lastName].filter(Boolean).join(' ') || contact.phone || 'Customer'
+    : 'Customer';
+  const canReply = can(membership.role, 'inbox.reply');
+  const locked = !window
+    ? null
+    : !canReply
+      ? 'Your role can read chats but not reply.'
+      : window.reason === 'opted_out'
+        ? 'They opted out of all WhatsApp messages. You cannot reply.'
+        : window.reason === 'no_number'
+          ? 'No working WhatsApp number to reply from.'
+          : window.reason === 'window_closed'
+            ? 'More than 24 hours since their last message. WhatsApp only allows an approved template now.'
+            : null;
 
   return (
     <>
-      <TopBar title="Replies" />
-      <main className="max-w-6xl space-y-6 p-4 lg:p-6">
-        <p className="text-sm text-fg-muted">
-          What customers send back on WhatsApp. Opt-out keywords and the “Stop promotions” button
-          take effect at once. Replying from here arrives with the shared inbox.
-        </p>
-        <nav aria-label="Filter replies" className="flex flex-wrap gap-2">
-          {REPLY_FILTERS.map((f) => (
-            <Link
-              key={f}
-              href={f === 'all' ? `/w/${slug}/inbox` : `/w/${slug}/inbox?filter=${f}`}
-              aria-current={f === filter ? 'page' : undefined}
-              className={`inline-flex min-h-9 items-center rounded-full px-3 text-sm ${f === filter ? 'bg-primary text-primary-fg' : 'border border-border hover:bg-surface-2'}`}
-            >
-              {FILTER_LABEL[f]}
-            </Link>
-          ))}
-        </nav>
-
-        {replies.length === 0 ? (
-          <EmptyState
-            icon={Inbox}
-            title={filter === 'all' ? 'No replies yet' : 'Nothing here'}
-            body="Replies to your campaigns and messages show up here, including STOP and button taps."
-          />
-        ) : (
-          <table className="w-full text-left text-sm">
-            <thead className="text-fg-muted">
-              <tr>
-                <th scope="col" className="py-2 pr-4 font-medium">
-                  Received
-                </th>
-                <th scope="col" className="py-2 pr-4 font-medium">
-                  From
-                </th>
-                <th scope="col" className="py-2 pr-4 font-medium">
-                  Message
-                </th>
-                <th scope="col" className="py-2 pr-4 font-medium">
-                  Type
-                </th>
-                <th scope="col" className="py-2 font-medium">
-                  In reply to
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {replies.map((r) => {
-                const i = INTENT[r.intent];
-                const Icon = i.icon;
-                return (
-                  <tr key={r.id}>
-                    <td className="py-2 pr-4 whitespace-nowrap text-fg-muted">
-                      {timeFmt.format(r.receivedAt)}
-                    </td>
-                    <td className="py-2 pr-4">
-                      {r.contactId ? (
-                        <Link
-                          href={`/w/${slug}/audience/${r.contactId}`}
-                          className="font-medium text-primary hover:underline"
-                        >
-                          {r.contactName ?? r.phone ?? 'Contact'}
-                        </Link>
-                      ) : (
-                        <span>Unknown number</span>
-                      )}
-                      {r.phone && r.contactName ? (
-                        <span className="block text-xs text-fg-muted">{r.phone}</span>
-                      ) : null}
-                    </td>
-                    <td className="max-w-md py-2 pr-4 break-words">
-                      {r.text ?? <span className="text-fg-muted">({r.type})</span>}
-                      {r.keyword ? (
-                        <span className="block text-xs text-fg-muted">Matched “{r.keyword}”</span>
-                      ) : null}
-                    </td>
-                    <td className="py-2 pr-4">
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${i.className}`}
-                      >
-                        <Icon aria-hidden className="size-3.5" />
-                        {i.label}
-                      </span>
-                    </td>
-                    <td className="py-2">
-                      {r.campaignId ? (
-                        <Link
-                          href={`/w/${slug}/campaigns/${r.campaignId}`}
-                          className="text-primary hover:underline"
-                        >
-                          {r.campaignName}
-                        </Link>
-                      ) : r.journeyId ? (
-                        <>
-                          <Link
-                            href={`/w/${slug}/journeys/${r.journeyId}`}
-                            className="text-primary hover:underline"
-                          >
-                            {r.journeyName}
-                          </Link>
-                          {r.journeyChoice ? (
-                            <span className="block text-xs text-fg-muted">
-                              Answered: {CHOICE[r.journeyChoice] ?? r.journeyChoice}
-                            </span>
-                          ) : null}
-                        </>
-                      ) : (
-                        <span className="text-fg-muted">—</span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-
-        <div className="grid gap-6 lg:grid-cols-2">
-          {keywords.length ? (
-            <section
-              aria-labelledby="keywords-title"
-              className="space-y-4 rounded-lg border border-border bg-surface p-5"
-            >
-              <h2 id="keywords-title" className="font-semibold">
-                Opt-out and opt-in keywords
-              </h2>
-              <p className="text-sm text-fg-muted">
-                Single words count only when they are the whole message, so “don’t stop my delivery”
-                never opts anyone out. Capitals, spaces and punctuation are ignored.
-              </p>
-              <details>
-                <summary className="cursor-pointer text-sm font-medium text-primary">
-                  Built-in keywords ({builtIn.length})
-                </summary>
-                <ul className="mt-2 space-y-1 text-sm">
-                  {(['optout_all', 'optout_marketing', 'optin_marketing'] as const).map((a) => (
-                    <li key={a}>
-                      <span className="font-medium">{ACTION_TEXT[a]}:</span>{' '}
-                      {builtIn
-                        .filter((k) => k.action === a)
-                        .map((k) => (k.matchType === 'prefix' ? `${k.pattern}…` : k.pattern))
-                        .join(', ')}
-                    </li>
-                  ))}
-                </ul>
-              </details>
-              {custom.length ? (
-                <ul className="divide-y divide-border text-sm" aria-label="Your keywords">
-                  {custom.map((k) => (
-                    <li key={k.id} className="flex items-center gap-3 py-2">
-                      <span className="flex-1">
-                        <span className="font-medium">
-                          {k.matchType === 'prefix' ? `${k.pattern}…` : k.pattern}
-                        </span>{' '}
-                        <span className="text-fg-muted">— {ACTION_TEXT[k.action]}</span>
-                      </span>
-                      {canManageKeywords && k.id ? (
-                        <ActionButton
-                          action={deleteKeywordAction.bind(null, slug, k.id)}
-                          label="Remove"
-                          tone="danger"
-                        />
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
+      <TopBar title="Inbox" />
+      <main className="space-y-6 p-3 lg:p-5">
+        <div className="flex h-[calc(100dvh-8.5rem)] min-h-[560px] overflow-hidden rounded-xl border border-border bg-bg shadow-md">
+          {/* Chat list */}
+          <aside
+            aria-label="Chats"
+            className={`w-full flex-col border-r border-border md:flex md:w-[340px] lg:w-[380px] ${selected ? 'hidden' : 'flex'}`}
+          >
+            <div className="flex h-14 items-center gap-3 bg-wa-panel px-4">
+              <span className="grid size-10 place-items-center rounded-full bg-wa-accent text-white">
+                <MessageCircleMore aria-hidden className="size-5" />
+              </span>
+              <span className="flex-1">
+                <span className="block font-semibold">Chats</span>
+                <span className="block text-xs text-fg-muted">
+                  {chats.length} {chats.length === 1 ? 'conversation' : 'conversations'}
+                </span>
+              </span>
+            </div>
+            <form action={`/w/${slug}/inbox`} className="px-3 pt-2">
+              {filter !== 'all' ? <input type="hidden" name="filter" value={filter} /> : null}
+              <label className="flex h-9 items-center gap-2 rounded-lg bg-wa-panel px-3 text-sm focus-within:ring-2 focus-within:ring-wa-accent">
+                <Search aria-hidden className="size-4 text-fg-subtle" />
+                <span className="sr-only">Search chats</span>
+                <input
+                  name="q"
+                  defaultValue={search}
+                  placeholder="Search name or number"
+                  className="min-w-0 flex-1 bg-transparent outline-none"
+                />
+              </label>
+            </form>
+            <nav aria-label="Filter chats" className="flex gap-1.5 overflow-x-auto px-3 py-2">
+              {CONVERSATION_FILTERS.map((f) => (
+                <Link
+                  key={f}
+                  href={`/w/${slug}/inbox?${new URLSearchParams({ ...(f !== 'all' ? { filter: f } : {}), ...(search ? { q: search } : {}) })}`}
+                  aria-current={f === filter ? 'page' : undefined}
+                  className={`shrink-0 rounded-full px-3 py-1 text-sm transition-colors ${f === filter ? 'bg-wa-accent/15 font-medium text-[#008069] dark:text-wa-accent' : 'bg-wa-panel text-fg-muted hover:bg-wa-selected'}`}
+                >
+                  {FILTER_LABEL[f]}
+                </Link>
+              ))}
+            </nav>
+            <ul className="flex-1 overflow-y-auto">
+              {chats.map((c) => (
+                <ChatRow
+                  key={c.contactId}
+                  c={c}
+                  href={qs({ c: c.contactId })}
+                  active={c.contactId === selected}
+                />
+              ))}
+              {chats.length === 0 ? (
+                <li className="px-6 py-12 text-center text-sm text-fg-muted">
+                  {search || filter !== 'all'
+                    ? 'No chats match.'
+                    : 'No chats yet. When customers reply to your messages, they show up here.'}
+                </li>
               ) : null}
-              {canManageKeywords ? (
-                <AddKeywordForm action={addKeywordAction.bind(null, slug)} />
-              ) : null}
-            </section>
-          ) : null}
+            </ul>
+          </aside>
 
-          {autoReplies ? (
-            <section
-              aria-labelledby="auto-replies-title"
-              className="space-y-3 rounded-lg border border-border bg-surface p-5"
-            >
-              <h2 id="auto-replies-title" className="font-semibold">
-                Confirmation replies
-              </h2>
-              <p className="text-sm text-fg-muted">
-                When a keyword changes someone’s consent, we reply once on WhatsApp so they know it
-                worked. It is a free reply inside the 24-hour window that their message opened.
-              </p>
-              <AutoRepliesForm
-                action={saveAutoRepliesAction.bind(null, slug)}
-                enabled={autoReplies.enabled}
-                texts={autoReplies.texts}
-                defaults={autoReplies.defaults}
-                canEdit={canManageKeywords}
-              />
-            </section>
-          ) : null}
-
-          {offerSimulate ? (
-            <section
-              aria-labelledby="simulate-title"
-              className="space-y-3 rounded-lg border border-border bg-surface p-5"
-            >
-              <h2 id="simulate-title" className="font-semibold">
-                Try it with the test number
-              </h2>
-              <p className="text-sm text-fg-muted">
-                Pretend a customer replied. It is processed exactly like a real reply, so opt-outs
-                change their consent.
-              </p>
-              <SimulateReplyForm action={simulateReplyAction.bind(null, slug)} />
-            </section>
-          ) : null}
+          {/* Open chat */}
+          <section
+            aria-label="Chat"
+            className={`min-w-0 flex-1 flex-col ${selected ? 'flex' : 'hidden md:flex'}`}
+          >
+            {selected && timeline ? (
+              <>
+                <WaHeader
+                  name={contactName}
+                  avatar={
+                    <span className="flex items-center gap-2">
+                      <Link href={qs({ c: null })} aria-label="Back to chats" className="md:hidden">
+                        <ArrowLeft aria-hidden className="size-5" />
+                      </Link>
+                      <Avatar name={contactName} size={40} />
+                    </span>
+                  }
+                  sub={
+                    window?.open && window.endsAt
+                      ? `${contact?.phone ?? ''} · reply window open for ${hoursLeft(window.endsAt)}`
+                      : (contact?.phone ?? undefined)
+                  }
+                  right={
+                    <Link
+                      href={`/w/${slug}/audience/${selected}`}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-sm hover:bg-white/25"
+                    >
+                      <UserRound aria-hidden className="size-4" />
+                      <span className="hidden sm:inline">Profile</span>
+                    </Link>
+                  }
+                />
+                <div className="wa-wall flex-1 overflow-y-auto">
+                  <WaConversation
+                    items={timeline.items}
+                    empty={<WaNote>No messages with this customer yet.</WaNote>}
+                  />
+                  <ScrollToBottom signal={`${selected}:${timeline.items.length}`} />
+                </div>
+                <WaComposer
+                  action={sendReplyAction.bind(null, slug, selected)}
+                  locked={locked}
+                  windowNote={
+                    window?.open
+                      ? 'Replies are free inside the 24-hour window and arrive within about a minute.'
+                      : null
+                  }
+                />
+              </>
+            ) : (
+              <div className="wa-wall grid flex-1 place-items-center border-b-[6px] border-wa-accent p-8 text-center">
+                <div className="max-w-md rounded-2xl bg-bg/85 p-8 shadow-lg backdrop-blur">
+                  <span className="mx-auto grid size-20 place-items-center rounded-full bg-gradient-to-br from-[#25d366] to-[#128c7e] text-white shadow-md">
+                    <MessageCircleMore aria-hidden className="size-10" />
+                  </span>
+                  <h2 className="mt-5 text-h3 font-semibold">Your WhatsApp inbox</h2>
+                  <p className="mt-2 text-sm text-fg-muted">
+                    Pick a chat to see every message, button tap and order in one place. You can
+                    reply for free for 24 hours after a customer writes.
+                  </p>
+                  <p className="mt-4 inline-flex items-center gap-1.5 text-xs text-fg-subtle">
+                    <ShieldCheck aria-hidden className="size-4" />
+                    Opt-outs (STOP) take effect at once.
+                  </p>
+                </div>
+              </div>
+            )}
+          </section>
         </div>
+
+        <section aria-labelledby="inbox-settings-title" className="space-y-3">
+          <h2 id="inbox-settings-title" className="text-h4 font-semibold">
+            Keywords and automatic replies
+          </h2>
+          <div className="grid gap-6 lg:grid-cols-2">
+            {keywords.length ? (
+              <section
+                aria-labelledby="keywords-title"
+                className="space-y-4 rounded-lg border border-border bg-surface p-5"
+              >
+                <h2 id="keywords-title" className="font-semibold">
+                  Opt-out and opt-in keywords
+                </h2>
+                <p className="text-sm text-fg-muted">
+                  Single words count only when they are the whole message, so “don’t stop my
+                  delivery” never opts anyone out. Capitals, spaces and punctuation are ignored.
+                </p>
+                <details>
+                  <summary className="cursor-pointer text-sm font-medium text-primary">
+                    Built-in keywords ({builtIn.length})
+                  </summary>
+                  <ul className="mt-2 space-y-1 text-sm">
+                    {(['optout_all', 'optout_marketing', 'optin_marketing'] as const).map((a) => (
+                      <li key={a}>
+                        <span className="font-medium">{ACTION_TEXT[a]}:</span>{' '}
+                        {builtIn
+                          .filter((k) => k.action === a)
+                          .map((k) => (k.matchType === 'prefix' ? `${k.pattern}…` : k.pattern))
+                          .join(', ')}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+                {custom.length ? (
+                  <ul className="divide-y divide-border text-sm" aria-label="Your keywords">
+                    {custom.map((k) => (
+                      <li key={k.id} className="flex items-center gap-3 py-2">
+                        <span className="flex-1">
+                          <span className="font-medium">
+                            {k.matchType === 'prefix' ? `${k.pattern}…` : k.pattern}
+                          </span>{' '}
+                          <span className="text-fg-muted">— {ACTION_TEXT[k.action]}</span>
+                        </span>
+                        {canManageKeywords && k.id ? (
+                          <ActionButton
+                            action={deleteKeywordAction.bind(null, slug, k.id)}
+                            label="Remove"
+                            tone="danger"
+                          />
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {canManageKeywords ? (
+                  <AddKeywordForm action={addKeywordAction.bind(null, slug)} />
+                ) : null}
+              </section>
+            ) : null}
+
+            {autoReplies ? (
+              <section
+                aria-labelledby="auto-replies-title"
+                className="space-y-3 rounded-lg border border-border bg-surface p-5"
+              >
+                <h2 id="auto-replies-title" className="font-semibold">
+                  Confirmation replies
+                </h2>
+                <p className="text-sm text-fg-muted">
+                  When a keyword changes someone’s consent, we reply once on WhatsApp so they know
+                  it worked. It is a free reply inside the 24-hour window that their message opened.
+                </p>
+                <AutoRepliesForm
+                  action={saveAutoRepliesAction.bind(null, slug)}
+                  enabled={autoReplies.enabled}
+                  texts={autoReplies.texts}
+                  defaults={autoReplies.defaults}
+                  canEdit={canManageKeywords}
+                />
+              </section>
+            ) : null}
+
+            {offerSimulate ? (
+              <section
+                aria-labelledby="simulate-title"
+                className="space-y-3 rounded-lg border border-border bg-surface p-5"
+              >
+                <h2 id="simulate-title" className="font-semibold">
+                  Try it with the test number
+                </h2>
+                <p className="text-sm text-fg-muted">
+                  Pretend a customer replied. It is processed exactly like a real reply, so opt-outs
+                  change their consent.
+                </p>
+                <SimulateReplyForm action={simulateReplyAction.bind(null, slug)} />
+              </section>
+            ) : null}
+          </div>
+        </section>
       </main>
     </>
   );

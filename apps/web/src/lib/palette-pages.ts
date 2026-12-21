@@ -59,9 +59,9 @@ const PAGES: PalettePage[] = [
   },
   {
     group: 'Go to',
-    label: 'Replies',
+    label: 'Inbox',
     path: '/inbox',
-    keywords: 'inbox opt-outs',
+    keywords: 'replies chats whatsapp opt-outs',
     perms: ['timeline.read'],
   },
   {

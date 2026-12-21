@@ -46,6 +46,7 @@ export const PERMISSIONS = [
   'cod.read',
   'cod.act',
   'timeline.read',
+  'inbox.reply',
   'analytics.read',
   'analytics.export',
   'api_keys.manage',
@@ -97,6 +98,7 @@ const MATRIX: Record<WorkspaceRole, ReadonlySet<Permission>> = {
     'cod.read',
     'cod.act',
     'timeline.read',
+    'inbox.reply',
     'analytics.read',
     'analytics.export',
     'charges.read',
@@ -116,6 +118,7 @@ const MATRIX: Record<WorkspaceRole, ReadonlySet<Permission>> = {
     'cod.read',
     'cod.act',
     'timeline.read',
+    'inbox.reply',
     'analytics.read',
   ]),
   analyst: new Set<Permission>([

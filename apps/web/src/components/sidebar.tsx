@@ -3,7 +3,7 @@
 import clsx from 'clsx';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { ChevronsUpDown } from 'lucide-react';
+import { ChevronsUpDown, MessageCircleHeart } from 'lucide-react';
 import { SignOutButton } from './sign-out-button';
 import { NAV_AREAS } from '@/lib/nav';
 
@@ -22,13 +22,25 @@ export function Sidebar({
   const base = `/w/${workspaceSlug}`;
 
   return (
-    <aside className="hidden w-60 shrink-0 flex-col border-r border-border bg-surface lg:flex">
+    <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 flex-col border-r border-border bg-surface lg:flex">
+      <div className="flex items-center gap-2.5 px-5 pt-5 pb-3">
+        <span className="grid size-9 place-items-center rounded-xl bg-gradient-to-br from-[#25d366] via-[#14a37f] to-primary text-white shadow-md">
+          <MessageCircleHeart aria-hidden className="size-5" />
+        </span>
+        <span className="text-h4 font-bold tracking-tight">Nudgely</span>
+      </div>
       <Link
         href="/workspaces"
-        className="m-3 flex min-h-11 items-center justify-between rounded-md border border-border-input bg-bg px-3 text-left text-body font-semibold"
+        className="mx-3 mb-3 flex min-h-12 items-center gap-2.5 rounded-xl border border-border bg-bg px-2.5 text-left shadow-xs transition hover:border-border-input"
         aria-label={`Current workspace: ${workspaceName}. Switch workspace`}
       >
-        <span className="truncate">{workspaceName}</span>
+        <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-sm font-bold text-primary">
+          {workspaceName.trim().charAt(0).toUpperCase() || 'W'}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-semibold">{workspaceName}</span>
+          <span className="block text-xs text-fg-subtle">Switch workspace</span>
+        </span>
         <ChevronsUpDown aria-hidden className="size-4 text-fg-muted" />
       </Link>
       <nav aria-label="Main" className="flex-1 px-2">
@@ -43,9 +55,9 @@ export function Sidebar({
                   href={href}
                   aria-current={active ? 'page' : undefined}
                   className={clsx(
-                    'flex min-h-10 items-center gap-3 rounded-md px-3 text-body transition-colors duration-[120ms] ease-standard',
+                    'relative flex min-h-10 items-center gap-3 rounded-lg px-3 text-body transition-colors duration-[120ms] ease-standard',
                     active
-                      ? 'bg-surface-2 font-semibold text-fg'
+                      ? 'bg-primary/10 font-semibold text-primary before:absolute before:inset-y-2 before:-left-2 before:w-1 before:rounded-full before:bg-primary'
                       : 'text-fg-muted hover:bg-surface-2 hover:text-fg',
                   )}
                 >
@@ -58,10 +70,17 @@ export function Sidebar({
         </ul>
       </nav>
       <div className="border-t border-border p-3">
-        <p className="truncate px-3 text-sm font-medium" title={userEmail}>
-          {userEmail}
-        </p>
-        <p className="mb-2 px-3 text-xs capitalize text-fg-subtle">{role}</p>
+        <div className="mb-2 flex items-center gap-2.5 px-2">
+          <span className="grid size-8 shrink-0 place-items-center rounded-full bg-gradient-to-br from-primary to-[#7c3aed] text-xs font-bold text-white">
+            {userEmail.charAt(0).toUpperCase()}
+          </span>
+          <span className="min-w-0">
+            <span className="block truncate text-sm font-medium" title={userEmail}>
+              {userEmail}
+            </span>
+            <span className="block text-xs capitalize text-fg-subtle">{role}</span>
+          </span>
+        </div>
         <SignOutButton />
       </div>
     </aside>
