@@ -239,6 +239,15 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
   **test number**: templates submitted to it are approved at once, sends return fake ids,
   numbers ending in 0000 fail as invalid, and simulated delivered/read receipts are applied.
 
+## Campaign follow-up notes
+
+- A sent campaign's page offers three follow-ups: delivered but not read, read but no tap, tapped
+  but no order (no order placed since the tap). Each creates a static (snapshot) segment and a
+  draft campaign with the same template; change the message before sending.
+- Review warns when the sendable audience is larger than the number's Meta messaging limit
+  (TIER_250, TIER_2K, …, from the account status webhook), so a big send can be split over days.
+- Not built yet: A/B tests, recurring campaigns, and sending to a CSV without importing contacts.
+
 ## Clicks, attribution and replies notes
 
 - Tracked links: a template's website button can be filled with **Tracked link** (URL

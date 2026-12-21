@@ -4,6 +4,7 @@ import {
   buildSendComponents,
   estimateWhatsAppCost,
   inQuietHours,
+  messagingTierLimit,
   nextSendableTime,
 } from './campaigns';
 import { emptyDraft, type TemplateDraft } from './templates';
@@ -102,5 +103,15 @@ describe('campaign rules', () => {
       parameters: [{ type: 'text', text: 'the product you viewed' }],
     });
     expect(fallback.missing).toEqual(['button.0.1']);
+  });
+});
+
+describe('messagingTierLimit', () => {
+  it('reads Meta tier names', () => {
+    expect(messagingTierLimit('TIER_250')).toBe(250);
+    expect(messagingTierLimit('TIER_2K')).toBe(2000);
+    expect(messagingTierLimit('TIER_100K')).toBe(100000);
+    expect(messagingTierLimit('TIER_UNLIMITED')).toBeNull();
+    expect(messagingTierLimit(null)).toBeNull();
   });
 });

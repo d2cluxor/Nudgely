@@ -42,6 +42,17 @@ export function estimateWhatsAppCost(category: TemplateCategory, messages: numbe
   return rate === undefined ? null : Math.round(rate * messages * 100) / 100;
 }
 
+/**
+ * People a WhatsApp number (since October 2025: the business portfolio) can start conversations
+ * with in a rolling 24 hours, from Meta's tier name (TIER_250, TIER_2K, TIER_10K, TIER_100K,
+ * TIER_UNLIMITED; older names like TIER_1K too). Null when unknown or unlimited.
+ */
+export function messagingTierLimit(tier: string | null | undefined): number | null {
+  const m = /^TIER_(\d+)(K?)$/i.exec((tier ?? '').trim());
+  if (!m) return null;
+  return Number(m[1]) * (m[2] ? 1000 : 1);
+}
+
 // ---------------------------------------------------------------------------
 // Quiet hours (FR-WS-010, SBR-1 e): marketing only, in the workspace's local time.
 // ---------------------------------------------------------------------------

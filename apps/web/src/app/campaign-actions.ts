@@ -9,7 +9,9 @@ import {
   changeCampaignState,
   createCampaign,
   deleteCampaign,
+  createFollowUpCampaign,
   duplicateCampaign,
+  type FollowUpRule,
   scheduleCampaign,
   updateCampaign,
 } from '@nudgely/db';
@@ -162,6 +164,25 @@ export async function duplicateCampaignAction(
   }
   revalidatePath(`/w/${slug}/campaigns`);
   redirect(`/w/${slug}/campaigns/${copy}`);
+}
+
+export async function followUpCampaignAction(
+  slug: string,
+  id: string,
+  rule: FollowUpRule,
+  _prev: FormState,
+): Promise<FormState> {
+  const actor = await actorFor(slug);
+  let created: string;
+  try {
+    created = (await createFollowUpCampaign(appPool(), actor, id, rule)).campaignId;
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/campaigns`);
+  redirect(`/w/${slug}/campaigns/${created}`);
 }
 
 export async function deleteCampaignAction(

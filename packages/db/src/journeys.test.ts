@@ -1093,9 +1093,8 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     await sendTestStoreEvent(pool, as(), { kind: 'cod_order', phone, amount: 300 });
     await tick();
     const w = await enrollmentsOf('winback');
-    expect(w.map((e) => [e.status, e.exit_reason])).toEqual([
-      ['completed', 'completed'],
-      ['exited', 'goal:g_reorder_cod'],
-    ]);
+    expect(w.map((e) => e.status)).toEqual(['completed', 'exited']);
+    // A COD order may also raise order.created; either goal ends it.
+    expect(w[1]!.exit_reason).toMatch(/^goal:g_reorder(_cod)?$/);
   });
 });

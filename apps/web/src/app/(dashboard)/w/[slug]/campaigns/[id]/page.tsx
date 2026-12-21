@@ -4,8 +4,11 @@ import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { can, failureInfo, skipInfo } from '@nudgely/core';
 import {
+  FOLLOW_UP_LABELS,
+  FOLLOW_UP_RULES,
   campaignOptions,
   campaignResults,
+  followUpCounts,
   getCampaign,
   reviewCampaign,
   type CampaignResults,
@@ -16,6 +19,7 @@ import {
   campaignStateAction,
   deleteCampaignAction,
   duplicateCampaignAction,
+  followUpCampaignAction,
   saveCampaignAction,
   scheduleCampaignAction,
 } from '@/app/campaign-actions';
@@ -51,12 +55,14 @@ export default async function CampaignPage({
   const canWrite = can(membership.role, 'campaigns.write');
   const canSend = can(membership.role, 'campaigns.send');
   const isDraft = c.status === 'draft';
-  const [review, options, results] = await Promise.all([
+  const sentOnce = c.status === 'running' || c.status === 'completed';
+  const [review, options, results, followUps] = await Promise.all([
     isDraft || c.status === 'scheduled'
       ? reviewCampaign(appPool(), actor, id)
       : Promise.resolve(null),
     isDraft && canWrite ? campaignOptions(appPool(), actor) : Promise.resolve(null),
     c.run ? campaignResults(appPool(), actor, id) : Promise.resolve(null),
+    sentOnce ? followUpCounts(appPool(), actor, id) : Promise.resolve(null),
   ]);
   const live = c.status === 'running' || c.status === 'scheduled';
   const state = (a: 'unschedule' | 'pause' | 'resume' | 'cancel') =>
@@ -171,6 +177,35 @@ export default async function CampaignPage({
         {c.run ? <Progress run={c.run} /> : null}
         {c.run && results ? (
           <Results results={results} sent={c.run.sent} linkUrl={c.linkUrl} />
+        ) : null}
+        {followUps ? (
+          <section
+            aria-labelledby="followup-title"
+            className="rounded-lg border border-border bg-surface p-5"
+          >
+            <h2 id="followup-title" className="font-semibold">
+              Follow up (retarget)
+            </h2>
+            <p className="mb-4 text-sm text-fg-muted">
+              Send a second message only to the people who did not act. Creates a snapshot segment
+              and a draft campaign with the same template, which you can change before sending.
+              Marketing limits and opt-outs still apply.
+            </p>
+            <ul className="grid gap-3 sm:grid-cols-3">
+              {FOLLOW_UP_RULES.map((rule) => (
+                <li key={rule} className="rounded-md border border-border bg-bg p-4">
+                  <p className="text-sm text-fg-muted">{FOLLOW_UP_LABELS[rule]}</p>
+                  <p className="mb-2 text-2xl font-semibold">{num(followUps[rule])}</p>
+                  {canWrite && can(membership.role, 'segments.write') && followUps[rule] > 0 ? (
+                    <ActionButton
+                      action={followUpCampaignAction.bind(null, slug, c.id, rule)}
+                      label="Create follow-up"
+                    />
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </section>
         ) : null}
 
         <div className="flex flex-wrap gap-2">

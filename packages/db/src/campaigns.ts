@@ -7,6 +7,7 @@ import {
   broadcastBindingProblems,
   buildSendComponents,
   estimateWhatsAppCost,
+  messagingTierLimit,
   fromMetaComponents,
   inQuietHours,
   isLinkDestination,
@@ -320,8 +321,8 @@ async function reviewIn(db: Queryable, c: CampaignRow, now: Date): Promise<Campa
     approved: null,
   };
 
-  const accounts = await db.query<{ id: string; display_name: string; provider: string }>(
-    `select id, display_name, provider from channel_accounts where channel = 'whatsapp' and status = 'active' order by created_at`,
+  const accounts = await db.query<{ id: string; display_name: string; provider: string; messaging_limit_tier: string | null }>(
+    `select id, display_name, provider, messaging_limit_tier from channel_accounts where channel = 'whatsapp' and status = 'active' order by created_at`,
   );
 
   if (!c.template_id) problems.push('Choose a template.');
@@ -389,6 +390,12 @@ async function reviewIn(db: Queryable, c: CampaignRow, now: Date): Promise<Campa
     }
   }
   if (out.category) out.estimatedCost = estimateWhatsAppCost(out.category, out.sendable);
+  // Meta caps how many people a number can start conversations with per 24 hours.
+  const limit = messagingTierLimit(accounts.rows.find((a) => a.id === out.account?.id)?.messaging_limit_tier);
+  if (limit != null && out.sendable > limit)
+    warnings.push(
+      `Your WhatsApp number can message about ${limit.toLocaleString('en-IN')} new people a day at its current limit, and this sends to ${out.sendable.toLocaleString('en-IN')}. Meta rejects the rest: split the segment and send over several days. The limit rises as you send good-quality messages.`,
+    );
   out.largeSend = out.sendable > CAMPAIGN_LIMITS.largeSend;
   return out;
 }
@@ -970,5 +977,94 @@ export async function recordMessageStatus(
       [msg.id, ev.status, ev.occurredAt, ev.errorCode ?? null, ev.providerMessageId],
     );
     return true;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Follow-up (retargeting) campaigns: a snapshot of who did not act on a sent campaign
+// ---------------------------------------------------------------------------
+export const FOLLOW_UP_RULES = ['not_read', 'not_clicked', 'not_ordered'] as const;
+export type FollowUpRule = (typeof FOLLOW_UP_RULES)[number];
+export const FOLLOW_UP_LABELS: Record<FollowUpRule, string> = {
+  not_read: 'Delivered but not read',
+  not_clicked: 'Read but did not tap the link',
+  not_ordered: 'Tapped the link but did not order',
+};
+
+/** Contacts of one campaign matching a follow-up rule (messages alias m). */
+const FOLLOW_UP_WHERE: Record<FollowUpRule, string> = {
+  not_read: `m.status in ('sent', 'delivered') and m.read_at is null`,
+  not_clicked: `m.read_at is not null and m.first_clicked_at is null`,
+  not_ordered: `m.first_clicked_at is not null and not exists (
+                  select 1 from orders o where o.contact_id = m.contact_id and o.placed_at >= m.first_clicked_at)`,
+};
+
+const followUpSql = (rule: FollowUpRule) =>
+  `select distinct m.contact_id from messages m join contacts c on c.id = m.contact_id and c.deleted_at is null
+    where m.campaign_id = $1 and m.contact_id is not null and ${FOLLOW_UP_WHERE[rule]}`;
+
+/** How many recipients of a sent campaign each follow-up would reach. */
+export async function followUpCounts(pool: Pool, actor: Actor, campaignId: string): Promise<Record<FollowUpRule, number>> {
+  assertCan(actor.role, 'campaigns.read');
+  const out = { not_read: 0, not_clicked: 0, not_ordered: 0 } as Record<FollowUpRule, number>;
+  if (!isUuid(campaignId)) return out;
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    for (const rule of FOLLOW_UP_RULES) {
+      const r = await db.query<{ n: number }>(`select count(*)::int as n from (${followUpSql(rule)}) x`, [campaignId]);
+      out[rule] = r.rows[0]!.n;
+    }
+    return out;
+  });
+}
+
+/**
+ * Create a static segment of the campaign's recipients who match the rule, and a draft campaign
+ * for it with the same template (to change before sending). Returns the new campaign id.
+ */
+export async function createFollowUpCampaign(
+  pool: Pool,
+  actor: Actor,
+  campaignId: string,
+  rule: FollowUpRule,
+): Promise<{ campaignId: string; segmentId: string; members: number }> {
+  assertCan(actor.role, 'campaigns.write');
+  assertCan(actor.role, 'segments.write');
+  if (!(FOLLOW_UP_RULES as readonly string[]).includes(rule)) throw new CampaignError('invalid', 'Choose who to follow up with.');
+  if (!isUuid(campaignId)) throw new CampaignError('not_found', 'Campaign not found.');
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const c = (
+      await db.query<{ name: string; status: CampaignStatus; template_id: string | null; link_url: string | null }>(
+        `select name, status, template_id, link_url from campaigns where id = $1`,
+        [campaignId],
+      )
+    ).rows[0];
+    if (!c) throw new CampaignError('not_found', 'Campaign not found.');
+    if (!['running', 'completed'].includes(c.status)) throw new CampaignError('invalid', 'Follow-ups are for campaigns that have been sent.');
+    const label = FOLLOW_UP_LABELS[rule];
+    const base = `${label} · ${c.name}`.slice(0, 92);
+    const taken = await db.query<{ name: string }>(`select name from segments where name like $1 || '%'`, [base]);
+    const names = new Set(taken.rows.map((x) => x.name));
+    let name = base;
+    for (let i = 2; names.has(name); i++) name = `${base} (${i})`;
+    const seg = await db.query<{ id: string }>(
+      `insert into segments (workspace_id, name, description, kind, definition, created_by)
+       values ($1, $2, $3, 'static', '{"op": "and", "rules": []}', $4) returning id`,
+      [actor.workspaceId, name, `Follow-up of the campaign “${c.name}”: ${label.toLowerCase()}. A snapshot taken ${new Date().toISOString().slice(0, 10)}.`, actor.userId],
+    );
+    const segmentId = seg.rows[0]!.id;
+    await db.query(
+      `insert into segment_members (workspace_id, segment_id, contact_id) select $2, $3, x.contact_id from (${followUpSql(rule)}) x on conflict do nothing`,
+      [campaignId, actor.workspaceId, segmentId],
+    );
+    const members = (await db.query<{ n: number }>(`select count(*)::int as n from segment_members where segment_id = $1`, [segmentId])).rows[0]!.n;
+    await db.query(`update segments set member_count = $2, last_computed_at = now() where id = $1`, [segmentId, members]);
+    const r = await db.query<{ id: string }>(
+      `insert into campaigns (workspace_id, name, channel, segment_id, template_id, link_url, created_by)
+       values ($1, $2, 'whatsapp', $3, $4, $5, $6) returning id`,
+      [actor.workspaceId, cleanName(`Follow-up: ${c.name}`.slice(0, 100)), segmentId, c.template_id, c.link_url, actor.userId],
+    );
+    const id = r.rows[0]!.id;
+    await audit(db, actor, 'campaign.created', id, { name: `Follow-up: ${c.name}`, follow_up_of: campaignId, rule, members });
+    return { campaignId: id, segmentId, members };
   });
 }

@@ -8,6 +8,8 @@ import {
   changeCampaignState,
   changeConsentManually,
   createCampaign,
+  createFollowUpCampaign,
+  followUpCounts,
   createPool,
   createSegment,
   createTemplate,
@@ -153,6 +155,20 @@ describe.skipIf(!url)('campaigns against Postgres', () => {
     expect(await recordMessageStatus(pool, ws.workspaceId, { providerMessageId: pid, status: 'delivered', occurredAt: new Date() })).toBe(false);
     d = await getCampaign(pool, as(), c.campaign!);
     expect(d!.run).toMatchObject({ sent: 2, delivered: 1, read: 1 });
+  });
+
+  it('follows up with recipients who did not read or did not tap', async () => {
+    expect(await followUpCounts(pool, as(), c.campaign!)).toEqual({ not_read: 1, not_clicked: 1, not_ordered: 0 });
+    const f = await createFollowUpCampaign(pool, as(), c.campaign!, 'not_read');
+    expect(f.members).toBe(1);
+    const d = await getCampaign(pool, as(), f.campaignId);
+    expect(d).toMatchObject({ status: 'draft', segmentId: f.segmentId });
+    expect(d!.name).toMatch(/^Follow-up: /);
+    // A second snapshot gets its own segment name.
+    const g = await createFollowUpCampaign(pool, as(), c.campaign!, 'not_read');
+    expect(g.segmentId).not.toBe(f.segmentId);
+    await expect(createFollowUpCampaign(pool, as('analyst'), c.campaign!, 'not_read')).rejects.toThrow();
+    await expect(createFollowUpCampaign(pool, as(), f.campaignId, 'not_read')).rejects.toMatchObject({ code: 'invalid' });
   });
 
   it('applies the frequency cap and cancels cleanly', async () => {
