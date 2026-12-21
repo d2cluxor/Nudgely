@@ -1,0 +1,12 @@
+{
+  "name": "nudgely-shopify-app",
+  "private": true,
+  "description": "Shopify CLI project: app configuration and the storefront web pixel. Not part of the pnpm workspace.",
+  "scripts": {
+    "deploy": "shopify app deploy",
+    "info": "shopify app info"
+  },
+  "devDependencies": {
+    "@shopify/cli": "^3.80.0"
+  }
+}

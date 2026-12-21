@@ -1,0 +1,262 @@
+import {
+  ORDER_MARK_PAID_MUTATION,
+  SHOPIFY_API_VERSION_DEFAULT,
+  SHOPIFY_WEBHOOK_TOPICS,
+  SHOP_QUERY,
+  SYNC_PAGE_SIZE,
+  SYNC_QUERY,
+  SYNC_TO_REST,
+  TAGS_ADD_MUTATION,
+  WEBHOOK_CREATE_MUTATION,
+  WEB_PIXEL_CREATE_MUTATION,
+  isShopDomain,
+  orderGid,
+  updatedSince,
+  type SyncResource,
+} from '@nudgely/core';
+import { ProviderError } from '@nudgely/core/ports';
+
+/**
+ * Shopify Admin API client (OAuth code exchange + GraphQL). One offline access token per shop,
+ * kept in the credential vault and passed in per call. GraphQL throttling (THROTTLED, HTTP 429)
+ * and outages are retried a few times with back-off; a revoked token is `auth_expired`.
+ */
+export interface ShopifyOptions {
+  clientId?: string;
+  clientSecret?: string;
+  apiVersion?: string;
+  /** Tests point this at a stand-in server: requests go to `${baseUrl}/${shop}/admin/...`. */
+  baseUrl?: string;
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+type Json = Record<string, unknown>;
+const sleepMs = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+export interface ShopInfo {
+  externalShopId: string;
+  name: string;
+  currency: string;
+  timezone: string | null;
+  domain: string;
+}
+
+export class ShopifyAdminClient {
+  readonly #o: Required<Pick<ShopifyOptions, 'apiVersion' | 'timeoutMs'>> & ShopifyOptions;
+  readonly #fetch: typeof fetch;
+  readonly #sleep: (ms: number) => Promise<void>;
+
+  constructor(opts: ShopifyOptions = {}) {
+    this.#o = { apiVersion: SHOPIFY_API_VERSION_DEFAULT, timeoutMs: 20_000, ...opts };
+    this.#fetch = opts.fetch ?? fetch;
+    this.#sleep = opts.sleep ?? sleepMs;
+  }
+
+  get configured(): boolean {
+    return Boolean(this.#o.clientId && this.#o.clientSecret);
+  }
+
+  #url(shop: string, path: string): string {
+    if (!isShopDomain(shop)) throw new ProviderError('bad_request', false, 'invalid_shop');
+    const base = this.#o.baseUrl
+      ? `${this.#o.baseUrl.replace(/\/+$/, '')}/${shop}`
+      : `https://${shop}`;
+    return `${base}${path}`;
+  }
+
+  async #post(
+    url: string,
+    body: Json,
+    headers: Record<string, string> = {},
+  ): Promise<{ status: number; data: Json; headers: Headers }> {
+    let res: Response;
+    try {
+      res = await this.#fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json', ...headers },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(this.#o.timeoutMs),
+      });
+    } catch {
+      throw new ProviderError('provider_unavailable', true, 'network');
+    }
+    const data = ((await res.json().catch(() => ({}))) ?? {}) as Json;
+    return { status: res.status, data, headers: res.headers };
+  }
+
+  /** OAuth: swap the authorization code for an offline access token. */
+  async exchangeCode(shop: string, code: string): Promise<{ accessToken: string; scope: string }> {
+    if (!this.configured)
+      throw new ProviderError('bad_request', false, 'shopify_app_not_configured');
+    const r = await this.#post(this.#url(shop, '/admin/oauth/access_token'), {
+      client_id: this.#o.clientId,
+      client_secret: this.#o.clientSecret,
+      code,
+    });
+    const token = typeof r.data.access_token === 'string' ? r.data.access_token : '';
+    if (r.status !== 200 || !token)
+      throw new ProviderError(
+        r.status >= 500 ? 'provider_unavailable' : 'auth_expired',
+        r.status >= 500,
+        `oauth_${r.status}`,
+      );
+    return { accessToken: token, scope: typeof r.data.scope === 'string' ? r.data.scope : '' };
+  }
+
+  /** One GraphQL call, retried on throttling and outages. */
+  async graphql<T = Json>(
+    shop: string,
+    token: string,
+    query: string,
+    variables: Json = {},
+  ): Promise<T> {
+    const url = this.#url(shop, `/admin/api/${this.#o.apiVersion}/graphql.json`);
+    for (let attempt = 0; ; attempt++) {
+      const r = await this.#post(url, { query, variables }, { 'x-shopify-access-token': token });
+      const errors = Array.isArray(r.data.errors) ? (r.data.errors as Json[]) : [];
+      const throttled =
+        r.status === 429 ||
+        errors.some((e) => (e.extensions as Json | undefined)?.code === 'THROTTLED');
+      if ((throttled || r.status >= 500) && attempt < 4) {
+        const retryAfter = Number(r.headers.get('retry-after'));
+        await this.#sleep(
+          Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 1000 * 2 ** attempt,
+        );
+        continue;
+      }
+      if (r.status === 401 || r.status === 403)
+        throw new ProviderError('auth_expired', false, `http_${r.status}`);
+      if (r.status === 402) throw new ProviderError('auth_expired', false, 'shop_frozen');
+      if (r.status === 404) throw new ProviderError('bad_request', false, 'shop_not_found');
+      if (throttled) throw new ProviderError('rate_limited', true, 'throttled', 2000);
+      if (r.status >= 500)
+        throw new ProviderError('provider_unavailable', true, `http_${r.status}`);
+      if (errors.length || !r.data.data) {
+        const msg = String(errors[0]?.message ?? `http_${r.status}`).slice(0, 120);
+        throw new ProviderError('bad_request', false, msg);
+      }
+      return r.data.data as T;
+    }
+  }
+
+  async shopInfo(shop: string, token: string): Promise<ShopInfo> {
+    const d = await this.graphql<{ shop: Json }>(shop, token, SHOP_QUERY);
+    const s = d.shop ?? {};
+    return {
+      externalShopId: String(s.id ?? ''),
+      name: String(s.name ?? shop),
+      currency: typeof s.currencyCode === 'string' ? s.currencyCode : 'INR',
+      timezone: typeof s.ianaTimezone === 'string' ? s.ianaTimezone : null,
+      domain: typeof s.myshopifyDomain === 'string' ? s.myshopifyDomain : shop,
+    };
+  }
+
+  /** Subscribe to every topic we use. An existing subscription for the same address counts as done. */
+  async registerWebhooks(
+    shop: string,
+    token: string,
+    callbackUrl: string,
+  ): Promise<{ created: number; failed: string[] }> {
+    let created = 0;
+    const failed: string[] = [];
+    for (const topic of SHOPIFY_WEBHOOK_TOPICS) {
+      const d = await this.graphql<{ webhookSubscriptionCreate: { userErrors: Json[] } }>(
+        shop,
+        token,
+        WEBHOOK_CREATE_MUTATION,
+        { topic, url: callbackUrl },
+      );
+      const errs = d.webhookSubscriptionCreate?.userErrors ?? [];
+      if (!errs.length) created++;
+      else if (!errs.some((e) => /already been taken|already exists/i.test(String(e.message))))
+        failed.push(`${topic}: ${String(errs[0]?.message ?? 'error')}`);
+    }
+    return { created, failed };
+  }
+
+  /** One page of a resource, already in REST webhook shape. */
+  async page(
+    shop: string,
+    token: string,
+    resource: SyncResource,
+    opts: { after?: string | null; since?: Date | null } = {},
+  ): Promise<{ records: Json[]; next: string | null }> {
+    const d = await this.graphql<
+      Record<
+        string,
+        { nodes: unknown[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } }
+      >
+    >(shop, token, SYNC_QUERY[resource], {
+      first: SYNC_PAGE_SIZE[resource],
+      after: opts.after ?? null,
+      query: opts.since ? updatedSince(opts.since) : null,
+    });
+    const conn = d[resource];
+    const records = (conn?.nodes ?? []).map((n) => SYNC_TO_REST[resource](n));
+    return {
+      records,
+      next: conn?.pageInfo?.hasNextPage ? (conn.pageInfo.endCursor ?? null) : null,
+    };
+  }
+
+  async tagOrder(
+    shop: string,
+    token: string,
+    orderExternalId: string,
+    tags: string[],
+  ): Promise<void> {
+    const d = await this.graphql<{ tagsAdd: { userErrors: Json[] } }>(
+      shop,
+      token,
+      TAGS_ADD_MUTATION,
+      { id: orderGid(orderExternalId), tags },
+    );
+    const e = d.tagsAdd?.userErrors?.[0];
+    if (e) throw new ProviderError('bad_request', false, String(e.message).slice(0, 120));
+  }
+
+  /** Records the online payment on the order (COD converted to prepaid). Already paid is fine. */
+  async markOrderPaid(shop: string, token: string, orderExternalId: string): Promise<void> {
+    const d = await this.graphql<{ orderMarkAsPaid: { userErrors: Json[] } }>(
+      shop,
+      token,
+      ORDER_MARK_PAID_MUTATION,
+      { id: orderGid(orderExternalId) },
+    );
+    const e = d.orderMarkAsPaid?.userErrors?.[0];
+    if (e && !/already paid|cannot be marked as paid/i.test(String(e.message)))
+      throw new ProviderError('bad_request', false, String(e.message).slice(0, 120));
+  }
+
+  /** Turn on our web pixel for the shop (settings are defined in the pixel extension's toml). */
+  async createWebPixel(
+    shop: string,
+    token: string,
+    settings: Record<string, string>,
+  ): Promise<'created' | 'exists'> {
+    const d = await this.graphql<{ webPixelCreate: { userErrors: Json[] } }>(
+      shop,
+      token,
+      WEB_PIXEL_CREATE_MUTATION,
+      { settings: JSON.stringify(settings) },
+    );
+    const e = d.webPixelCreate?.userErrors?.[0];
+    if (!e) return 'created';
+    if (e.code === 'TAKEN' || /already/i.test(String(e.message))) return 'exists';
+    throw new ProviderError('bad_request', false, String(e.message).slice(0, 120));
+  }
+}
+
+let shared: ShopifyAdminClient | undefined;
+/** Client configured from SHOPIFY_API_KEY, SHOPIFY_API_SECRET, SHOPIFY_API_VERSION (and SHOPIFY_API_BASE_URL in tests). */
+export function shopifyClient(): ShopifyAdminClient {
+  shared ??= new ShopifyAdminClient({
+    clientId: process.env.SHOPIFY_API_KEY || undefined,
+    clientSecret: process.env.SHOPIFY_API_SECRET || undefined,
+    apiVersion: process.env.SHOPIFY_API_VERSION || undefined,
+    baseUrl: process.env.SHOPIFY_API_BASE_URL || undefined,
+  });
+  return shared;
+}

@@ -1,0 +1,173 @@
+import { describe, expect, it } from 'vitest';
+import { ProviderError } from '@nudgely/core/ports';
+import { ShopifyAdminClient } from './shopify';
+
+type Call = {
+  url: string;
+  headers: Record<string, string>;
+  body: { query?: string; variables?: Record<string, unknown> } & Record<string, unknown>;
+};
+
+function fakeFetch(
+  responses: Array<{ status?: number; body: unknown; headers?: Record<string, string> }>,
+) {
+  const calls: Call[] = [];
+  const fn = (async (url: string, init: RequestInit) => {
+    calls.push({
+      url,
+      headers: init.headers as Record<string, string>,
+      body: JSON.parse(String(init.body)),
+    });
+    const r = responses.shift() ?? { body: {} };
+    return new Response(JSON.stringify(r.body), { status: r.status ?? 200, headers: r.headers });
+  }) as unknown as typeof fetch;
+  return { fn, calls };
+}
+
+const client = (f: typeof fetch) =>
+  new ShopifyAdminClient({
+    clientId: 'key',
+    clientSecret: 'secret',
+    fetch: f,
+    sleep: async () => {},
+  });
+const shop = 'brand.myshopify.com';
+
+describe('ShopifyAdminClient', () => {
+  it('exchanges the OAuth code for an offline token', async () => {
+    const { fn, calls } = fakeFetch([
+      { body: { access_token: 'shpat_x', scope: 'read_orders,write_orders' } },
+    ]);
+    expect(await client(fn).exchangeCode(shop, 'code-1')).toEqual({
+      accessToken: 'shpat_x',
+      scope: 'read_orders,write_orders',
+    });
+    expect(calls[0]!.url).toBe('https://brand.myshopify.com/admin/oauth/access_token');
+    expect(calls[0]!.body).toEqual({ client_id: 'key', client_secret: 'secret', code: 'code-1' });
+  });
+
+  it('refuses a shop address that is not *.myshopify.com', async () => {
+    const { fn } = fakeFetch([]);
+    await expect(client(fn).exchangeCode('evil.com', 'c')).rejects.toBeInstanceOf(ProviderError);
+  });
+
+  it('retries throttled GraphQL calls, then returns data', async () => {
+    const { fn, calls } = fakeFetch([
+      { body: { errors: [{ message: 'Throttled', extensions: { code: 'THROTTLED' } }] } },
+      { status: 503, body: {} },
+      {
+        body: {
+          data: {
+            shop: {
+              id: 'gid://shopify/Shop/1',
+              name: 'Brand',
+              currencyCode: 'INR',
+              ianaTimezone: 'Asia/Kolkata',
+              myshopifyDomain: shop,
+            },
+          },
+        },
+      },
+    ]);
+    expect(await client(fn).shopInfo(shop, 'tok')).toEqual({
+      externalShopId: 'gid://shopify/Shop/1',
+      name: 'Brand',
+      currency: 'INR',
+      timezone: 'Asia/Kolkata',
+      domain: shop,
+    });
+    expect(calls).toHaveLength(3);
+    expect(calls[0]!.headers['x-shopify-access-token']).toBe('tok');
+    expect(calls[0]!.url).toMatch(/\/admin\/api\/\d{4}-\d{2}\/graphql\.json$/);
+  });
+
+  it('turns 401 into auth_expired', async () => {
+    const { fn } = fakeFetch([{ status: 401, body: {} }]);
+    await expect(client(fn).shopInfo(shop, 'tok')).rejects.toMatchObject({ kind: 'auth_expired' });
+  });
+
+  it('pages orders into REST webhook shape', async () => {
+    const { fn, calls } = fakeFetch([
+      {
+        body: {
+          data: {
+            orders: {
+              pageInfo: { hasNextPage: true, endCursor: 'c1' },
+              nodes: [
+                {
+                  id: 'gid://shopify/Order/9',
+                  name: '#1009',
+                  updatedAt: '2026-01-01T00:00:00Z',
+                  paymentGatewayNames: ['Cash on Delivery (COD)'],
+                  totalPriceSet: { shopMoney: { amount: '10.00' } },
+                  lineItems: { nodes: [] },
+                },
+              ],
+            },
+          },
+        },
+      },
+    ]);
+    const page = await client(fn).page(shop, 'tok', 'orders', {
+      since: new Date('2025-01-01T00:00:00Z'),
+    });
+    expect(page.next).toBe('c1');
+    expect(page.records[0]).toMatchObject({
+      admin_graphql_api_id: 'gid://shopify/Order/9',
+      name: '#1009',
+      total_price: '10.00',
+      payment_gateway_names: ['Cash on Delivery (COD)'],
+    });
+    expect(calls[0]!.body.variables).toMatchObject({
+      first: 20,
+      after: null,
+      query: "updated_at:>='2025-01-01T00:00:00.000Z'",
+    });
+  });
+
+  it('counts existing webhook subscriptions as done and reports real failures', async () => {
+    const ok = { body: { data: { webhookSubscriptionCreate: { userErrors: [] } } } };
+    const taken = {
+      body: {
+        data: {
+          webhookSubscriptionCreate: {
+            userErrors: [{ message: 'Address for this topic has already been taken' }],
+          },
+        },
+      },
+    };
+    const bad = {
+      body: { data: { webhookSubscriptionCreate: { userErrors: [{ message: 'Invalid topic' }] } } },
+    };
+    const { fn } = fakeFetch([ok, taken, bad, ...Array.from({ length: 20 }, () => ok)]);
+    const r = await client(fn).registerWebhooks(
+      shop,
+      'tok',
+      'https://go.example.com/webhooks/shopify',
+    );
+    expect(r.failed).toHaveLength(1);
+    expect(r.failed[0]).toMatch(/Invalid topic/);
+  });
+
+  it('tags an order by its numeric id', async () => {
+    const { fn, calls } = fakeFetch([{ body: { data: { tagsAdd: { userErrors: [] } } } }]);
+    await client(fn).tagOrder(shop, 'tok', '5000002', ['nudgely-cod-confirmed']);
+    expect(calls[0]!.body.variables).toEqual({
+      id: 'gid://shopify/Order/5000002',
+      tags: ['nudgely-cod-confirmed'],
+    });
+  });
+
+  it('treats "already exists" for the web pixel as done', async () => {
+    const { fn } = fakeFetch([
+      {
+        body: {
+          data: {
+            webPixelCreate: { userErrors: [{ code: 'TAKEN', message: 'Web pixel is taken' }] },
+          },
+        },
+      },
+    ]);
+    expect(await client(fn).createWebPixel(shop, 'tok', { accountID: 'x' })).toBe('exists');
+  });
+});

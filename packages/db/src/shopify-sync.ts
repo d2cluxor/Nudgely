@@ -59,6 +59,7 @@ interface InboundRow {
   external_account_id: string;
   payload: unknown;
   attempts: number;
+  sync?: boolean;
 }
 
 interface StoreRow {
@@ -81,6 +82,21 @@ interface Ctx {
   store: StoreRow;
   eventId: string;
   settings: () => Promise<Settings>;
+  /**
+   * A record read by the backfill/reconcile (not a webhook) that is older than a day: it fills
+   * in history but must not start journeys or other automations (no COD confirmation for a
+   * year-old order).
+   */
+  quiet?: boolean;
+}
+
+/** Sync records whose own time (placed/created) is older than this are applied quietly. */
+export const SYNC_QUIET_AFTER_MS = 24 * 60 * 60 * 1000;
+
+function syncRecordIsOld(payload: unknown): boolean {
+  const p = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
+  const at = Date.parse(String(p.processed_at ?? p.created_at ?? ''));
+  return !Number.isFinite(at) || at < Date.now() - SYNC_QUIET_AFTER_MS;
 }
 
 export interface ShopifyProcessSummary {
@@ -103,7 +119,7 @@ export async function processShopifyEvents(
   for (let i = 0; i < limit; i++) {
     const status = await withWorkspace(pool, sys(workspaceId), async (db) => {
       const r = await db.query<InboundRow>(
-        `select id, provider::text, topic, external_account_id, payload, attempts from inbound_events
+        `select id, provider::text, topic, external_account_id, payload, attempts, headers ? 'x-nudgely-sync' as sync from inbound_events
           where ${PENDING}
           -- Store data before storefront events received at the same moment: a product view
           -- needs the product it names, which may be in a sync event queued alongside it.
@@ -161,6 +177,7 @@ async function handleEvent(db: Queryable, hasher: IdentityHasher, workspaceId: s
     workspaceId,
     store,
     eventId: ev.id,
+    quiet: Boolean(ev.sync) && syncRecordIsOld(ev.payload),
     async settings() {
       if (cached) return cached;
       const r = await db.query<{ cod_gateway_names: string[]; derive_transactional_consent: boolean }>(
@@ -227,6 +244,7 @@ async function domainEvent(
   contactId: string | null,
   payload: Record<string, string | number | boolean | null>,
 ): Promise<void> {
+  if (c.quiet) return;
   await c.db.query(
     `insert into domain_events (workspace_id, event_type, aggregate_type, aggregate_id, contact_id, payload, source_event_id)
      values ($1, $2, $3, $4, $5, $6, $7)`,
@@ -351,7 +369,8 @@ async function handleOrder(c: Ctx, payload: unknown): Promise<Outcome> {
   });
   const cod = isCodOrder(o.gateways, (await c.settings()).codGatewayNames);
   const paymentMethod = cod ? 'cod' : o.gateways.length ? 'prepaid' : 'unknown';
-  const codStatus = cod && !o.test ? 'pending_confirmation' : 'not_applicable';
+  // History from the import is never waiting for a COD confirmation we will not send.
+  const codStatus = cod && !o.test && !c.quiet ? 'pending_confirmation' : 'not_applicable';
 
   const r = await c.db.query<{ id: string }>(
     `insert into orders (workspace_id, store_id, external_id, order_number, contact_id, email, phone_e164, currency,

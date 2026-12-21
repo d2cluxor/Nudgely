@@ -30,3 +30,4 @@ export * from './search';
 export * from './home';
 export * from './storefront';
 export * from './whatsapp';
+export * from './shopify-app';

@@ -502,6 +502,42 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
   minute. Not yet: Embedded Signup, media messages, interactive (list) messages, per-number pacing
   beyond the 80/s default, pricing from status webhooks into message charges (billing).
 
+## Shopify app notes
+
+- **Set-up** (once per server): create an app in the Shopify Partner Dashboard, then set
+  `SHOPIFY_API_KEY` (client id) and `SHOPIFY_API_SECRET` (client secret) for web, ingress and the
+  worker. In the app settings use App URL `https://<web>/shopify` and redirect URL
+  `https://<web>/api/shopify/callback`. `shopify/shopify.app.toml` holds the same values for the
+  Shopify CLI: replace the placeholders, then `cd shopify && npx shopify app deploy` to push the
+  config, the privacy webhooks and the web pixel extension. The `shopify/` folder is not part of the
+  pnpm workspace.
+- **Connect** (Store page, owner/admin): type the shop name → Shopify asks the merchant to approve →
+  `/api/shopify/callback` checks Shopify's HMAC and our signed state cookie, swaps the code for an
+  offline token (stored in the credential vault, `shopify` / `offline_access_token`), saves the
+  store, subscribes the 15 webhook topics to `<INGRESS_PUBLIC_URL>/webhooks/shopify` and turns on
+  the web pixel. Installs from the Shopify App Store or admin land on `/shopify`, where the merchant
+  picks a workspace. A real store replaces the test store. One shop can be live in one workspace.
+- **Import and check** (`shopify-store-sync`, minute sweep `shopify-stores-sweep`): products, then
+  customers, then orders changed in the last 365 days, page by page through the Admin GraphQL API,
+  saved after every page so a restart carries on. Then every 15 minutes it reads everything changed
+  since the last pass (5-minute overlap) to catch missed webhooks. Records are converted to the
+  webhook shape and go through `inbound_events` and the same normaliser as webhooks (keyed by id +
+  updated time, so repeats are skipped). Imported records older than a day are applied quietly: no
+  journeys or other automations start for old orders. The Store page shows progress and refreshes
+  itself during the import; **Sync now** runs a check at the next sweep.
+- **Write-back**: COD outcomes become order tags in Shopify (`nudgely-cod-confirmed`,
+  `nudgely-cod-cancel-requested`, `nudgely-cod-unconfirmed`, `nudgely-address-change`), and a paid
+  payment link marks the COD order paid (real payment providers only). Both can be turned off per
+  workspace (`workspace_settings.shopify_order_tags`, `shopify_mark_paid`). Changes older than three
+  days are not written back; an order Shopify refuses is logged in the audit log and skipped.
+- **Access lost**: a 401/402/403 from Shopify marks the store "Needs attention" with a Reconnect
+  button. **Disconnect** revokes the token; uninstalling in Shopify sends `app/uninstalled` as before.
+- **Web pixel** (`shopify/extensions/nudgely-pixel`): sends product views, add-to-cart and checkout
+  starts to `<ingress>/storefront/<workspace id>/events`, only for logged-in customers or visitors
+  who came from one of our messages (the `ndg_ct` click token), and only with tracking consent.
+- Not yet: an embedded admin app (App Bridge), Shopify Billing, GDPR data-request export to the
+  merchant (requests are logged), multi-store workspaces.
+
 ## Webhook notes
 
 - **Settings → Webhooks** (owner, admin, developer): add an HTTPS endpoint (port 443/8443, public address), choose events, and copy the signing secret, which is shown once and stored encrypted in the credential vault. The endpoint page lists recent deliveries and offers **Send test event** (`ping`), **Rotate signing secret** (the old secret also signs for 24 hours), **Pause/Resume**, **Remove** and **Replay** for failed deliveries (one, or all).

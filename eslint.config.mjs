@@ -13,6 +13,7 @@ export default tseslint.config(
       '**/next-env.d.ts',
       'docs/**',
       'db/**',
+      'shopify/**',
     ],
   },
   js.configs.recommended,

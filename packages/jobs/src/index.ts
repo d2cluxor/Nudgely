@@ -11,6 +11,7 @@ export * from './tasks/webhooks';
 export * from './tasks/webhook-transport';
 export * from './tasks/erasure';
 export * from './tasks/whatsapp';
+export * from './tasks/shopify-app';
 
 import type { AnyTask, ScheduleDef } from './task';
 import {
@@ -37,6 +38,7 @@ import {
   shopifyEventsProcess,
   shopifyEventsSweep,
 } from './tasks/shopify';
+import { shopifyStoreSync, shopifyStoresSweep } from './tasks/shopify-app';
 
 export const ALL_TASKS: AnyTask[] = [
   segmentRefresh,
@@ -52,6 +54,7 @@ export const ALL_TASKS: AnyTask[] = [
   erasuresRun,
   whatsappEventsProcess,
   whatsappAccountCheck,
+  shopifyStoreSync,
 ];
 export const ALL_SCHEDULES: ScheduleDef[] = [
   segmentsDueSweep,
@@ -66,6 +69,7 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   erasuresSweep,
   whatsappEventsSweep,
   whatsappAccountsSweep,
+  shopifyStoresSweep,
 ];
 /** Local concurrency per queue (doc 04 §7 lists the hosted limits). */
 export const DEFAULT_QUEUES: Record<string, number> = {

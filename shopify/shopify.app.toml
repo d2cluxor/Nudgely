@@ -1,0 +1,31 @@
+# Shopify app configuration for the Shopify CLI (`shopify app deploy`).
+# Replace the placeholders: client_id from your Partner Dashboard app, app.example.com with the
+# web app's public address (BETTER_AUTH_URL) and go.example.com with ingress (INGRESS_PUBLIC_URL).
+client_id = "REPLACE_WITH_SHOPIFY_API_KEY"
+name = "Nudgely"
+handle = "nudgely"
+application_url = "https://app.example.com/shopify"
+embedded = false
+
+[access_scopes]
+# Keep in step with SHOPIFY_SCOPES in packages/core/src/shopify-app.ts.
+scopes = "read_orders,write_orders,read_customers,read_products,read_checkouts,read_fulfillments,write_pixels,read_customer_events"
+# Nudgely runs the OAuth authorization-code flow itself (/api/shopify/install → /api/shopify/callback).
+use_legacy_install_flow = true
+
+[auth]
+redirect_urls = ["https://app.example.com/api/shopify/callback"]
+
+[webhooks]
+api_version = "2025-07"
+
+  # Mandatory privacy webhooks. All other topics are subscribed per shop at connect time.
+  [[webhooks.subscriptions]]
+  compliance_topics = ["customers/data_request", "customers/redact", "shop/redact"]
+  uri = "https://go.example.com/webhooks/shopify"
+
+[pos]
+embedded = false
+
+[build]
+include_config_on_deploy = true

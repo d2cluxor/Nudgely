@@ -1,0 +1,27 @@
+type = "web_pixel_extension"
+name = "Nudgely storefront events"
+handle = "nudgely-pixel"
+runtime_context = "strict"
+
+# Runs only for visitors who allowed analytics and marketing in the store's cookie banner
+# (Shopify enforces this); ingress drops declined events as a second check.
+[customer_privacy]
+analytics = true
+marketing = true
+preferences = false
+sale_of_data = "disabled"
+
+[settings]
+type = "object"
+
+[settings.fields.accountID]
+name = "Workspace ID"
+description = "Set automatically when the store connects to Nudgely."
+type = "single_line_text_field"
+validations = [{ name = "min", value = "36" }, { name = "max", value = "36" }]
+
+[settings.fields.endpoint]
+name = "Events address"
+description = "Nudgely ingress address, set automatically."
+type = "single_line_text_field"
+validations = [{ name = "min", value = "8" }]

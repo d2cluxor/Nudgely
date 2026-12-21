@@ -10,6 +10,7 @@ import {
   pseudonymise,
   sealField,
   signWebhook,
+  verifyShopifyQueryHmac,
   verifyApiKeyHash,
   verifyHmacSha256,
   verifyWebhookSignature,
@@ -170,5 +171,36 @@ describe('webhook signing', () => {
     expect(verifyHmacSha256('app-secret', body, mac.toString('hex'), 'hex')).toBe(true);
     expect(verifyHmacSha256('app-secret', body, mac.toString('base64'), 'base64')).toBe(true);
     expect(verifyHmacSha256('wrong', body, mac.toString('hex'), 'hex')).toBe(false);
+  });
+});
+
+describe('verifyShopifyQueryHmac', () => {
+  const secret = 'shpss_test';
+  const signed = (extra: Record<string, string>, now = Math.floor(Date.now() / 1000)) => {
+    const p = new URLSearchParams({
+      shop: 'brand.myshopify.com',
+      code: 'abc',
+      state: 'n1',
+      timestamp: String(now),
+      ...extra,
+    });
+    const msg = [...p.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([k, v]) => `${k}=${v}`)
+      .join('&');
+    p.set('hmac', createHmac('sha256', secret).update(msg).digest('hex'));
+    return p;
+  };
+  it('accepts a correctly signed, fresh query', () => {
+    expect(verifyShopifyQueryHmac(signed({}), secret)).toBe(true);
+  });
+  it('rejects tampering, a wrong secret and stale timestamps', () => {
+    const p = signed({});
+    p.set('shop', 'other.myshopify.com');
+    expect(verifyShopifyQueryHmac(p, secret)).toBe(false);
+    expect(verifyShopifyQueryHmac(signed({}), 'other')).toBe(false);
+    expect(verifyShopifyQueryHmac(signed({}, Math.floor(Date.now() / 1000) - 3600), secret)).toBe(
+      false,
+    );
   });
 });

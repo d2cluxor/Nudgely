@@ -7,6 +7,7 @@ import {
   getStoreSettings,
   listRecentOrders,
   recentSyncProblems,
+  shopifySyncStatus,
   storeSyncHealth,
   type OrderSummary,
 } from '@nudgely/db';
@@ -16,7 +17,7 @@ import {
   sendTestEventAction,
   updateCodGatewaysAction,
 } from '@/app/store-actions';
-import { EmptyState } from '@/components/empty-state';
+import { ShopifyConnectForm, ShopifyIntro, ShopifyLiveCard } from '@/components/shopify-card';
 import { ActionButton } from '@/components/forms';
 import { CodGatewaysForm, TestEventForm } from '@/components/store-forms';
 import { TopBar } from '@/components/top-bar';
@@ -24,6 +25,7 @@ import { appPool } from '@/lib/db';
 import { sandboxChannelEnabled } from '@/lib/flags';
 import { linkBase } from '@/lib/links';
 import { requireMembership } from '@/lib/session';
+import { SHOPIFY_ERRORS, shopifyAppConfigured } from '@/lib/shopify';
 
 export const metadata: Metadata = { title: 'Store' };
 export const dynamic = 'force-dynamic';
@@ -78,8 +80,20 @@ function payment(o: OrderSummary): string {
   return 'Unknown';
 }
 
-export default async function StorePage({ params }: { params: Promise<{ slug: string }> }) {
+export default async function StorePage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ slug: string }>;
+  searchParams: Promise<{ connected?: string; shopify_error?: string }>;
+}) {
   const { slug } = await params;
+  const q = await searchParams;
+  const justConnected = q.connected === '1';
+  const shopifyError = q.shopify_error
+    ? (SHOPIFY_ERRORS[q.shopify_error] ?? SHOPIFY_ERRORS.failed)
+    : null;
+  const configured = shopifyAppConfigured();
   const { user, membership } = await requireMembership(slug);
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
   if (!can(membership.role, 'stores.read'))
@@ -96,6 +110,7 @@ export default async function StorePage({ params }: { params: Promise<{ slug: st
   const live = store && !store.uninstalledAt ? store : null;
   const canManage = can(membership.role, 'stores.manage');
   const sandbox = sandboxChannelEnabled();
+  const sync = live && !live.test ? await shopifySyncStatus(pool, actor) : null;
   const [health, problems, orders, settings] = store
     ? await Promise.all([
         storeSyncHealth(pool, actor),
@@ -111,71 +126,133 @@ export default async function StorePage({ params }: { params: Promise<{ slug: st
       <main className="max-w-5xl space-y-6 p-4 lg:p-6">
         <section
           aria-labelledby="conn-title"
-          className="rounded-lg border border-border bg-surface p-5"
+          className="overflow-hidden rounded-lg border border-border bg-surface"
         >
-          <h2 id="conn-title" className="text-h3 font-semibold">
-            Shopify connection
-          </h2>
-          {live ? (
-            <div className="mt-3 flex flex-wrap items-center gap-3">
-              <Store aria-hidden className="size-6 text-fg-muted" />
-              <span className="flex-1">
-                <span className="block font-medium">
-                  {live.displayName ?? live.shopDomain}
-                  {live.test ? (
+          <div className="flex flex-wrap items-center gap-3 bg-gradient-to-r from-[#5e8e3e] to-[#95bf47] px-5 py-4 text-white">
+            <span className="grid size-10 place-items-center rounded-full bg-white/20">
+              <ShoppingBag aria-hidden className="size-5" />
+            </span>
+            <div className="flex-1">
+              <h2 id="conn-title" className="text-h3 font-semibold">
+                Shopify
+              </h2>
+              <p className="text-sm text-white/85">
+                {live && !live.test
+                  ? `${live.displayName ?? live.shopDomain} · ${live.shopDomain}`
+                  : 'Your orders, customers and products, kept in sync.'}
+              </p>
+            </div>
+            {live ? (
+              <span className="rounded-full bg-white/20 px-3 py-1 text-sm font-medium">
+                {live.test ? 'Test store' : STATUS_LABEL[live.status]}
+              </span>
+            ) : null}
+          </div>
+          <div className="space-y-4 p-5">
+            {justConnected && live && !live.test ? (
+              <div
+                role="status"
+                className="flex items-start gap-3 rounded-lg border border-success bg-success-bg p-4"
+              >
+                <span className="grid size-9 shrink-0 place-items-center rounded-full bg-success text-lg text-white">
+                  ✓
+                </span>
+                <div className="flex-1">
+                  <p className="font-semibold">
+                    {live.displayName ?? live.shopDomain} is connected 🎉
+                  </p>
+                  <p className="mt-1 text-sm text-fg-muted">
+                    We are importing the last 12 months now. New orders arrive live. Next, turn on
+                    COD confirmation so new cash-on-delivery orders get a WhatsApp check.
+                  </p>
+                </div>
+                <Link
+                  href={`/w/${slug}/journeys`}
+                  className="min-h-9 shrink-0 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-primary-fg hover:bg-primary-hover"
+                >
+                  Set up journeys
+                </Link>
+              </div>
+            ) : null}
+            {shopifyError ? (
+              <div
+                role="alert"
+                className="flex items-start gap-3 rounded-lg border border-danger bg-danger-bg p-4 text-sm"
+              >
+                <CircleAlert aria-hidden className="mt-0.5 size-5 shrink-0 text-danger" />
+                <p>{shopifyError}</p>
+              </div>
+            ) : null}
+            {live && !live.test && sync ? (
+              <ShopifyLiveCard
+                slug={slug}
+                store={live}
+                sync={sync}
+                canManage={canManage}
+                configured={configured}
+              />
+            ) : live ? (
+              <div className="flex flex-wrap items-center gap-3">
+                <Store aria-hidden className="size-6 text-fg-muted" />
+                <span className="flex-1">
+                  <span className="block font-medium">
+                    {live.displayName ?? live.shopDomain}
                     <span className="ml-2 rounded-full bg-warning-bg px-2 py-0.5 text-xs font-medium text-warning">
                       Test store
                     </span>
-                  ) : null}
+                  </span>
+                  <span className="block text-sm text-fg-muted">
+                    {live.shopDomain} · {live.currency}
+                    {live.installedAt ? ` · connected ${timeFmt.format(live.installedAt)}` : ''}
+                  </span>
                 </span>
-                <span className="block text-sm text-fg-muted">
-                  {live.shopDomain} · {live.currency}
-                  {live.installedAt ? ` · connected ${timeFmt.format(live.installedAt)}` : ''}
+                <span className="inline-flex items-center gap-1 text-sm">
+                  <CircleCheck aria-hidden className="size-4 text-success" />
+                  {STATUS_LABEL[live.status]}
                 </span>
-              </span>
-              <span className="inline-flex items-center gap-1 text-sm">
-                <CircleCheck aria-hidden className="size-4 text-success" />
-                {STATUS_LABEL[live.status]}
-              </span>
-              {live.test && canManage ? (
-                <ActionButton
-                  action={disconnectTestStoreAction.bind(null, slug)}
-                  label="Disconnect test store"
-                  tone="danger"
-                  confirmText="Disconnect the test store? Its orders and customers stay; new test events stop."
-                />
-              ) : null}
-            </div>
-          ) : (
-            <>
-              <EmptyState
-                icon={ShoppingBag}
-                title={store ? 'Your store is disconnected' : 'No store connected'}
-                body={
-                  store
-                    ? `${store.shopDomain} was disconnected${store.uninstalledAt ? ` on ${timeFmt.format(store.uninstalledAt)}` : ''}. Orders and customers already synced are kept.`
-                    : 'Connecting through the Shopify App Store arrives with the Shopify app. Orders, checkouts and customers will sync automatically.'
-                }
-                note={
-                  sandbox && canManage
-                    ? 'On this server you can connect a test store to try the sync.'
-                    : undefined
-                }
-              />
-              {sandbox && canManage ? (
-                <div className="mt-4 rounded-md bg-surface-2 p-3 text-sm">
-                  <p className="mb-2 text-fg-muted">
-                    A test store sends nothing to Shopify. You make up orders and checkouts below,
-                    and they go through the same sync as real ones.
-                  </p>
+                {canManage ? (
                   <ActionButton
-                    action={connectTestStoreAction.bind(null, slug)}
-                    label="Connect test store"
+                    action={disconnectTestStoreAction.bind(null, slug)}
+                    label="Disconnect test store"
+                    tone="danger"
+                    confirmText="Disconnect the test store? Its orders and customers stay; new test events stop."
                   />
-                </div>
-              ) : null}
-            </>
-          )}
+                ) : null}
+              </div>
+            ) : null}
+            {live?.test && canManage && configured ? (
+              <div className="rounded-md border border-dashed border-border p-4">
+                <p className="mb-3 text-sm font-medium">
+                  Ready for the real thing? Connecting your Shopify store replaces the test store.
+                </p>
+                <ShopifyConnectForm slug={slug} configured={configured} />
+              </div>
+            ) : null}
+            {!live ? (
+              <>
+                {store ? (
+                  <p className="rounded-md bg-surface-2 p-3 text-sm text-fg-muted">
+                    {store.shopDomain} was disconnected
+                    {store.uninstalledAt ? ` on ${timeFmt.format(store.uninstalledAt)}` : ''}.
+                    Orders and customers already synced are kept.
+                  </p>
+                ) : null}
+                <ShopifyIntro slug={slug} configured={configured} canManage={canManage} />
+                {sandbox && canManage ? (
+                  <div className="rounded-md bg-surface-2 p-3 text-sm">
+                    <p className="mb-2 text-fg-muted">
+                      Just trying things out? A test store sends nothing to Shopify. You make up
+                      orders and checkouts, and they go through the same sync as real ones.
+                    </p>
+                    <ActionButton
+                      action={connectTestStoreAction.bind(null, slug)}
+                      label="Connect test store"
+                    />
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+          </div>
         </section>
 
         {health ? (
@@ -237,7 +314,7 @@ export default async function StorePage({ params }: { params: Promise<{ slug: st
           </section>
         ) : null}
 
-        {live ? (
+        {live?.test ? (
           <section
             aria-labelledby="pixel-title"
             className="rounded-lg border border-border bg-surface p-5"

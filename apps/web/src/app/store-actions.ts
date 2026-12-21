@@ -5,13 +5,16 @@ import {
   StoreError,
   TEST_EVENT_KINDS,
   connectTestStore,
+  disconnectShopifyStore,
   disconnectTestStore,
+  requestShopifySync,
   sendTestStoreEvent,
   updateCodGateways,
   type TestEventKind,
   type TestShipmentStatus,
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
+import { credentialVault } from '@/lib/keys';
 import { sandboxChannelEnabled } from '@/lib/flags';
 import { requireMembership } from '@/lib/session';
 import type { FormState } from './actions';
@@ -143,4 +146,28 @@ export async function updateCodGatewaysAction(
     if (msg) return { error: msg, values };
     throw err;
   }
+}
+
+export async function syncShopifyNowAction(slug: string, _prev: FormState): Promise<FormState> {
+  try {
+    await requestShopifySync(appPool(), await actorFor(slug));
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/settings/store`);
+  return { ok: true };
+}
+
+export async function disconnectShopifyAction(slug: string, _prev: FormState): Promise<FormState> {
+  try {
+    await disconnectShopifyStore(appPool(), credentialVault(), await actorFor(slug));
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/settings/store`);
+  return { ok: true };
 }

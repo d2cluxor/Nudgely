@@ -55,3 +55,26 @@ export function verifyHmacSha256(
   const got = Buffer.from(signature, encoding);
   return got.length === expected.length && timingSafeEqual(got, expected);
 }
+
+/**
+ * Shopify OAuth and app-URL requests carry `hmac`: hex HMAC-SHA256 (client secret) of the other
+ * query parameters, sorted by name and joined as `k=v&k=v` [EXT-VERIFY]. `timestamp` older than
+ * `maxAgeSeconds` is refused so a captured link can't be replayed later.
+ */
+export function verifyShopifyQueryHmac(
+  params: URLSearchParams,
+  secret: string,
+  opts: { now?: number; maxAgeSeconds?: number } = {},
+): boolean {
+  const hmac = params.get('hmac') ?? '';
+  if (!secret || !/^[0-9a-f]{64}$/i.test(hmac)) return false;
+  const ts = Number(params.get('timestamp'));
+  const now = (opts.now ?? Date.now()) / 1000;
+  if (!Number.isFinite(ts) || Math.abs(now - ts) > (opts.maxAgeSeconds ?? 600)) return false;
+  const message = [...params.entries()]
+    .filter(([k]) => k !== 'hmac' && k !== 'signature')
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('&');
+  return verifyHmacSha256(secret, message, hmac, 'hex');
+}

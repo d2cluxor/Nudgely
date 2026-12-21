@@ -49,3 +49,4 @@ export function contextForAccount(
       : { use: () => Promise.reject(new ProviderError('auth_expired', false, 'token_missing')) },
   };
 }
+export { ShopifyAdminClient, shopifyClient, type ShopInfo, type ShopifyOptions } from './shopify';
