@@ -59,6 +59,13 @@ const PAGES: PalettePage[] = [
   },
   {
     group: 'Go to',
+    label: 'Template library',
+    path: '/templates/library',
+    keywords: 'ready made premade examples festive diwali offers',
+    perms: ['templates.read'],
+  },
+  {
+    group: 'Go to',
     label: 'Inbox',
     path: '/inbox',
     keywords: 'replies chats whatsapp opt-outs',

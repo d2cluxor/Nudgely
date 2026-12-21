@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { can } from '@nudgely/core';
+import { TEMPLATE_LIBRARY } from '@nudgely/core/template-library';
 import { TEMPLATE_LANGUAGES } from '@nudgely/core/templates';
 import { listTemplates } from '@nudgely/db';
 import { createTemplateAction } from '@/app/template-actions';
@@ -9,9 +10,11 @@ import { TemplateStatusBadge } from '@/components/template-status';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
-import { TEMPLATE_STARTERS } from '@/lib/template-starters';
+import { WaTemplateBubble } from '@/components/wa-chat';
 
 export const metadata: Metadata = { title: 'Templates' };
+
+const FEATURED = ['cod_confirmation', 'cart_reminder', 'festive_diwali'];
 
 const dateFmt = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short' });
 const langLabel = (code: string) => TEMPLATE_LANGUAGES.find((l) => l.code === code)?.label ?? code;
@@ -87,29 +90,50 @@ export default async function TemplatesPage({ params }: { params: Promise<{ slug
 
         {canWrite ? (
           <>
-            <section aria-labelledby="starters-title">
-              <h2 id="starters-title" className="text-h3 font-semibold">
-                {templates.length ? 'Ready-made templates' : 'Start from a ready template'}
-              </h2>
-              <ul className="mt-3 grid gap-4 md:grid-cols-3">
-                {TEMPLATE_STARTERS.map((s) => {
+            <section aria-labelledby="starters-title" className="space-y-3">
+              <div className="flex flex-wrap items-end justify-between gap-2">
+                <div>
+                  <h2 id="starters-title" className="text-h3 font-semibold">
+                    Template library
+                  </h2>
+                  <p className="text-sm text-fg-muted">
+                    {TEMPLATE_LIBRARY.length} ready-made templates: sales, festive offers, cart
+                    recovery, order updates, COD, reviews, Hindi and more.
+                  </p>
+                </div>
+                <Link
+                  href={`/w/${slug}/templates/library`}
+                  className="inline-flex min-h-11 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-fg hover:bg-primary-hover"
+                >
+                  Browse the library
+                </Link>
+              </div>
+              <ul className="grid gap-4 md:grid-cols-3">
+                {FEATURED.map((key) => {
+                  const s = TEMPLATE_LIBRARY.find((t) => t.key === key)!;
                   const added = existing.has(`${s.draft.name}|${s.draft.language}`);
                   return (
                     <li
                       key={s.key}
-                      className="flex flex-col rounded-lg border border-border bg-surface p-4"
+                      className="flex flex-col overflow-hidden rounded-xl border border-border bg-surface"
                     >
-                      <h3 className="font-semibold">{s.title}</h3>
-                      <p className="mt-1 flex-1 text-sm text-fg-muted">{s.description}</p>
-                      <p className="mt-2 text-xs capitalize text-fg-subtle">
-                        {s.draft.category} · English
-                      </p>
-                      <div className="mt-3">
-                        {added ? (
-                          <span className="text-sm text-fg-muted">Already added</span>
-                        ) : (
-                          <StarterButton action={action} starter={s.key} label={`Use ${s.title}`} />
-                        )}
+                      <div className="wa-wall max-h-56 flex-1 overflow-hidden bg-wa-wall px-3 pt-1 pb-3">
+                        <WaTemplateBubble draft={s.draft} />
+                      </div>
+                      <div className="border-t border-border p-4">
+                        <h3 className="font-semibold">{s.title}</h3>
+                        <p className="mt-1 text-sm text-fg-muted">{s.description}</p>
+                        <div className="mt-3">
+                          {added ? (
+                            <span className="text-sm text-fg-muted">Already added</span>
+                          ) : (
+                            <StarterButton
+                              action={action}
+                              starter={s.key}
+                              label="Use this template"
+                            />
+                          )}
+                        </div>
                       </div>
                     </li>
                   );

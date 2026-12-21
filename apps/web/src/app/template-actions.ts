@@ -20,7 +20,8 @@ import {
 import { appPool } from '@/lib/db';
 import { accountContext } from '@/lib/whatsapp';
 import { requireMembership } from '@/lib/session';
-import { TEMPLATE_STARTERS } from '@/lib/template-starters';
+import { libraryDraft } from '@nudgely/core/template-library';
+import { linkBase } from '@/lib/links';
 import type { FormState } from './actions';
 
 function friendly(err: unknown): string | null {
@@ -41,18 +42,16 @@ export async function createTemplateAction(
   form: FormData,
 ): Promise<FormState> {
   const actor = await actorFor(slug);
-  const starter = TEMPLATE_STARTERS.find((s) => s.key === form.get('starter'));
-  const name = String(form.get('name') ?? '').trim() || starter?.draft.name || '';
-  const category = (starter?.draft.category ??
-    String(form.get('category') ?? '')) as TemplateCategory;
-  const language = starter?.draft.language ?? String(form.get('language') ?? 'en');
+  const draft = libraryDraft(String(form.get('starter') ?? ''), linkBase());
+  const name = String(form.get('name') ?? '').trim() || draft?.name || '';
+  const category = (draft?.category ?? String(form.get('category') ?? '')) as TemplateCategory;
+  const language = draft?.language ?? String(form.get('language') ?? 'en');
   if (!TEMPLATE_CATEGORIES.includes(category)) return { error: 'Choose a category.' };
   if (!TEMPLATE_LANGUAGES.some((l) => l.code === language)) return { error: 'Choose a language.' };
   let id: string;
   try {
     ({ id } = await createTemplate(appPool(), actor, { name, category, language }));
-    if (starter)
-      await saveTemplate(appPool(), actor, id, { ...starter.draft, name: starter.draft.name });
+    if (draft) await saveTemplate(appPool(), actor, id, { ...draft, name });
   } catch (err) {
     const msg = friendly(err);
     if (msg) return { error: msg };

@@ -4,7 +4,9 @@ import {
   Clock3,
   Copy,
   ExternalLink,
+  FileText,
   Flag,
+  ImageIcon,
   Lock,
   Megaphone,
   MousePointerClick,
@@ -15,7 +17,12 @@ import {
   Zap,
   type LucideIcon,
 } from 'lucide-react';
-import { formatWhatsApp, type TextToken } from '@nudgely/core/templates';
+import {
+  fillVariables,
+  formatWhatsApp,
+  type TemplateDraft,
+  type TextToken,
+} from '@nudgely/core/templates';
 import type { TimelineItem } from '@nudgely/db';
 
 /**
@@ -560,5 +567,50 @@ export function WaConversation({
       </WaNote>
       {out.length ? out : empty}
     </div>
+  );
+}
+
+/** A template draft as the customer would see it, with sample values filled in. */
+export function WaTemplateBubble({
+  draft,
+  time = '10:42 am',
+}: {
+  draft: TemplateDraft;
+  time?: string;
+}) {
+  const h = draft.header;
+  const media =
+    h.type === 'image' || h.type === 'video' || h.type === 'document' ? (
+      <div className="flex aspect-[1.9] items-center justify-center rounded-md bg-black/5 text-wa-meta dark:bg-white/10">
+        {h.type === 'document' ? (
+          <FileText aria-hidden className="size-8" />
+        ) : h.type === 'video' ? (
+          <Play aria-hidden className="size-8" />
+        ) : (
+          <ImageIcon aria-hidden className="size-8" />
+        )}
+      </div>
+    ) : undefined;
+  const buttons: WaButton[] = draft.buttons.map((b) =>
+    b.type === 'quick_reply'
+      ? { text: b.text, kind: 'reply' }
+      : b.type === 'url'
+        ? { text: b.text, kind: 'url' }
+        : b.type === 'phone'
+          ? { text: b.text, kind: 'phone' }
+          : { text: 'Copy code', kind: 'copy' },
+  );
+  return (
+    <WaBubble side="in" time={time} media={media} buttons={buttons}>
+      {h.type === 'text' && h.text ? (
+        <div className="mb-1 font-semibold">
+          <WaText tokens={formatWhatsApp(fillVariables(h.text, 'header', draft, 'samples'))} />
+        </div>
+      ) : null}
+      <WaText tokens={formatWhatsApp(fillVariables(draft.body, 'body', draft, 'samples'))} />
+      {draft.footer ? (
+        <div className="mt-1 text-[0.8125rem] text-wa-meta">{draft.footer}</div>
+      ) : null}
+    </WaBubble>
   );
 }
