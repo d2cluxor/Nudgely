@@ -151,6 +151,8 @@ export function summarise(action: string, before: Record<string, unknown> | null
       return `Journey “${a.name}” turned on`;
     case 'journey.paused':
       return `Journey “${a.name}” paused`;
+    case 'journey.playbook_updated':
+      return `Journey “${a.name}” updated to playbook version ${a.to_version ?? ''}`;
     case 'keyword.added':
       return `Keyword “${a.pattern}” added (${String(a.action).replace(/_/g, ' ')})`;
     case 'keyword.removed':

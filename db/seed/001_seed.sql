@@ -1427,7 +1427,14 @@ values
  '[{"key": "order_cancelled", "channel": "whatsapp"}]'::jsonb)
 on conflict (key) do update set name = excluded.name, description = excluded.description,
   default_definition = excluded.default_definition, required_templates = excluded.required_templates,
-  trigger_type = excluded.trigger_type, version = playbooks.version + 1;
+  trigger_type = excluded.trigger_type,
+  -- a new version only when what the playbook does changes (re-running the seed is not an update)
+  version = playbooks.version + case
+    when playbooks.default_definition is distinct from excluded.default_definition
+      or playbooks.trigger_type is distinct from excluded.trigger_type then 1 else 0 end,
+  updated_at = case
+    when playbooks.default_definition is distinct from excluded.default_definition
+      or playbooks.trigger_type is distinct from excluded.trigger_type then now() else playbooks.updated_at end;
 
 -- guard: every node type used by a playbook must be a known doc 08 node type
 do $$

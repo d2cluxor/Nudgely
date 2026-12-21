@@ -449,3 +449,63 @@ export function PlaybookSetupForm({
     </form>
   );
 }
+
+/** Apply a newer playbook version; asks for a template for each message the update adds. */
+export function PlaybookUpdateForm({
+  action,
+  needs,
+  templates,
+  live,
+}: {
+  action: Action;
+  needs: Array<{ key: string; label: string; suggestedTemplateId: string | null }>;
+  templates: Array<TemplateView & { id: string }>;
+  live: boolean;
+}) {
+  const [state, formAction, pending] = useActionState(action, {});
+  const v = state.values ?? {};
+  return (
+    <form
+      action={formAction}
+      className="space-y-3"
+      onSubmit={(e) => {
+        if (
+          live &&
+          !window.confirm(
+            'Apply the update now? People who start the journey from now on get the new version. People already in it finish on the version they started.',
+          )
+        )
+          e.preventDefault();
+      }}
+    >
+      {needs.map((s) => (
+        <div key={s.key}>
+          <label htmlFor={`up-${s.key}`} className="block text-sm font-medium">
+            Template for the new step “{s.label}”
+          </label>
+          <select
+            id={`up-${s.key}`}
+            name={`tpl:${s.key}`}
+            defaultValue={v[`tpl:${s.key}`] ?? s.suggestedTemplateId ?? ''}
+            className={`${inputCls} max-w-md`}
+          >
+            <option value="">Choose a template…</option>
+            {templates.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name} ({t.language}, {STATUS_WORD[t.status] ?? t.status})
+              </option>
+            ))}
+          </select>
+        </div>
+      ))}
+      <button
+        type="submit"
+        disabled={pending}
+        className="min-h-11 rounded-md bg-primary px-4 font-semibold text-primary-fg hover:bg-primary-hover disabled:opacity-60"
+      >
+        {pending ? 'Updating…' : 'Apply update'}
+      </button>
+      <ErrorText state={state} />
+    </form>
+  );
+}

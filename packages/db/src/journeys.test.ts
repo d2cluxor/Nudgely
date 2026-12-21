@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { LocalKeyProvider } from '@nudgely/crypto';
+import type { JourneyDefinition } from '@nudgely/core';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   IdentityHasher,
@@ -14,6 +15,7 @@ import {
   createTemplate,
   createWorkspace,
   dispatchDomainEvents,
+  applyPlaybookUpdate,
   getJourney,
   installPlaybook,
   listJourneys,
@@ -842,5 +844,76 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     );
     expect(skip!.outcome).toBe('skipped_product_unavailable');
     await setJourneyStatus(pool, as(), journeys.browse, 'paused');
+  });
+
+  it('offers a newer playbook version with what it changes, and applies it only when asked', async () => {
+    const def = async (id: string) =>
+      (await q<{ id: string; version: number; definition: JourneyDefinition; published_at: Date | null }>(
+        `select id, version, definition, published_at from journey_versions where workspace_id = $1 and journey_id = $2 order by version desc limit 1`,
+        [id],
+      ))[0]!;
+    const bump = () => pool.query(`update playbooks set version = version + 1 where key = 'browse_abandonment' returning version`);
+    const restore = await pool.query<{ version: number }>(`select version from playbooks where key = 'browse_abandonment'`);
+    try {
+      await pool.query(`update journeys set status = 'archived' where id = $1`, [journeys.browse]);
+      const id = await installPlaybook(pool, as(), 'browse_abandonment', { templates });
+      expect((await getJourney(pool, as(), id))!.update).toBeNull();
+
+      // Pretend the journey came from an older playbook: a 2-hour wait and no message step.
+      const v1 = await def(id);
+      const old = structuredClone(v1.definition);
+      old.nodes = old.nodes.filter((n) => n.id !== 'n_send');
+      old.nodes.find((n) => n.id === 'n_wait')!.config.duration = 'PT2H';
+      old.edges = old.edges.filter((e) => e.from !== 'n_send' && e.to !== 'n_send').concat({ from: 'n_wait', to: 'n_exit' });
+      await pool.query(`update journey_versions set definition = $2 where id = $1`, [v1.id, JSON.stringify(old)]);
+      expect((await getJourney(pool, as(), id))!.update).toBeNull(); // same playbook version: nothing offered
+      const { rows } = await bump();
+
+      const offer = (await getJourney(pool, as(), id))!.update!;
+      expect(offer).toMatchObject({ fromVersion: rows[0]!.version - 1, toVersion: rows[0]!.version });
+      expect(offer.changes).toEqual([
+        '“Wait” waits 1 hour instead of 2 hours.',
+        'Adds a step: “Still thinking about it?” (Send WhatsApp).',
+      ]);
+      expect(offer.needs).toEqual([{ key: 'browse_reminder', label: 'Still thinking about it?', suggestedTemplateId: templates.browse_reminder }]);
+      expect((await getJourney(pool, as('analyst'), id))!.update).toBeNull();
+      expect((await listJourneys(pool, as())).find((j) => j.id === id)!.updateAvailable).toBe(true);
+
+      // Nothing changes until someone applies it, and a new message needs its template.
+      expect((await def(id)).version).toBe(1);
+      await expect(applyPlaybookUpdate(pool, as('analyst'), id, {})).rejects.toThrow();
+      await expect(applyPlaybookUpdate(pool, as(), id, {})).rejects.toMatchObject({ code: 'invalid' });
+      expect(await applyPlaybookUpdate(pool, as('marketer'), id, { browse_reminder: templates.browse_reminder! })).toEqual({ version: 2 });
+      const v2 = await def(id);
+      expect(v2.definition).toEqual(v1.definition);
+      expect(v2.published_at).toBeNull(); // a draft journey stays a draft
+      const after = (await getJourney(pool, as(), id))!;
+      expect(after.update).toBeNull();
+      expect(after.steps.map((x) => x.id)).toEqual(['n_wait', 'n_send', 'n_exit']);
+      await expect(applyPlaybookUpdate(pool, as(), id, {})).rejects.toMatchObject({ code: 'not_found' });
+      const [audit] = await q<{ after: Record<string, unknown> }>(
+        `select after from audit_logs where workspace_id = $1 and action = 'journey.playbook_updated' and target_id = $2`,
+        [id],
+      );
+      expect(audit!.after).toMatchObject({ from_version: offer.fromVersion, to_version: offer.toVersion });
+
+      // A journey that is on goes live with the update at once; people already in it stay on theirs.
+      await setJourneyStatus(pool, as(), id, 'active');
+      const live = await def(id);
+      const older = structuredClone(live.definition);
+      older.nodes.find((n) => n.id === 'n_send')!.config.max_delay = 'PT6H';
+      await pool.query(`update journey_versions set definition = $2 where id = $1`, [live.id, JSON.stringify(older)]);
+      await bump();
+      expect((await getJourney(pool, as(), id))!.update!.changes).toEqual(['“Still thinking about it?” is skipped when it would go out more than 12 hours late (was 6 hours).']);
+      await applyPlaybookUpdate(pool, as(), id);
+      const v3 = await def(id);
+      expect(v3.version).toBe(3);
+      expect(v3.published_at).not.toBeNull();
+      const [j] = await q<{ active_version_id: string; status: string }>(`select active_version_id, status from journeys where workspace_id = $1 and id = $2`, [id]);
+      expect(j).toMatchObject({ active_version_id: v3.id, status: 'active' });
+      await setJourneyStatus(pool, as(), id, 'paused');
+    } finally {
+      await pool.query(`update playbooks set version = $1 where key = 'browse_abandonment'`, [restore.rows[0]!.version]);
+    }
   });
 });

@@ -88,6 +88,11 @@ export default async function JourneysPage({ params }: { params: Promise<{ slug:
                         {j.name}
                       </Link>
                       <p className="text-xs text-fg-muted">When: {j.trigger}</p>
+                      {j.updateAvailable ? (
+                        <p className="mt-1 text-xs font-medium text-info">
+                          Playbook update available
+                        </p>
+                      ) : null}
                     </td>
                     <td className="py-2 pr-4">
                       <JourneyStatusBadge status={j.status} />

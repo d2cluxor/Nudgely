@@ -4,13 +4,18 @@ import { notFound } from 'next/navigation';
 import { can } from '@nudgely/core';
 import { describePrepaidDiscount, exitLabel, getJourney, skipLabel } from '@nudgely/db';
 import {
+  applyPlaybookUpdateAction,
   setJourneyStatusAction,
   setPrepaidDiscountAction,
   setWelcomeCodeAction,
 } from '@/app/journey-actions';
 import { AutoRefresh } from '@/components/campaign-forms';
 import { ActionButton } from '@/components/forms';
-import { PrepaidDiscountForm, WelcomeCodeForm } from '@/components/journey-forms';
+import {
+  PlaybookUpdateForm,
+  PrepaidDiscountForm,
+  WelcomeCodeForm,
+} from '@/components/journey-forms';
 import { EnrollmentStatusBadge, JourneyStatusBadge } from '@/components/journey-status';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
@@ -91,6 +96,33 @@ export default async function JourneyPage({
             ) : null}
           </div>
         </section>
+
+        {j.update && (j.status !== 'active' || canPublish) ? (
+          <section
+            aria-labelledby="update-title"
+            className="rounded-lg border border-info bg-info-bg p-5"
+          >
+            <h2 id="update-title" className="font-semibold">
+              A newer version of this playbook is available
+            </h2>
+            <p className="mt-1 text-sm text-fg-muted">
+              We improved the playbook this journey came from. Nothing changes until you apply it;
+              your templates and setup choices are kept.
+            </p>
+            <h3 className="mt-3 text-sm font-medium">What changes</h3>
+            <ul className="mt-1 mb-4 list-disc space-y-1 pl-5 text-sm">
+              {j.update.changes.map((c) => (
+                <li key={c}>{c}</li>
+              ))}
+            </ul>
+            <PlaybookUpdateForm
+              action={applyPlaybookUpdateAction.bind(null, slug, j.id)}
+              needs={j.update.needs}
+              templates={j.update.templates}
+              live={j.status === 'active'}
+            />
+          </section>
+        ) : null}
 
         {j.problems.length && j.status !== 'active' ? (
           <section

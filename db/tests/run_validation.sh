@@ -11,7 +11,11 @@ $P -c "drop database if exists platform_test" -c "create database platform_test"
 echo "--- pass 1: apply migrations + seed (fresh database)"
 for f in migrations/0*.sql seed/001_seed.sql; do $P -d platform_test -f "$f" >/dev/null && echo "OK $f"; done
 echo "--- pass 2: re-apply all files (idempotency)"
+V1=$($P -d platform_test -At -c "select string_agg(key || '=' || version, ',' order by key) from playbooks")
 for f in migrations/0*.sql seed/001_seed.sql; do $P -d platform_test -f "$f" >/dev/null && echo "OK (re-run) $f"; done
+V2=$($P -d platform_test -At -c "select string_agg(key || '=' || version, ',' order by key) from playbooks")
+if [ "$V1" != "$V2" ]; then echo "FAIL: re-running the seed changed playbook versions ($V1 -> $V2)"; exit 1; fi
+echo "OK playbook versions unchanged by re-run"
 echo "--- stats"
 $P -d platform_test -At <<'SQL'
 select 'base tables (excl. partitions): ' || count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind in ('r','p') and not c.relispartition;

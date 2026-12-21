@@ -598,3 +598,103 @@ export function formatInr(amount: unknown): string {
   if (n == null) return '';
   return `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 2, minimumFractionDigits: Number.isInteger(n) ? 0 : 2 })}`;
 }
+
+// ---------------------------------------------------------------------------
+// Playbook updates (FR-PBK-008)
+// ---------------------------------------------------------------------------
+const stable = (v: unknown): string =>
+  JSON.stringify(v, (_k, x: unknown) =>
+    x && typeof x === 'object' && !Array.isArray(x)
+      ? Object.fromEntries(
+          Object.entries(x as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)),
+        )
+      : x,
+  ) ?? 'null';
+
+const stepName = (n: JourneyNode) => `“${n.label ?? NODE_TYPE_LABELS[n.type] ?? n.id}”`;
+const edgeKey = (e: JourneyEdge) => `${e.from}>${e.port ?? ''}>${e.to}`;
+
+/**
+ * What an update would change, in plain words, comparing the journey as it runs now with the
+ * journey the new playbook version would give (built with the same setup choices). Empty when
+ * nothing that affects people changes.
+ */
+export function definitionChanges(before: JourneyDefinition, after: JourneyDefinition): string[] {
+  const out: string[] = [];
+  const old = new Map(before.nodes.map((n) => [n.id, n]));
+  const now = new Map(after.nodes.map((n) => [n.id, n]));
+  for (const n of orderedNodes(after)) {
+    const o = old.get(n.id);
+    if (!o) {
+      out.push(`Adds a step: ${stepName(n)} (${NODE_TYPE_LABELS[n.type] ?? n.type}).`);
+      continue;
+    }
+    if (o.type !== n.type) {
+      out.push(`${stepName(o)} becomes ${stepName(n)} (${NODE_TYPE_LABELS[n.type] ?? n.type}).`);
+      continue;
+    }
+    const said: string[] = [];
+    if ((o.label ?? '') !== (n.label ?? '')) said.push(`is renamed ${stepName(n)}`);
+    const oc = { ...o.config };
+    const nc = { ...n.config };
+    for (const key of ['duration', 'timeout']) {
+      if (oc[key] !== nc[key] && parseDuration(nc[key]) != null)
+        said.push(
+          key === 'duration'
+            ? `waits ${describeDuration(nc[key])} instead of ${describeDuration(oc[key])}`
+            : `gives up after ${describeDuration(nc[key])} instead of ${describeDuration(oc[key])}`,
+        );
+      delete oc[key];
+      delete nc[key];
+    }
+    if (
+      oc.template_key !== nc.template_key ||
+      oc.template_id !== nc.template_id ||
+      oc.session_text !== nc.session_text
+    )
+      said.push('sends a different message');
+    for (const key of ['template_key', 'template_id', 'session_text']) {
+      delete oc[key];
+      delete nc[key];
+    }
+    if (oc.max_delay !== nc.max_delay && parseDuration(nc.max_delay) != null)
+      said.push(
+        `is skipped when it would go out more than ${describeDuration(nc.max_delay)} late${
+          parseDuration(oc.max_delay) != null ? ` (was ${describeDuration(oc.max_delay)})` : ''
+        }`,
+      );
+    delete oc.max_delay;
+    delete nc.max_delay;
+    if (stable(oc) !== stable(nc)) said.push('works differently');
+    if (said.length) out.push(`${stepName(o)} ${said.join(', ')}.`);
+  }
+  for (const o of orderedNodes(before))
+    if (!now.has(o.id)) out.push(`Removes the step ${stepName(o)}.`);
+  const surviving = (e: JourneyEdge) =>
+    (old.has(e.from) || e.from === TRIGGER_NODE) &&
+    old.has(e.to) &&
+    now.has(e.to) &&
+    (now.has(e.from) || e.from === TRIGGER_NODE);
+  const oe = new Set(before.edges.filter(surviving).map(edgeKey));
+  const ne = new Set(after.edges.filter(surviving).map(edgeKey));
+  const sameSteps =
+    before.nodes.length === after.nodes.length && after.nodes.every((n) => old.has(n.id));
+  // With steps added or removed, the new wiring is already explained by those lines.
+  if (sameSteps && (oe.size !== ne.size || [...oe].some((k) => !ne.has(k))))
+    out.push('Changes the order of the steps.');
+  if (stable(before.trigger.filters ?? null) !== stable(after.trigger.filters ?? null))
+    out.push(
+      `Changes who starts it: ${describeRules(after.trigger.filters) || 'everyone the trigger fires for'}.`,
+    );
+  if (stable(before.goals ?? []) !== stable(after.goals ?? []))
+    out.push('Changes when people leave early.');
+  if (stable(before.entry ?? null) !== stable(after.entry ?? null))
+    out.push('Changes who can be reached.');
+  if (stable(before.reentry ?? null) !== stable(after.reentry ?? null))
+    out.push('Changes how often someone can go through it again.');
+  if (stable(before.settings ?? null) !== stable(after.settings ?? null))
+    out.push(
+      'Changes its sending rules (quiet hours, message limits or how long someone can stay in it).',
+    );
+  return out;
+}

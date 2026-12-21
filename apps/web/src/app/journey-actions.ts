@@ -7,6 +7,7 @@ import { whatsAppProviderFor } from '@nudgely/adapters';
 import {
   JourneyError,
   TemplateError,
+  applyPlaybookUpdate,
   createStarterTemplates,
   setPrepaidDiscount,
   setWelcomeCode,
@@ -185,4 +186,36 @@ export async function setJourneyStatusAction(
   revalidatePath(`/w/${slug}/journeys`);
   revalidatePath(`/w/${slug}/journeys/${id}`);
   return { ok: true };
+}
+
+/** Apply the newer playbook version to this journey (FR-PBK-008), with templates for new messages. */
+export async function applyPlaybookUpdateAction(
+  slug: string,
+  journeyId: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const templates: Record<string, string> = {};
+  const values: Record<string, string> = {};
+  for (const [k, v] of form.entries())
+    if (k.startsWith('tpl:') && typeof v === 'string') {
+      values[k] = v;
+      if (v) templates[k.slice(4)] = v;
+    }
+  let version: number;
+  try {
+    ({ version } = await applyPlaybookUpdate(
+      appPool(),
+      await actorFor(slug),
+      journeyId,
+      templates,
+    ));
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg, values };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/journeys/${journeyId}`);
+  revalidatePath(`/w/${slug}/journeys`);
+  return { ok: true, values: { result: `Updated. The journey is now on version ${version}.` } };
 }

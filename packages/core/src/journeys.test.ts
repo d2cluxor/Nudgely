@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { BROADCAST_SOURCES, buildSendComponents } from './campaigns';
 import {
+  definitionChanges,
   describeDuration,
   evaluateRules,
   formatButtonPayload,
@@ -325,5 +326,71 @@ describe('orderedNodes', () => {
       ],
     } as unknown as JourneyDefinition;
     expect(orderedNodes(def).map((n) => n.id)).toEqual(['a', 'check', 'no', 'tag', 'end', 'yes']);
+  });
+});
+
+describe('playbook update changes', () => {
+  const base = (): JourneyDefinition =>
+    ({
+      schema_version: '1.0',
+      trigger: { type: 'order_created' },
+      goals: [{ id: 'g', type: 'order_created' }],
+      nodes: [
+        { id: 'w', type: 'wait_delay', config: { duration: 'PT1H' } },
+        {
+          id: 's',
+          type: 'send_whatsapp',
+          label: 'Reminder',
+          config: { template_key: 'a', template_id: 't1' },
+        },
+        { id: 'x', type: 'exit', config: {} },
+      ],
+      edges: [
+        { from: 'trigger', to: 'w' },
+        { from: 'w', to: 's' },
+        { from: 's', to: 'x' },
+      ],
+    }) as unknown as JourneyDefinition;
+
+  it('says nothing when only key order differs', () => {
+    const after = base();
+    after.nodes[1]!.config = { template_id: 't1', template_key: 'a' };
+    expect(definitionChanges(base(), after)).toEqual([]);
+  });
+
+  it('notices steps that swap places', () => {
+    const after = base();
+    after.edges = [
+      { from: 'trigger', to: 's' },
+      { from: 's', to: 'w' },
+      { from: 'w', to: 'x' },
+    ];
+    expect(definitionChanges(base(), after)).toEqual(['Changes the order of the steps.']);
+  });
+
+  it('describes renamed, re-timed, removed and re-filtered steps in plain words', () => {
+    const after = base();
+    after.nodes[0]!.config.duration = 'P1D';
+    after.nodes[1]!.label = 'Last call';
+    after.nodes[1]!.config.template_key = 'b';
+    after.nodes = after.nodes.filter((n) => n.id !== 'x');
+    after.edges = after.edges.filter((e) => e.to !== 'x');
+    after.trigger.filters = {
+      op: 'and',
+      rules: [{ field: 'order.total', operator: 'gte', value: 500 }],
+    };
+    after.goals = [];
+    after.settings = { respect_quiet_hours: false };
+    const out = definitionChanges(base(), after);
+    expect(out.slice(0, 3)).toEqual([
+      '“Wait” waits 1 day instead of 1 hour.',
+      '“Reminder” is renamed “Last call”, sends a different message.',
+      'Removes the step “Finish”.',
+    ]);
+    expect(out[3]).toMatch(/^Changes who starts it: /);
+    expect(out.slice(4)).toEqual([
+      'Changes when people leave early.',
+      'Changes its sending rules (quiet hours, message limits or how long someone can stay in it).',
+    ]);
   });
 });

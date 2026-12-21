@@ -6,8 +6,10 @@ import {
   PASS_THROUGH_NODE_TYPES,
   TRIGGER_LABELS,
   assertCan,
+  can,
   buildSendComponents,
   consentAllows,
+  definitionChanges,
   describeDuration,
   describeRules,
   evaluateRules,
@@ -275,8 +277,8 @@ const BUTTON_LABELS: Record<string, string> = { confirm: 'Confirm', cancel: 'Can
 
 async function loadPlaybook(db: Queryable, key: string) {
   if (!(INSTALLABLE_PLAYBOOKS as readonly string[]).includes(key)) throw new JourneyError('not_found', 'Playbook not found.');
-  const r = await db.query<{ key: string; name: string; description: string; trigger_type: string; default_definition: JourneyDefinition }>(
-    `select key, name, description, trigger_type, default_definition from playbooks where key = $1 and is_active`,
+  const r = await db.query<{ key: string; name: string; description: string; trigger_type: string; default_definition: JourneyDefinition; version: number }>(
+    `select key, name, description, trigger_type, default_definition, version from playbooks where key = $1 and is_active`,
     [key],
   );
   const p = r.rows[0];
@@ -741,6 +743,62 @@ function keepPrepaidVariant(def: JourneyDefinition, keep: 'offer' | 'plain') {
   for (const n of def.nodes) delete n.config.prepaid_variant;
 }
 
+/**
+ * The journey a playbook gives for these setup choices. Shared by setup and by playbook updates,
+ * so an update is built exactly as a fresh setup with the same answers would be.
+ */
+async function buildFromPlaybook(
+  db: Queryable,
+  p: { trigger_type: string; default_definition: JourneyDefinition },
+  input: InstallInput,
+  allowMissing = false,
+): Promise<{ def: JourneyDefinition; welcomeCode: string | null; prepaid: PrepaidDiscount | null }> {
+  const def = structuredClone(p.default_definition);
+  const options = await templateOptions(db);
+  let welcomeCode: string | null = null;
+  let prepaid: PrepaidDiscount | null = null;
+  if (def.nodes.some((n) => n.config.code_template_key || n.config.variant)) {
+    if (input.messages === 1) dropSteps(def, (n) => n.config.variant === 'three');
+    const code = cleanWelcomeCode(input.welcomeCode);
+    for (const n of def.nodes) {
+      if (code && typeof n.config.code_template_key === 'string') {
+        n.config.template_key = n.config.code_template_key;
+        n.config.uses_welcome_code = true;
+      }
+      delete n.config.code_template_key;
+      delete n.config.variant;
+    }
+    welcomeCode = code;
+    if (input.continueAfterOrder) def.goals = [];
+  }
+  if (def.nodes.some(isPaymentLinkStep)) {
+    const discount = cleanPrepaidDiscount(input.prepaid);
+    keepPrepaidVariant(def, discount.kind === 'none' ? 'plain' : 'offer');
+    prepaid = discount;
+  }
+  for (const n of def.nodes) {
+    if (n.type !== 'send_whatsapp') continue;
+    const tk = String(n.config.template_key ?? '');
+    if (tk.startsWith('session:')) {
+      const text = (input.sessionTexts?.[tk] ?? DEFAULT_SESSION_TEXT[tk] ?? '').trim();
+      if (!text || text.length > 1000) throw new JourneyError('invalid', `Write the message for "${n.label ?? n.id}" (up to 1,000 characters).`);
+      n.config.session_text = text;
+    } else {
+      const id = input.templates[tk];
+      if (allowMissing && id === undefined) continue;
+      if (!isUuid(id) || !options.some((o) => o.id === id))
+        throw new JourneyError('invalid', `Choose a WhatsApp template for "${n.label ?? SESSION_LABELS[tk] ?? n.id}".`);
+      n.config.template_id = id;
+    }
+  }
+  if (p.trigger_type === 'marketing_consent_granted' && !input.includeImported) {
+    // Importing an old list must not set off a welcome blast (AC-11D-03).
+    const skip = { field: 'event.source', operator: 'not_in' as const, value: IMPORT_CONSENT_SOURCES };
+    def.trigger.filters = def.trigger.filters?.rules?.length ? { op: 'and', rules: [def.trigger.filters, skip] } : { op: 'and', rules: [skip] };
+  }
+  return { def, welcomeCode, prepaid };
+}
+
 export async function installPlaybook(pool: Pool, actor: Actor, key: string, input: InstallInput): Promise<string> {
   assertCan(actor.role, 'playbooks.install');
   assertCan(actor.role, 'journeys.write');
@@ -748,51 +806,14 @@ export async function installPlaybook(pool: Pool, actor: Actor, key: string, inp
     const p = await loadPlaybook(db, key);
     const existing = await db.query(`select 1 from journeys where playbook_key = $1 and status <> 'archived'`, [key]);
     if (existing.rowCount) throw new JourneyError('exists', 'This playbook is already set up. Open it from the journeys list.');
-    const def = structuredClone(p.default_definition);
-    const options = await templateOptions(db);
-    if (def.nodes.some((n) => n.config.code_template_key || n.config.variant)) {
-      if (input.messages === 1) dropSteps(def, (n) => n.config.variant === 'three');
-      const code = cleanWelcomeCode(input.welcomeCode);
-      for (const n of def.nodes) {
-        if (code && typeof n.config.code_template_key === 'string') {
-          n.config.template_key = n.config.code_template_key;
-          n.config.uses_welcome_code = true;
-        }
-        delete n.config.code_template_key;
-        delete n.config.variant;
-      }
-      if (code) await saveWelcomeCode(db, actor, code);
-      if (input.continueAfterOrder) def.goals = [];
-    }
-    if (def.nodes.some(isPaymentLinkStep)) {
-      const discount = cleanPrepaidDiscount(input.prepaid);
-      keepPrepaidVariant(def, discount.kind === 'none' ? 'plain' : 'offer');
-      await savePrepaidDiscount(db, actor, discount);
-    }
-    for (const n of def.nodes) {
-      if (n.type !== 'send_whatsapp') continue;
-      const tk = String(n.config.template_key ?? '');
-      if (tk.startsWith('session:')) {
-        const text = (input.sessionTexts?.[tk] ?? DEFAULT_SESSION_TEXT[tk] ?? '').trim();
-        if (!text || text.length > 1000) throw new JourneyError('invalid', `Write the message for "${n.label ?? n.id}" (up to 1,000 characters).`);
-        n.config.session_text = text;
-      } else {
-        const id = input.templates[tk];
-        if (!isUuid(id) || !options.some((o) => o.id === id))
-          throw new JourneyError('invalid', `Choose a WhatsApp template for "${n.label ?? SESSION_LABELS[tk] ?? n.id}".`);
-        n.config.template_id = id;
-      }
-    }
-    if (p.trigger_type === 'marketing_consent_granted' && !input.includeImported) {
-      // Importing an old list must not set off a welcome blast (AC-11D-03).
-      const skip = { field: 'event.source', operator: 'not_in' as const, value: IMPORT_CONSENT_SOURCES };
-      def.trigger.filters = def.trigger.filters?.rules?.length ? { op: 'and', rules: [def.trigger.filters, skip] } : { op: 'and', rules: [skip] };
-    }
+    const { def, welcomeCode, prepaid } = await buildFromPlaybook(db, p, input);
+    if (welcomeCode) await saveWelcomeCode(db, actor, welcomeCode);
+    if (prepaid) await savePrepaidDiscount(db, actor, prepaid);
     const name = (input.name ?? p.name).trim().replace(/\s+/g, ' ').slice(0, 120) || p.name;
     const j = await db.query<{ id: string }>(
-      `insert into journeys (workspace_id, name, status, trigger_type, trigger_filter, playbook_key, reentry_policy, created_by, install_notes)
-       values ($1, $2, 'draft', $3, $4, $5, $6, $7, $8) returning id`,
-      [actor.workspaceId, name, p.trigger_type, def.trigger.filters ?? {}, key, def.reentry ?? {}, actor.userId, installNotes(def)],
+      `insert into journeys (workspace_id, name, status, trigger_type, trigger_filter, playbook_key, playbook_version, reentry_policy, created_by, install_notes)
+       values ($1, $2, 'draft', $3, $4, $5, $6, $7, $8, $9) returning id`,
+      [actor.workspaceId, name, p.trigger_type, def.trigger.filters ?? {}, key, p.version, def.reentry ?? {}, actor.userId, installNotes(def)],
     );
     const id = j.rows[0]!.id;
     const body = JSON.stringify(def);
@@ -838,6 +859,148 @@ export async function setPrepaidDiscount(pool: Pool, actor: Actor, raw: Partial<
       );
     await savePrepaidDiscount(db, actor, d);
     return d;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Playbook updates (FR-PBK-008): offered on the journey page, applied only when asked
+// ---------------------------------------------------------------------------
+export interface PlaybookUpdate {
+  fromVersion: number;
+  toVersion: number;
+  /** What changes for people who start after the update, in plain words. */
+  changes: string[];
+  /** Messages the new version adds, which need a template before the update can be applied. */
+  needs: Array<{ key: string; label: string; suggestedTemplateId: string | null }>;
+  templates: TemplateOption[];
+}
+
+/** The setup answers a journey was installed with, read back from its definition. */
+async function choicesFrom(db: Queryable, current: JourneyDefinition, fresh: JourneyDefinition): Promise<InstallInput> {
+  const templates: Record<string, string> = {};
+  const sessionTexts: Record<string, string> = {};
+  for (const n of current.nodes) {
+    if (n.type !== 'send_whatsapp') continue;
+    const tk = String(n.config.template_key ?? '');
+    if (typeof n.config.session_text === 'string') sessionTexts[tk] = n.config.session_text;
+    else if (isUuid(n.config.template_id)) templates[tk] = n.config.template_id;
+  }
+  const ids = new Set(current.nodes.map((n) => n.id));
+  const three = fresh.nodes.filter((n) => n.config.variant === 'three');
+  const hasRule = (g: unknown): boolean =>
+    !!g && typeof g === 'object' &&
+    (((g as { field?: string }).field === 'event.source' && (g as { operator?: string }).operator === 'not_in') ||
+      ((g as { rules?: unknown[] }).rules ?? []).some(hasRule));
+  const usesCode = current.nodes.some((n) => n.config.uses_welcome_code);
+  return {
+    templates,
+    sessionTexts,
+    messages: three.length && three.every((n) => !ids.has(n.id)) ? 1 : 3,
+    welcomeCode: usesCode
+      ? ((await db.query<{ welcome_code: string | null }>(`select welcome_code from workspace_settings limit 1`)).rows[0]?.welcome_code ?? null)
+      : null,
+    continueAfterOrder: !(current.goals ?? []).length && !!(fresh.goals ?? []).length,
+    includeImported: !hasRule(current.trigger.filters),
+    prepaid: fresh.nodes.some(isPaymentLinkStep) ? await savedPrepaidDiscount(db) : undefined,
+  };
+}
+
+interface UpdatePlan {
+  journey: { id: string; name: string; status: JourneyStatus; playbook_key: string; playbook_version: number };
+  playbook: Awaited<ReturnType<typeof loadPlaybook>>;
+  current: { id: string; definition: JourneyDefinition; version: number };
+  input: InstallInput;
+  next: JourneyDefinition;
+  changes: string[];
+  missing: string[];
+}
+
+async function planUpdate(db: Queryable, journeyId: string, extraTemplates: Record<string, string> = {}, lock = false): Promise<UpdatePlan | null> {
+  const j = await db.query<UpdatePlan['journey']>(
+    `select id, name, status, playbook_key, playbook_version from journeys
+      where id = $1 and status <> 'archived' and playbook_key is not null and playbook_version is not null${lock ? ' for update' : ''}`,
+    [journeyId],
+  );
+  const journey = j.rows[0];
+  if (!journey || !(INSTALLABLE_PLAYBOOKS as readonly string[]).includes(journey.playbook_key)) return null;
+  const playbook = await loadPlaybook(db, journey.playbook_key).catch(() => null);
+  if (!playbook || playbook.version <= journey.playbook_version) return null;
+  const current = await latestVersion(db, journeyId);
+  if (!current) return null;
+  const chosen = await choicesFrom(db, current.definition, playbook.default_definition);
+  const input = { ...chosen, templates: { ...chosen.templates, ...extraTemplates } };
+  const { def: next } = await buildFromPlaybook(db, playbook, input, true);
+  const missing = [
+    ...new Set(
+      next.nodes
+        .filter((n) => n.type === 'send_whatsapp' && !n.config.session_text && !isUuid(n.config.template_id))
+        .map((n) => String(n.config.template_key ?? '')),
+    ),
+  ];
+  return { journey, playbook, current, input, next, changes: definitionChanges(current.definition, next), missing };
+}
+
+async function updateOffer(db: Queryable, journeyId: string): Promise<PlaybookUpdate | null> {
+  const plan = await planUpdate(db, journeyId);
+  if (!plan || !plan.changes.length) return null;
+  const templates = await templateOptions(db);
+  const labels = new Map(slotsOf(plan.playbook.default_definition).map((s) => [s.key, s.stepLabel]));
+  return {
+    fromVersion: plan.journey.playbook_version,
+    toVersion: plan.playbook.version,
+    changes: plan.changes,
+    needs: plan.missing.map((key) => ({
+      key,
+      label: labels.get(key) ?? key,
+      suggestedTemplateId: templates.find((t) => t.name === key)?.id ?? null,
+    })),
+    templates,
+  };
+}
+
+/**
+ * Apply the newer playbook version to a journey, keeping its setup answers. People already in
+ * the journey finish on the version they started on; people who start afterwards get the new
+ * one. A journey that is on goes live with the update straight away, so the update must pass the
+ * same checks as turning it on.
+ */
+export async function applyPlaybookUpdate(pool: Pool, actor: Actor, journeyId: string, templates: Record<string, string> = {}): Promise<{ version: number }> {
+  assertCan(actor.role, 'journeys.write');
+  if (!isUuid(journeyId)) throw new JourneyError('not_found', 'Journey not found.');
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const plan = await planUpdate(db, journeyId, templates, true);
+    if (!plan) throw new JourneyError('not_found', 'This journey is already on the latest version of its playbook.');
+    if (plan.journey.status === 'active') assertCan(actor.role, 'journeys.publish');
+    if (plan.missing.length) {
+      const labels = new Map(slotsOf(plan.playbook.default_definition).map((s) => [s.key, s.stepLabel]));
+      throw new JourneyError('invalid', `Choose a WhatsApp template for "${labels.get(plan.missing[0]!) ?? plan.missing[0]}".`);
+    }
+    const live = plan.journey.status === 'active';
+    if (live) {
+      const problems = await journeyProblems(db, plan.next);
+      if (problems.length) throw new JourneyError('blocked', `The update cannot go live yet: ${problems[0]!.message} Pause the journey to apply it now and turn it on later.`);
+    }
+    const version = plan.current.version + 1;
+    const body = JSON.stringify(plan.next);
+    const v = await db.query<{ id: string }>(
+      `insert into journey_versions (workspace_id, journey_id, version, definition, checksum, published_at, published_by)
+       values ($1, $2, $3, $4::jsonb, $5, case when $6 then now() end, case when $6 then $7::uuid end) returning id`,
+      [actor.workspaceId, journeyId, version, body, createHash('sha256').update(body).digest('hex'), live, actor.userId],
+    );
+    await db.query(
+      `update journeys set playbook_version = $2, trigger_type = $3, trigger_filter = $4, reentry_policy = $5, install_notes = $6,
+              active_version_id = case when status = 'active' then $7::uuid else active_version_id end, updated_at = now()
+        where id = $1`,
+      [journeyId, plan.playbook.version, plan.playbook.trigger_type, plan.next.trigger.filters ?? {}, plan.next.reentry ?? {}, installNotes(plan.next), v.rows[0]!.id],
+    );
+    await audit(db, actor, 'journey.playbook_updated', journeyId, {
+      name: plan.journey.name,
+      playbook: plan.journey.playbook_key,
+      from_version: plan.journey.playbook_version,
+      to_version: plan.playbook.version,
+      changes: plan.changes,
+    });
+    return { version };
   });
 }
 
@@ -890,6 +1053,8 @@ export interface JourneyListItem {
   sent: number;
   goalMet: number;
   updatedAt: Date;
+  /** A newer playbook version would change this journey. */
+  updateAvailable: boolean;
 }
 
 export async function listJourneys(pool: Pool, actor: Actor): Promise<JourneyListItem[]> {
@@ -903,6 +1068,8 @@ export async function listJourneys(pool: Pool, actor: Actor): Promise<JourneyLis
               (select count(*) from journey_enrollments e where e.journey_id = j.id and e.exit_reason like 'goal:%')::int as goal_met
          from journeys j where j.status <> 'archived' order by j.created_at`,
     );
+    const updatable = new Set<string>();
+    for (const x of r.rows) if (x.playbook_key && (await planUpdate(db, x.id))?.changes.length) updatable.add(x.id);
     return r.rows.map((x) => ({
       id: x.id,
       name: x.name,
@@ -914,6 +1081,7 @@ export async function listJourneys(pool: Pool, actor: Actor): Promise<JourneyLis
       sent: x.sent,
       goalMet: x.goal_met,
       updatedAt: x.updated_at,
+      updateAvailable: updatable.has(x.id),
     }));
   });
 }
@@ -960,6 +1128,8 @@ export interface JourneyDetail {
   welcomeCode: { code: string | null } | null;
   /** COD-to-prepaid journeys: the discount and what the payment links did. */
   prepaid: { discount: PrepaidDiscount; links: number; paid: number; collected: number; discounts: number } | null;
+  /** A newer version of the playbook this journey came from, with what it would change. */
+  update: PlaybookUpdate | null;
 }
 
 export const skipLabel = (r: string) => skipInfo(r).label;
@@ -1124,6 +1294,7 @@ export async function getJourney(pool: Pool, actor: Actor, id: string): Promise<
         ? { code: (await db.query<{ welcome_code: string | null }>(`select welcome_code from workspace_settings limit 1`)).rows[0]?.welcome_code ?? null }
         : null,
       prepaid: def.nodes.some(isPaymentLinkStep) ? await prepaidTotals(db, id) : null,
+      update: can(actor.role, 'journeys.write') ? await updateOffer(db, id) : null,
     };
   });
 }
