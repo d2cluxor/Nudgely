@@ -28,7 +28,7 @@ const VIEW_LABEL: Record<CodView, string> = {
 };
 const VIEW_HELP: Record<CodView, string> = {
   action:
-    'The customer asked to cancel or change the address. Update the order in Shopify, then confirm or mark it cancelled here.',
+    'The customer asked to cancel or change the address, or paid online and also asked to cancel. Update the order in Shopify, then confirm (or keep) it or mark it cancelled here.',
   waiting: 'Asked on WhatsApp and waiting for the customer to confirm.',
   no_reply:
     'The customer did not answer the confirmation or the reminder. Call them, or decide here.',
@@ -159,6 +159,11 @@ export default async function CodPage({
                     ) : null}
                   </td>
                   <td className="py-2 pr-4">
+                    {o.paidThenCancel ? (
+                      <span className="mb-1 block w-fit rounded-full bg-warning-bg px-2 py-0.5 text-xs font-medium text-warning">
+                        Paid online, then asked to cancel
+                      </span>
+                    ) : null}
                     {o.state ? (STATE_LABEL[o.state] ?? o.state) : 'Not asked'}
                     {o.stateChangedAt ? (
                       <span className="block text-xs text-fg-muted">
@@ -184,13 +189,21 @@ export default async function CodPage({
                     <td className="py-2 whitespace-nowrap">
                       <ActionButton
                         action={codAction.bind(null, slug, o.id, 'confirm')}
-                        label={`Confirm ${o.orderNumber ?? ''}`.trim()}
+                        label={
+                          o.paidThenCancel
+                            ? `Keep ${o.orderNumber ?? 'the order'}`
+                            : `Confirm ${o.orderNumber ?? ''}`.trim()
+                        }
                       />
                       <ActionButton
                         action={codAction.bind(null, slug, o.id, 'cancel')}
                         label="Mark cancelled"
                         tone="danger"
-                        confirmText={`Mark order ${o.orderNumber ?? ''} cancelled? Cancel it in Shopify as well.`}
+                        confirmText={
+                          o.paidThenCancel
+                            ? `Mark order ${o.orderNumber ?? ''} cancelled? The customer already paid online: cancel it in Shopify and refund them through your payment gateway.`
+                            : `Mark order ${o.orderNumber ?? ''} cancelled? Cancel it in Shopify as well.`
+                        }
                       />
                     </td>
                   ) : null}

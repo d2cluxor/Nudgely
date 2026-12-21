@@ -30,8 +30,11 @@ export const COD_VIEWS = ['action', 'waiting', 'no_reply', 'confirmed', 'cancell
 export type CodView = (typeof COD_VIEWS)[number];
 
 /** Which view an order is in; the SQL below mirrors this. */
+/** Paid online (it wins) while the customer also asked to cancel: someone must decide. */
+const REVIEW_SQL = `(k.state = 'cancel_requested' and (o.cod_status = 'converted_to_prepaid' or o.financial_status = 'paid'))`;
 const VIEW_SQL = `case
     when o.cancelled_at is not null or o.cod_status = 'cancelled' then 'cancelled'
+    when ${REVIEW_SQL} then 'action'
     when o.cod_status in ('confirmed', 'converted_to_prepaid') then 'confirmed'
     when o.cod_status = 'unconfirmed_timeout' then 'no_reply'
     when k.state in ('cancel_requested', 'address_change_requested') then 'action'
@@ -57,6 +60,8 @@ export interface CodOrder {
   /** The customer's latest WhatsApp message since the order (for address changes). */
   lastReply: string | null;
   lastReplyAt: Date | null;
+  /** Paid online, and the customer also asked to cancel. */
+  paidThenCancel: boolean;
 }
 
 export async function codQueue(
@@ -75,11 +80,11 @@ export async function codQueue(
     const r = await db.query<{
       id: string; order_number: string | null; placed_at: Date; total: string; view: CodView; state: string | null; state_changed_at: Date | null;
       actor: CodOrder['actedBy']; tags: string[]; contact_id: string | null; first_name: string | null; last_name: string | null;
-      phone: string | null; email: string | null; last_reply: string | null; last_reply_at: Date | null;
+      phone: string | null; email: string | null; last_reply: string | null; last_reply_at: Date | null; review: boolean;
     }>(
       `select o.id, o.order_number, o.placed_at, o.total::text, ${VIEW_SQL} as view, k.state::text as state, k.state_changed_at, k.actor,
               o.tags, o.contact_id, c.first_name, c.last_name, coalesce(o.phone_e164, c.phone_e164) as phone, coalesce(o.email, c.email)::text as email,
-              r.body as last_reply, r.received_at as last_reply_at
+              r.body as last_reply, r.received_at as last_reply_at, ${REVIEW_SQL} as review
          ${base.replace('where', `left join lateral (
              select body, received_at from inbound_messages i
               where i.contact_id = o.contact_id and i.received_at >= o.placed_at and i.body is not null
@@ -109,6 +114,7 @@ export async function codQueue(
         contact: x.phone ? (pii ? x.phone : maskPhone(x.phone)) : x.email ? (pii ? x.email : maskEmail(x.email)) : null,
         lastReply: pii ? x.last_reply : x.last_reply ? '(hidden: your role cannot see message text)' : null,
         lastReplyAt: x.last_reply_at,
+        paidThenCancel: x.review,
       })),
     };
   });
@@ -145,8 +151,9 @@ export async function actOnCodOrder(pool: Pool, actor: Actor, orderId: string, a
   assertCan(actor.role, 'cod.act');
   if (!isUuid(orderId) || (action !== 'confirm' && action !== 'cancel')) throw new CodError('not_found', 'Order not found.');
   await withWorkspace(pool, ctx(actor), async (db) => {
-    const o = await db.query<{ order_number: string | null; cod_status: string; cancelled: boolean; contact_id: string | null; payment_method: string }>(
-      `select order_number, cod_status::text, cancelled_at is not null as cancelled, contact_id, payment_method::text from orders where id = $1 for update`,
+    const o = await db.query<{ order_number: string | null; cod_status: string; cancelled: boolean; contact_id: string | null; payment_method: string; review: boolean }>(
+      `select o.order_number, o.cod_status::text, o.cancelled_at is not null as cancelled, o.contact_id, o.payment_method::text, ${REVIEW_SQL} as review
+         from orders o left join cod_confirmations k on k.order_id = o.id where o.id = $1 for update of o`,
       [orderId],
     );
     const order = o.rows[0];
@@ -154,11 +161,12 @@ export async function actOnCodOrder(pool: Pool, actor: Actor, orderId: string, a
     // Only open orders: a page that is out of date must not overturn a decision already made.
     if (order.cancelled || order.cod_status === 'cancelled')
       throw new CodError('conflict', `Order ${order.order_number ?? ''} is already cancelled. Reload the page.`.replace('  ', ' '));
-    if (!['pending_confirmation', 'unconfirmed_timeout'].includes(order.cod_status))
+    // A paid order whose customer asked to cancel is still open for a decision.
+    if (!order.review && !['pending_confirmation', 'unconfirmed_timeout'].includes(order.cod_status))
       throw new CodError('conflict', `Order ${order.order_number ?? ''} is already confirmed. Reload the page.`.replace('  ', ' '));
     const tag = action === 'confirm' ? 'cod_confirmed' : 'cod_cancelled';
     await db.query(
-      `update orders set cod_status = $2::cod_status,
+      `update orders set cod_status = case when $2 = 'confirmed' and cod_status = 'converted_to_prepaid' then cod_status else $2::cod_status end,
               tags = (select coalesce(array_agg(distinct t order by t), '{}') from unnest(tags || array[$3]::text[]) t)
         where id = $1`,
       [orderId, action === 'confirm' ? 'confirmed' : 'cancelled', tag],
@@ -175,7 +183,7 @@ export async function actOnCodOrder(pool: Pool, actor: Actor, orderId: string, a
     await db.query(
       `insert into audit_logs (workspace_id, actor_type, actor_id, actor_label, action, target_type, target_id, after)
        values ($1, 'user', $2, (select email::text from users where id = $2), $3, 'orders', $4, $5)`,
-      [actor.workspaceId, actor.userId, action === 'confirm' ? 'cod.confirmed' : 'cod.cancelled', orderId, { order_number: order.order_number }],
+      [actor.workspaceId, actor.userId, action === 'confirm' ? 'cod.confirmed' : 'cod.cancelled', orderId, { order_number: order.order_number, ...(order.review ? { paid_then_cancel: true } : {}) }],
     );
   });
 }

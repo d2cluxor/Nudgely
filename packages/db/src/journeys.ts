@@ -7,6 +7,7 @@ import {
   TRIGGER_LABELS,
   assertCan,
   can,
+  WORKSPACE_ROLES,
   buildSendComponents,
   consentAllows,
   definitionChanges,
@@ -1544,6 +1545,8 @@ async function settlePayment(db: Queryable, ev: DomainEventRow) {
       where id = $1 and cancelled_at is null`,
     [ev.aggregate_id],
   );
+  // Payment wins over an earlier cancel request, but someone has to look (doc 03 F-11C edge case).
+  await flagPaidThenCancel(db, ev.aggregate_id);
   const enrollment = ev.payload.enrollment_id;
   if (isUuid(enrollment))
     await db.query(`update journey_enrollments set next_run_at = now() where id = $1 and status in ('active', 'waiting')`, [enrollment]);
@@ -1885,6 +1888,31 @@ async function codState(db: Queryable, workspaceId: string, e: EnrollmentRowFull
       where $6::text[] is null or cod_confirmations.state::text = any($6::text[])`,
     [workspaceId, e.trigger_ref_id, e.contact_id, e.id, state, onlyFrom ?? null],
   );
+  if (state === 'cancel_requested') await flagPaidThenCancel(db, e.trigger_ref_id);
+}
+
+/** Roles that work the COD orders queue: they hear about orders that need a decision. */
+const COD_ROLES = WORKSPACE_ROLES.filter((r) => can(r, 'cod.act'));
+
+/**
+ * An order paid online whose customer also asked to cancel: keep the payment (it wins), hold the
+ * "ships as usual" thank-you, and tell the people who work the COD queue. Called where either
+ * half happens, so it fires once, when the second half arrives.
+ */
+async function flagPaidThenCancel(db: Queryable, orderId: string) {
+  const r = await db.query<{ workspace_id: string; order_number: string | null }>(
+    `select o.workspace_id, o.order_number from orders o join cod_confirmations k on k.order_id = o.id
+      where o.id = $1 and o.cancelled_at is null and k.state = 'cancel_requested'
+        and (o.cod_status = 'converted_to_prepaid' or o.financial_status = 'paid')`,
+    [orderId],
+  );
+  const o = r.rows[0];
+  if (!o) return;
+  await db.query(
+    `insert into notifications (workspace_id, user_id, type, payload)
+     select workspace_id, user_id, 'cod_paid_then_cancel', $2 from workspace_members where workspace_id = $1 and role::text = any($3::text[])`,
+    [o.workspace_id, { order_id: orderId, order_number: o.order_number }, COD_ROLES],
+  );
 }
 
 /** A send node: gate, then prepare the message (the provider call happens outside). */
@@ -1944,6 +1972,10 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
     return { kind: 'idle' };
   }
 
+  if (node.config.template_key === 'cod_to_prepaid_paid' && e.trigger_ref_type === 'order') {
+    const asked = await db.query(`select 1 from cod_confirmations where order_id = $1 and state = 'cancel_requested'`, [e.trigger_ref_id]);
+    if (asked.rowCount) return skip('order_under_review');
+  }
   if (e.trigger_type === 'product_viewed') {
     const pid = (e.context.product as { id?: unknown } | undefined)?.id;
     const live = isUuid(pid) ? await db.query(`select 1 from products where id = $1 and status = 'active'`, [pid]) : null;

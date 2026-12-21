@@ -67,6 +67,10 @@ const SKIPS: Record<string, ReasonInfo> = {
     label: 'Order no longer open',
     fix: 'The order was cancelled, already paid or the customer asked to cancel it, so no payment link was sent.',
   },
+  order_under_review: {
+    label: 'Order needs a review',
+    fix: 'The customer paid online and also asked to cancel, so no “ships as usual” message was sent. Check with them on the COD orders page.',
+  },
   already_delivered: {
     label: 'Already delivered',
     fix: 'The parcel arrived first, so the update was no longer useful.',

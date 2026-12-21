@@ -47,6 +47,18 @@ export function describeNotification(
         tone: 'warning',
       };
     }
+    case 'cod_paid_then_cancel': {
+      const number = str(payload.order_number);
+      return {
+        title: 'Paid online, then asked to cancel',
+        body: `Order ${number ?? ''} was paid online and the customer also asked to cancel. Check with them: keep the order, or cancel it and refund through your payment gateway.`.replace(
+          '  ',
+          ' ',
+        ),
+        href: '/cod?view=action',
+        tone: 'warning',
+      };
+    }
     case 'store_uninstalled':
       return {
         title: 'Shopify app uninstalled',

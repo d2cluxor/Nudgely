@@ -9,6 +9,7 @@ import {
   actOnCodOrder,
   advanceDueEnrollments,
   codQueue,
+  listNotifications,
   changeConsentManually,
   connectTestStore,
   createPool,
@@ -824,6 +825,55 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     } finally {
       await pool.query(`update playbooks set version = $1 where key = 'cod_to_prepaid'`, [v]);
     }
+    await setJourneyStatus(pool, as(), journeys.c2p, 'paused');
+  });
+
+  it('flags an order paid online after the customer asked to cancel, and holds the thank-you', async () => {
+    await pool.query(`update journeys set status = 'archived' where id = $1`, [journeys.c2p]);
+    journeys.c2p = await installPlaybook(pool, as(), 'cod_to_prepaid', { templates, prepaidTiming: 'standalone' });
+    await setJourneyStatus(pool, as(), journeys.c2p, 'active');
+    await setJourneyStatus(pool, as(), journeys.cod!, 'active');
+    const before = (await listNotifications(pool, as())).items.length;
+
+    // The offer goes out 15 minutes after the order, while the confirmation is still unanswered.
+    const meera = (await upsertContact(pool, hasher, as(), { firstName: 'Meera', phone: '9876543261', source: 'manual' })).contactId;
+    await changeConsentManually(pool, as(), meera, { channel: 'whatsapp', purpose: 'marketing', action: 'grant', note: 'Signed up in store' });
+    sentTemplates.length = 0;
+    await sendTestStoreEvent(pool, as(), { kind: 'cod_order', phone: '9876543261', firstName: 'Meera', amount: 950 });
+    await tick();
+    const order = await latestOrder();
+    await shift(0.3);
+    await tick();
+    expect(sentTemplates.map((x) => x.templateName)).toEqual(['cod_confirm', 'cod_to_prepaid_link']);
+    const [run] = (await enrollmentsOf('c2p')).filter((x) => x.trigger_ref_id === order.id);
+    const [link] = await q<{ provider_link_id: string }>(`select provider_link_id from payment_links where workspace_id = $1 and journey_enrollment_id = $2`, [run!.id]);
+
+    // She replies "cancel" to the confirmation; nothing to review yet.
+    await simulateSandboxReply(pool, as(), { phone: '9876543261', text: 'cancel', button: false });
+    await tick();
+    expect((await codQueue(pool, as('support'), 'action')).orders.find((o) => o.id === order.id)).toMatchObject({ state: 'cancel_requested', paidThenCancel: false });
+    expect((await listNotifications(pool, as())).items.length).toBe(before);
+
+    // Then she pays: the payment wins, the team is told, and no "ships as usual" thank-you goes out.
+    sentTemplates.length = 0;
+    expect((await pool.query<{ r: string }>('select app.pay_test_payment_link($1) as r', [link!.provider_link_id])).rows[0]!.r).toBe('paid');
+    await tick();
+    expect(sentTemplates).toEqual([]);
+    expect((await enrollmentsOf('c2p')).find((x) => x.id === run!.id)).toMatchObject({ status: 'completed', exit_reason: 'converted' });
+    const [thanks] = await q<{ outcome: string }>(`select outcome from journey_step_runs where workspace_id = $1 and enrollment_id = $2 and node_id = 'n_send_thanks'`, [run!.id]);
+    expect(thanks!.outcome).toBe('skipped_order_under_review');
+    const flagged = (await codQueue(pool, as('support'), 'action')).orders.find((o) => o.id === order.id);
+    expect(flagged).toMatchObject({ view: 'action', paidThenCancel: true });
+    const notes = (await listNotifications(pool, as())).items;
+    expect(notes.length).toBe(before + 1);
+    expect(notes[0]).toMatchObject({ type: 'cod_paid_then_cancel', payload: { order_id: order.id } });
+
+    // Support keeps the order: it stays paid online and leaves the queue.
+    await actOnCodOrder(pool, as('support'), order.id, 'confirm');
+    const [kept] = await q<{ cod_status: string }>(`select cod_status::text from orders where workspace_id = $1 and id = $2`, [order.id]);
+    expect(kept!.cod_status).toBe('converted_to_prepaid');
+    expect((await codQueue(pool, as('support'), 'confirmed')).orders.find((o) => o.id === order.id)).toMatchObject({ paidThenCancel: false });
+    await expect(actOnCodOrder(pool, as('support'), order.id, 'cancel')).rejects.toMatchObject({ code: 'conflict' });
     await setJourneyStatus(pool, as(), journeys.c2p, 'paused');
   });
 

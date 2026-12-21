@@ -66,4 +66,13 @@ describe('describeNotification', () => {
       tone: 'info',
     });
   });
+
+  it('asks for a decision on an order paid online after a cancel request', () => {
+    expect(describeNotification('cod_paid_then_cancel', { order_number: '#1042' })).toEqual({
+      title: 'Paid online, then asked to cancel',
+      body: 'Order #1042 was paid online and the customer also asked to cancel. Check with them: keep the order, or cancel it and refund through your payment gateway.',
+      href: '/cod?view=action',
+      tone: 'warning',
+    });
+  });
 });
