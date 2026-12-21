@@ -337,7 +337,7 @@ export default async function InboxPage({
                   locked={locked}
                   windowNote={
                     window?.open
-                      ? 'Replies are free inside the 24-hour window and arrive within about a minute.'
+                      ? 'Replies inside the 24-hour window arrive within about a minute. Each number gets 1,000 free a month; after that Meta charges a small fee.'
                       : null
                   }
                 />

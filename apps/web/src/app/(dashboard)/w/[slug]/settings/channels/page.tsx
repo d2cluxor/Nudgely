@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { Gauge, Mail, MessageCircle, Signal, Webhook } from 'lucide-react';
+import { BadgeCheck, Gauge, Mail, MessageCircle, Signal, Webhook } from 'lucide-react';
 import { can } from '@nudgely/core';
 import { listChannelAccounts, type ChannelAccount } from '@nudgely/db';
 import { addSandboxChannelAction } from '@/app/campaign-actions';
@@ -224,6 +224,13 @@ export default async function ChannelsPage({
                   : 'Connect your WhatsApp Business number to send campaigns, journeys and replies.'}
               </p>
             </div>
+            <Link
+              href={`/w/${slug}/settings/channels/blue-tick`}
+              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-bg px-3 py-1.5 text-sm hover:bg-surface-2"
+            >
+              <BadgeCheck aria-hidden className="size-4 text-info" />
+              Blue tick guide
+            </Link>
           </div>
           <div className="space-y-5 p-5">
             {justConnected && realLive.length ? (

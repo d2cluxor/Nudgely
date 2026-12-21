@@ -17,6 +17,12 @@ Built and tested, running on the sandbox WhatsApp number and the test store:
 - Real WhatsApp on the Meta Cloud API (step 2)
 - The Shopify app: OAuth install, webhook set-up, 12-month import, 15-minute check, COD order
   tags, mark-as-paid, and the storefront web pixel (steps 3 and 4)
+- WhatsApp-style inbox with team replies; a library of 45 ready-made templates (Hindi and Hinglish
+  included)
+- AI assistant: auto-replies from a knowledge base, customer memory, order lookups, human handover
+- Five more playbooks: review request, NPS, cross-sell, replenishment, win-back
+- Campaign follow-ups (did not read, did not tap, did not buy) and a messaging-limit warning
+- Blue tick guide (Settings → Channels) and a gap analysis: `docs/research/gap-analysis-2026-12.md`
 
 ## Defaults chosen for the open questions
 
@@ -28,7 +34,7 @@ place.
 | Roles: 6 or 7?                        | Keep the 6 database roles; billing actions go to owner and admin | Small: one role-matrix row        |
 | System email: Resend or SES?          | Resend (already wired)                                           | Small: the mailer is one file     |
 | Payment-link provider                 | Razorpay Payment Links (doc 13 already uses Razorpay)            | Medium: one adapter behind a port |
-| Extra playbooks (win-back and others) | Not built until the owner decides                                | n/a                               |
+| Extra playbooks (win-back and others) | Built: review, NPS, cross-sell, replenishment, win-back          | n/a                               |
 
 ## Build order
 
@@ -49,6 +55,17 @@ here. They only go live once the account's keys are added in settings.
 | 10  | **Onboarding wizard**                 | First-run steps: store, WhatsApp number, first playbook                                                                                                                                                                  | No                         |
 | 11  | **Admin console**                     | Staff login, workspace search, trial extension, credits, feature flags, audited impersonation                                                                                                                            | No                         |
 | 12  | **Hardening**                         | Rate limits, error tracking, uptime checks, backups and a restore drill, load test, security review fixes                                                                                                                | No                         |
+
+## Found by the December 2026 research (after the steps above)
+
+| #   | Step                             | What it delivers                                                                                   | Needs an account    |
+| --- | -------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------- |
+| 13  | **Catalog and product messages** | Meta catalog sync from Shopify; single and multi-product messages; carousel and coupon templates   | Meta app            |
+| 14  | **Opt-in tools**                 | Website chat widget, QR codes, wa.me links, pop-up; Click-to-WhatsApp ad entry tracking            | No                  |
+| 15  | **More campaign types**          | A/B tests, recurring and drip campaigns, sending to a CSV list                                     | No                  |
+| 16  | **WhatsApp Flows and menus**     | In-chat forms (leads, address, booking) and tap-to-choose menus (track order, returns, talk to us) | Meta app            |
+| 17  | **Inbox for teams**              | Assignment rules, canned replies, notes, SLA timers, agent reports                                 | No                  |
+| 18  | **More journeys**                | Birthday, back-in-stock, price drop (new triggers)                                                 | Shopify Partner app |
 
 ## Things only the owner can do (start now, they take weeks)
 

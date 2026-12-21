@@ -80,6 +80,14 @@ const PAGES: PalettePage[] = [
   },
   {
     group: 'Go to',
+    label: 'Blue tick guide',
+    path: '/settings/channels/blue-tick',
+    keywords: 'green tick official business account oba verified badge',
+    perms: ['channels.read'],
+  },
+
+  {
+    group: 'Go to',
     label: 'COD orders',
     path: '/cod',
     keywords: 'cash on delivery confirm',

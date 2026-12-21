@@ -220,8 +220,8 @@ export default async function AiAssistantPage({ params }: { params: Promise<{ sl
               {stats.inputTokens + stats.outputTokens > 0
                 ? `About $${cost.toFixed(2)} of AI usage in the last 30 days (${(stats.inputTokens + stats.outputTokens).toLocaleString('en-IN')} tokens). `
                 : 'No AI usage yet. '}
-              Replies inside the 24-hour window are free WhatsApp service messages until 30
-              September 2026; from 1 October 2026, 1,000 a month per number are free.
+              WhatsApp replies inside the 24-hour window are service messages: each number gets
+              1,000 free a month, then Meta charges for them.
             </p>
           </div>
         </section>
