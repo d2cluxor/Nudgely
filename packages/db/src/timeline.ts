@@ -22,7 +22,8 @@ export type TimelineItem =
       template: string | null;
       text: string | null;
       buttons: string[];
-      source: { type: 'campaign' | 'journey' | 'auto_reply' | 'other'; id: string | null; name: string | null };
+      /** `ai`: written by the AI assistant (name = assistant name); `agent`: typed by a team member in the inbox. */
+      source: { type: 'campaign' | 'journey' | 'auto_reply' | 'ai' | 'agent' | 'other'; id: string | null; name: string | null; handoff?: boolean };
       deliveredAt: Date | null;
       readAt: Date | null;
       clickedAt: Date | null;
@@ -169,8 +170,12 @@ export async function contactTimeline(
             ? { type: 'campaign', id: m.campaign_id, name: m.campaign }
             : m.journey_id
               ? { type: 'journey', id: m.journey_id, name: m.journey }
-              : auto
-                ? { type: 'auto_reply', id: null, name: null }
+              : m.rendered.kind === 'ai_reply'
+                ? { type: 'ai', id: null, name: (m.rendered.assistant as string | undefined) ?? 'AI assistant', handoff: m.rendered.handoff === true }
+                : m.rendered.kind === 'agent_reply'
+                  ? { type: 'agent', id: null, name: null }
+                  : auto
+                    ? { type: 'auto_reply', id: null, name: null }
                 : { type: 'other', id: null, name: null },
           deliveredAt: m.delivered_at,
           readAt: m.read_at,

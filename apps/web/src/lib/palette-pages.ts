@@ -73,6 +73,13 @@ const PAGES: PalettePage[] = [
   },
   {
     group: 'Go to',
+    label: 'AI assistant',
+    path: '/ai',
+    keywords: 'chatbot auto reply knowledge base faq memory bot',
+    perms: ['workspace.settings.read'],
+  },
+  {
+    group: 'Go to',
     label: 'COD orders',
     path: '/cod',
     keywords: 'cash on delivery confirm',

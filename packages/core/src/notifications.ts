@@ -89,6 +89,18 @@ export function describeNotification(
         tone: type === 'webhook_dead_letter' ? 'warning' : 'danger',
       };
     }
+    case 'ai_handoff': {
+      const contact = id(payload.contact_id);
+      const reason = str(payload.reason);
+      return {
+        title: 'AI assistant handed a chat to your team',
+        body: reason
+          ? `Reason: ${reason}. Reply in the inbox.`
+          : 'A customer needs a person. Reply in the inbox.',
+        href: contact ? `/inbox?c=${contact}` : '/inbox',
+        tone: 'warning',
+      };
+    }
     default:
       return {
         title: type.replace(/[_.]/g, ' ').replace(/^./, (c) => c.toUpperCase()),

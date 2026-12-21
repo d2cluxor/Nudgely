@@ -9,6 +9,7 @@ import {
   workspacesWithPendingWhatsApp,
 } from '@nudgely/db';
 import { defineTask, uuidPayload, type ScheduleDef } from '../task';
+import { aiReplies } from './ai';
 import { journeysAdvance } from './journeys';
 
 /** `normalize-inbound` for WhatsApp: delivery receipts, replies, template and account updates. */
@@ -30,7 +31,11 @@ export const whatsappEventsProcess = defineTask<{ workspaceId: string }>({
       if (r.processed + r.ignored + r.failed < 200) break;
     }
     // Replies can answer a journey waiting for them: move it on now.
-    if (total.processed) enqueue(journeysAdvance, { workspaceId: p.workspaceId });
+    if (total.processed) {
+      enqueue(journeysAdvance, { workspaceId: p.workspaceId });
+      // Customer messages the AI assistant may answer: after the burst window.
+      enqueue(aiReplies, { workspaceId: p.workspaceId }, { delayMs: 9_000 });
+    }
     if (total.processed + total.ignored + total.failed)
       log(total.failed ? 'warn' : 'info', 'whatsapp events processed', {
         workspaceId: p.workspaceId,

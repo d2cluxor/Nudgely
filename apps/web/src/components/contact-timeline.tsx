@@ -101,6 +101,10 @@ function Item({ item, slug }: { item: TimelineItem; slug: string }) {
         <>
           Sent <code className="text-xs">{item.template}</code>
         </>
+      ) : item.source.type === 'ai' ? (
+        `${item.source.name} (AI) replied${item.source.handoff ? ' and handed the chat to your team' : ''}`
+      ) : item.source.type === 'agent' ? (
+        'Your team replied'
       ) : item.source.type === 'auto_reply' ? (
         'Sent a confirmation reply'
       ) : (

@@ -546,6 +546,30 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 - A contact's page shows the same chat under Activity (switch to Timeline for the plain list). Template previews show a phone with your brand name.
 - Keyword replies, automatic replies and the reply simulator are at the bottom of the Inbox page.
 
+## AI assistant notes
+
+- Settings at `/w/<slug>/ai`: switch on, name, tone, extra instructions, handover message, daily caps,
+  a knowledge base (FAQ / policy / info, with five starter entries to edit) and a "Try it" box that
+  sends nothing. Needs `ai.manage` (owner, admin, marketer, support).
+- Which messages it answers: free-text WhatsApp messages that no keyword, button or journey handled
+  (`replies.ts` queues an `ai_tasks` row). Messages within 8 seconds of each other are answered
+  once (the newest task wins, older ones become `merged`). The worker task `ai-replies` runs about
+  9 seconds after the webhook; `ai-replies-sweep` catches anything left every minute.
+- It stays quiet when the 24-hour window is closed, the chat is paused, a team member replied in
+  the last 30 minutes, or the workspace or per-customer daily cap is reached.
+- Context per reply: system prompt (brand, tone, rules, knowledge up to 60k characters, products),
+  cached; the customer's first name, up to 30 memories, last 3 orders with shipping status, extra
+  knowledge found by full-text search; the last 20 turns of the chat.
+- Memory: the model returns up to 5 lasting facts per reply (`contact_memories`); facts that look
+  like phone numbers, emails, addresses or card details are dropped. The team can add or forget
+  facts from the inbox. Erasing a contact deletes them.
+- Handover: asking for a person (English, Hindi, Hinglish) is caught by a rule without a model call;
+  the model can also hand over (refunds, complaints, unsure). The chat is paused for 24 hours, a
+  notification goes to owners, admins and support, and the inbox shows it under "Needs a person".
+- Provider: `AnthropicResponder` (structured JSON output, prompt caching, low effort, server-side
+  fallback on refusal). Errors are stored on the task as `failed` with the reason; nothing is sent.
+  Without `ANTHROPIC_API_KEY` the `DemoResponder` answers order and FAQ questions by rule.
+
 ## Webhook notes
 
 - **Settings → Webhooks** (owner, admin, developer): add an HTTPS endpoint (port 443/8443, public address), choose events, and copy the signing secret, which is shown once and stored encrypted in the credential vault. The endpoint page lists recent deliveries and offers **Send test event** (`ping`), **Rotate signing secret** (the old secret also signs for 24 hours), **Pause/Resume**, **Remove** and **Replay** for failed deliveries (one, or all).

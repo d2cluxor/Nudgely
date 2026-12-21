@@ -7,17 +7,21 @@ import {
   MousePointerClick,
   Search,
   ShieldCheck,
+  Sparkles,
   UserRound,
 } from 'lucide-react';
 import { can, type KeywordAction } from '@nudgely/core';
 import {
   CONVERSATION_FILTERS,
   contactTimeline,
+  getAiSettings,
   getAutoReplies,
+  getChatAi,
   getContact,
   listChannelAccounts,
   listConversations,
   listKeywordRules,
+  listMemories,
   replyWindow,
   type ConversationFilter,
   type ConversationRow,
@@ -29,6 +33,8 @@ import {
   sendReplyAction,
   simulateReplyAction,
 } from '@/app/reply-actions';
+import { addMemoryAction, deleteMemoryAction, setChatAiAction } from '@/app/ai-actions';
+import { MemoryPanel, RunButton } from '@/components/ai-forms';
 import { ActionButton } from '@/components/forms';
 import { AddKeywordForm, AutoRepliesForm, SimulateReplyForm } from '@/components/reply-forms';
 import { ScrollToBottom } from '@/components/scroll-to-bottom';
@@ -45,6 +51,7 @@ export const dynamic = 'force-dynamic';
 const FILTER_LABEL: Record<ConversationFilter, string> = {
   all: 'All',
   unread: 'Unread',
+  needs_human: 'Needs a person',
   stop: 'Opt-outs',
   buttons: 'Button replies',
   free_text: 'Messages',
@@ -92,6 +99,11 @@ function ChatRow({ c, href, active }: { c: ConversationRow; href: string; active
               <MousePointerClick aria-label="Button reply" className="size-3.5 shrink-0" />
             ) : null}
             <span className="flex-1 truncate">{c.lastText ?? 'Message'}</span>
+            {c.needsHuman ? (
+              <span className="shrink-0 rounded-full bg-warning-bg px-2 text-[0.6875rem] font-medium text-warning">
+                Needs a person
+              </span>
+            ) : null}
             {c.unread ? (
               <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-wa-accent px-1.5 text-[0.6875rem] font-semibold text-white">
                 {c.unread}
@@ -131,19 +143,24 @@ export default async function InboxPage({
   const selected = isUuid(q.c) ? q.c : null;
   const canManageKeywords = can(membership.role, 'workspace.settings.edit');
   const pool = appPool();
-  const [chats, keywords, accounts, autoReplies] = await Promise.all([
+  const [chats, keywords, accounts, autoReplies, ai] = await Promise.all([
     listConversations(pool, actor, { filter, search }),
     can(membership.role, 'consents.read') ? listKeywordRules(pool, actor) : Promise.resolve([]),
     can(membership.role, 'channels.read') ? listChannelAccounts(pool, actor) : Promise.resolve([]),
     can(membership.role, 'consents.read') ? getAutoReplies(pool, actor) : Promise.resolve(null),
+    can(membership.role, 'workspace.settings.read')
+      ? getAiSettings(pool, actor)
+      : Promise.resolve(null),
   ]);
-  const [timeline, window, contact] = selected
+  const [timeline, window, contact, chatAi, memories] = selected
     ? await Promise.all([
         contactTimeline(pool, actor, selected, { limit: 120 }),
         replyWindow(pool, actor, selected),
         getContact(pool, actor, selected),
+        getChatAi(pool, actor, selected),
+        listMemories(pool, actor, selected),
       ])
-    : [null, null, null];
+    : [null, null, null, null, []];
   const offerSimulate =
     sandboxChannelEnabled() &&
     can(membership.role, 'campaigns.send') &&
@@ -264,15 +281,50 @@ export default async function InboxPage({
                       : (contact?.phone ?? undefined)
                   }
                   right={
-                    <Link
-                      href={`/w/${slug}/audience/${selected}`}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-sm hover:bg-white/25"
-                    >
-                      <UserRound aria-hidden className="size-4" />
-                      <span className="hidden sm:inline">Profile</span>
-                    </Link>
+                    <span className="flex items-center gap-2">
+                      {ai?.enabled && chatAi && canReply ? (
+                        <RunButton
+                          action={setChatAiAction.bind(null, slug, selected, !chatAi.paused)}
+                          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm ${chatAi.paused ? 'bg-white/15 hover:bg-white/25' : 'bg-white text-[#008069] hover:bg-white/90'}`}
+                        >
+                          <Sparkles aria-hidden className="size-4" />
+                          <span>{chatAi.paused ? 'AI paused' : 'AI on'}</span>
+                          <span className="sr-only">
+                            {chatAi.paused
+                              ? ': resume AI replies in this chat'
+                              : ': pause AI replies in this chat'}
+                          </span>
+                        </RunButton>
+                      ) : null}
+                      <Link
+                        href={`/w/${slug}/audience/${selected}`}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-sm hover:bg-white/25"
+                      >
+                        <UserRound aria-hidden className="size-4" />
+                        <span className="hidden sm:inline">Profile</span>
+                      </Link>
+                    </span>
                   }
                 />
+                {ai?.enabled || memories.length ? (
+                  <details className="border-b border-border bg-wa-panel px-4 py-2 text-sm">
+                    <summary className="cursor-pointer text-fg-muted">
+                      <Sparkles aria-hidden className="mr-1 inline size-3.5" />
+                      {chatAi?.paused && chatAi.pausedUntil
+                        ? `AI paused in this chat${chatAi.handoffReason ? ` (${chatAi.handoffReason})` : ''}. `
+                        : ''}
+                      What {ai?.assistantName ?? 'the assistant'} remembers ({memories.length})
+                    </summary>
+                    <div className="mt-2 max-w-xl">
+                      <MemoryPanel
+                        memories={memories}
+                        addAction={addMemoryAction.bind(null, slug, selected)}
+                        deleteAction={deleteMemoryAction.bind(null, slug, selected)}
+                        canEdit={canReply}
+                      />
+                    </div>
+                  </details>
+                ) : null}
                 <div className="wa-wall flex-1 overflow-y-auto">
                   <WaConversation
                     items={timeline.items}

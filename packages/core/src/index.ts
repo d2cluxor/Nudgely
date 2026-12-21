@@ -16,3 +16,4 @@ export * from './delivery';
 export * from './notifications';
 export * from './meta-whatsapp';
 export * from './shopify-app';
+export * from './ai';

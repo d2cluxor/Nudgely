@@ -14,6 +14,8 @@ import {
   Play,
   Reply,
   ShoppingBag,
+  Sparkles,
+  UserRound,
   Zap,
   type LucideIcon,
 } from 'lucide-react';
@@ -434,6 +436,20 @@ function sourceLabel(m: Extract<TimelineItem, { kind: 'sent' }>): React.ReactNod
         {m.source.name ?? 'Journey'}
       </>
     );
+  if (m.source.type === 'ai')
+    return (
+      <>
+        <Sparkles aria-hidden className="size-3" />
+        {m.source.name} · AI
+      </>
+    );
+  if (m.source.type === 'agent')
+    return (
+      <>
+        <UserRound aria-hidden className="size-3" />
+        Team reply
+      </>
+    );
   if (m.source.type === 'auto_reply')
     return (
       <>
@@ -495,6 +511,14 @@ export function WaConversation({
         </WaBubble>,
       );
       lastSide = 'out';
+      if (it.source.type === 'ai' && it.source.handoff) {
+        out.push(
+          <WaNote key={`h-${it.id}`} icon={UserRound}>
+            {it.source.name} handed this chat to your team
+          </WaNote>,
+        );
+        lastSide = null;
+      }
     } else if (it.kind === 'received') {
       const content = it.hidden ? (
         <span className="inline-flex items-center gap-1 italic text-wa-meta">

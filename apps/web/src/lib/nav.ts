@@ -1,5 +1,6 @@
 import {
   BarChart3,
+  Bot,
   FileText,
   HelpCircle,
   Home,
@@ -11,7 +12,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 
-/** The nine top-level areas (doc 09 §3.1), in order of use. `sprint` = where doc 16 plans the first slice. */
+/** The top-level areas (doc 09 §3.1), in order of use. `sprint` = where doc 16 plans the first slice. */
 export interface NavArea {
   slug: string;
   label: string;
@@ -62,6 +63,13 @@ export const NAV_AREAS: NavArea[] = [
     icon: Inbox,
     description: 'WhatsApp chats with your customers: replies, button taps and opt-outs.',
     sprint: 'S3',
+  },
+  {
+    slug: 'ai',
+    label: 'AI assistant',
+    icon: Bot,
+    description: 'Auto-replies on WhatsApp with your knowledge base and customer memory.',
+    sprint: 'P2',
   },
   {
     slug: 'analytics',

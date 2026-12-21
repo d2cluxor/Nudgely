@@ -17,6 +17,7 @@ import {
   type KeywordRule,
   type WorkspaceRole,
 } from '@nudgely/core';
+import { queueAiTask } from './ai';
 import { exitContactEnrollments, routeJourneyReply } from './journeys';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 
@@ -71,6 +72,8 @@ export interface InboundResult {
   confirmationQueued?: boolean;
   /** Journeys ended because of an opt-out. */
   journeysEnded?: number;
+  /** The AI assistant will consider answering this message. */
+  aiQueued?: boolean;
 }
 
 async function activeRules(db: Queryable): Promise<KeywordRule[]> {
@@ -169,6 +172,10 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
           [id, journey.enrollmentId, journey.choice],
         );
     }
+    // Free text no keyword or journey handled: the AI assistant may answer it (if switched on).
+    let aiQueued = false;
+    if (contactId && !cls.action && !journey && msg.text?.trim() && (cls.intent === 'free_text' || cls.intent === 'other'))
+      aiQueued = await queueAiTask(db, workspaceId, { inboundId: id, contactId, channelAccountId: msg.channelAccountId, receivedAt: msg.receivedAt });
     // For outbound webhooks ("customer replied"): one event per inbound message.
     const eventType =
       cls.action === 'optout_marketing' || cls.action === 'optout_all'
@@ -185,7 +192,7 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
         [workspaceId, eventType, id, contactId, { intent: cls.intent, journey_enrollment_id: journey?.enrollmentId ?? null }],
       );
     await db.query(`update inbound_messages set processed_at = now() where id = $1`, [id]);
-    return { duplicate: false, intent: cls.intent, action: cls.action, contactId, consentChanged, journey, confirmationQueued, journeysEnded };
+    return { duplicate: false, intent: cls.intent, action: cls.action, contactId, consentChanged, journey, confirmationQueued, journeysEnded, aiQueued };
   });
 }
 

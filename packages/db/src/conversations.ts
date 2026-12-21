@@ -17,7 +17,7 @@ interface Actor {
 }
 const ctx = (a: Actor) => ({ workspaceId: a.workspaceId, userId: a.userId, actorType: 'user' as const });
 
-export const CONVERSATION_FILTERS = ['all', 'unread', 'stop', 'buttons', 'free_text'] as const;
+export const CONVERSATION_FILTERS = ['all', 'unread', 'needs_human', 'stop', 'buttons', 'free_text'] as const;
 export type ConversationFilter = (typeof CONVERSATION_FILTERS)[number];
 
 /** WhatsApp's customer-service window. */
@@ -38,6 +38,8 @@ export interface ConversationRow {
   unread: number;
   /** When the 24-hour window closes, or null if it is closed. */
   windowEndsAt: Date | null;
+  /** The AI assistant handed this chat over and nobody on the team has replied since. */
+  needsHuman: boolean;
 }
 
 export class InboxError extends Error {
@@ -64,7 +66,7 @@ export async function listConversations(
     const r = await db.query<{
       contact_id: string; first_name: string | null; last_name: string | null; phone_e164: string | null;
       in_at: Date | null; in_body: string | null; in_intent: InboundIntent | null; in_payload: Record<string, unknown> | null;
-      out_at: Date | null; out_text: string | null; out_status: string | null; unread: number;
+      out_at: Date | null; out_text: string | null; out_status: string | null; unread: number; needs_human: boolean;
     }>(
       `with li as (
          select distinct on (contact_id) contact_id, received_at, body, intent, payload
@@ -76,16 +78,24 @@ export async function listConversations(
            from messages m left join templates t on t.id = m.template_id
           where m.contact_id is not null and m.channel = 'whatsapp' and m.created_at > now() - interval '180 days'
           order by m.contact_id, m.created_at desc),
-       ids as (select contact_id from li union select contact_id from lo)
+       ids as (select contact_id from li union select contact_id from lo),
+       hh as (
+         select s.contact_id from ai_chat_state s
+          where s.handoff_at is not null and s.paused_until > now()
+            and not exists (select 1 from messages m where m.contact_id = s.contact_id
+                              and m.idempotency_key like 'auto:agent:%' and m.created_at > s.handoff_at))
        select c.id as contact_id, c.first_name, c.last_name, c.phone_e164,
               li.received_at as in_at, li.body as in_body, li.intent as in_intent, li.payload as in_payload,
               lo.at as out_at, lo.text as out_text, lo.status as out_status,
               (select count(*) from inbound_messages i where i.contact_id = c.id
-                 and i.received_at > coalesce(lo.at, '-infinity'))::int as unread
+                 and i.received_at > coalesce(lo.at, '-infinity'))::int as unread,
+              (hh.contact_id is not null) as needs_human
          from ids join contacts c on c.id = ids.contact_id and c.deleted_at is null
          left join li on li.contact_id = c.id
          left join lo on lo.contact_id = c.id
+         left join hh on hh.contact_id = c.id
         where ($1 = 'all'
+               or ($1 = 'needs_human' and hh.contact_id is not null)
                or ($1 = 'unread' and li.received_at > coalesce(lo.at, '-infinity'))
                or ($1 = 'stop' and li.intent = 'stop')
                or ($1 = 'buttons' and li.intent in ('button_reply', 'quick_reply'))
@@ -114,6 +124,7 @@ export async function listConversations(
         lastIntent: x.in_intent,
         unread: x.unread,
         windowEndsAt: windowEnd > Date.now() ? new Date(windowEnd) : null,
+        needsHuman: x.needs_human,
       };
     });
   });
@@ -131,7 +142,7 @@ export async function replyWindow(pool: Pool, actor: Actor, contactId: string): 
   return withWorkspace(pool, ctx(actor), (db) => windowFor(db, contactId));
 }
 
-async function windowFor(db: Queryable, contactId: string): Promise<ReplyWindow & { channelAccountId: string | null; to: string | null }> {
+export async function windowFor(db: Queryable, contactId: string): Promise<ReplyWindow & { channelAccountId: string | null; to: string | null }> {
   const r = await db.query<{ received_at: Date; channel_account_id: string; account_ok: boolean; phone: string | null; opted_out: boolean }>(
     `select i.received_at, i.channel_account_id, a.status = 'active' as account_ok, c.phone_e164 as phone,
             coalesce((select k.status = 'withdrawn' from consents k where k.contact_id = c.id and k.channel = 'whatsapp' and k.purpose = 'transactional'), false) as opted_out

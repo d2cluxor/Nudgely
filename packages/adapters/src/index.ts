@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { ProviderError, type AdapterContext, type WhatsAppProvider } from '@nudgely/core/ports';
+import {
+  ProviderError,
+  type AdapterContext,
+  type AiResponder,
+  type WhatsAppProvider,
+} from '@nudgely/core/ports';
+import { AnthropicResponder } from './anthropic-ai';
+import { DemoResponder } from './demo-ai';
 import { MetaCloudWhatsAppProvider } from './meta-whatsapp';
 import { SandboxWhatsAppProvider } from './sandbox-whatsapp';
 
@@ -50,3 +57,16 @@ export function contextForAccount(
   };
 }
 export { ShopifyAdminClient, shopifyClient, type ShopInfo, type ShopifyOptions } from './shopify';
+export { AnthropicResponder, DEFAULT_AI_MODEL } from './anthropic-ai';
+export { DemoResponder } from './demo-ai';
+
+/** The AI responder for this process: Claude when ANTHROPIC_API_KEY is set, else the demo one. */
+export function aiResponder(): AiResponder {
+  if (process.env.ANTHROPIC_API_KEY)
+    return new AnthropicResponder({
+      model: process.env.AI_MODEL || undefined,
+      effort:
+        (['low', 'medium', 'high'] as const).find((e) => e === process.env.AI_EFFORT) ?? 'low',
+    });
+  return new DemoResponder();
+}

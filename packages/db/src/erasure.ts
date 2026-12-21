@@ -290,6 +290,10 @@ async function eraseContact(db: Queryable, workspaceId: string, contactId: strin
         where event_id in (select id from domain_events where contact_id = $1) and payload <> ${strip}`,
     ));
   await n(`delete from segment_members where contact_id = $1`);
+  // AI assistant: saved facts and per-chat state about this customer.
+  await n(`delete from contact_memories where contact_id = $1`);
+  await n(`delete from ai_chat_state where contact_id = $1`);
+  await n(`update ai_tasks set status = 'skipped', reason = 'contact erased', finished_at = now() where contact_id = $1 and status in ('pending', 'processing')`);
   const identities = await n(`delete from contact_identities where contact_id = $1`);
   await n(
     `update contacts set first_name = null, last_name = null, phone_e164 = null, email = null, city = null, locale = null,
