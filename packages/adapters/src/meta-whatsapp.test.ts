@@ -1,0 +1,167 @@
+import { describe, expect, it } from 'vitest';
+import { ProviderError, type AdapterContext } from '@nudgely/core/ports';
+import { MetaCloudWhatsAppProvider } from './meta-whatsapp';
+
+type Call = { url: string; method: string; headers: Record<string, string>; body: unknown };
+
+function fakeFetch(
+  responses: Array<{ status?: number; body: unknown; headers?: Record<string, string> }>,
+) {
+  const calls: Call[] = [];
+  const fn = (async (url: string, init: RequestInit) => {
+    calls.push({
+      url,
+      method: init.method ?? 'GET',
+      headers: init.headers as Record<string, string>,
+      body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined,
+    });
+    const r = responses.shift() ?? { body: {} };
+    return new Response(JSON.stringify(r.body), { status: r.status ?? 200, headers: r.headers });
+  }) as unknown as typeof fetch;
+  return { fn, calls };
+}
+
+const ctx: AdapterContext = {
+  workspaceId: 'ws',
+  channelAccountId: 'acc',
+  requestId: 'req',
+  account: { wabaId: '102290129340398', phoneNumberId: '106540352242922' },
+  credentials: { use: (f) => f(Buffer.from('EAAG-test-token')) },
+};
+
+describe('Meta Cloud API adapter', () => {
+  it('sends a template with the token, the number id and our reference', async () => {
+    const f = fakeFetch([
+      {
+        body: {
+          messaging_product: 'whatsapp',
+          contacts: [{ input: '919876543210', wa_id: '919876543210' }],
+          messages: [{ id: 'wamid.HBg' }],
+        },
+      },
+    ]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn, graphVersion: 'v23.0' });
+    const r = await meta.sendTemplate(ctx, {
+      to: '+919876543210',
+      templateName: 'cod_confirm',
+      language: 'en',
+      components: [{ type: 'body', parameters: [{ type: 'text', text: 'Asha' }] }],
+      clientReference: 'msg-1',
+    });
+    expect(r.providerMessageId).toBe('wamid.HBg');
+    expect(f.calls[0]).toMatchObject({
+      url: 'https://graph.facebook.com/v23.0/106540352242922/messages',
+      method: 'POST',
+      headers: { authorization: 'Bearer EAAG-test-token' },
+      body: {
+        messaging_product: 'whatsapp',
+        to: '919876543210',
+        type: 'template',
+        template: { name: 'cod_confirm', language: { code: 'en' } },
+        biz_opaque_callback_data: 'msg-1',
+      },
+    });
+  });
+
+  it('maps Meta errors to retryable or final failures', async () => {
+    const f = fakeFetch([
+      { status: 400, body: { error: { message: 'Re-engagement message', code: 131047 } } },
+      {
+        status: 429,
+        body: { error: { message: 'Rate limit', code: 130429 } },
+        headers: { 'retry-after': '3' },
+      },
+    ]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn });
+    const send = () =>
+      meta.sendSessionMessage(ctx, {
+        to: '+919876543210',
+        body: { type: 'text', payload: { body: 'hi' } },
+        clientReference: 'm',
+      });
+    await expect(send()).rejects.toMatchObject({
+      kind: 'outside_service_window',
+      retryable: false,
+      providerCode: '131047',
+    });
+    const e = await send().catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ProviderError);
+    expect(e).toMatchObject({ kind: 'rate_limited', retryable: true, retryAfterMs: 3000 });
+  });
+
+  it('submits and pages through templates on the WABA', async () => {
+    const f = fakeFetch([
+      { body: { id: '594425479261596', status: 'PENDING', category: 'UTILITY' } },
+      {
+        body: {
+          data: [{ id: '1', name: 'a', language: 'en', status: 'APPROVED', category: 'UTILITY' }],
+          paging: { cursors: { after: 'CUR' }, next: 'https://next' },
+        },
+      },
+      {
+        body: {
+          data: [
+            {
+              id: '2',
+              name: 'b',
+              language: 'hi',
+              status: 'REJECTED',
+              category: 'MARKETING',
+              rejected_reason: 'PROMOTIONAL',
+            },
+          ],
+          paging: { cursors: { after: 'END' } },
+        },
+      },
+    ]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn });
+    expect(
+      await meta.submitTemplate(ctx, {
+        name: 'cod_confirm',
+        language: 'en',
+        category: 'utility',
+        components: [],
+      }),
+    ).toEqual({ externalTemplateId: '594425479261596', status: 'PENDING' });
+    expect(f.calls[0]!.body).toMatchObject({ category: 'UTILITY' });
+    const p1 = await meta.listTemplates(ctx);
+    expect(p1.next).toBe('CUR');
+    const p2 = await meta.listTemplates(ctx, p1.next);
+    expect(p2.next).toBeUndefined();
+    expect(p2.items[0]).toMatchObject({
+      name: 'b',
+      status: 'REJECTED',
+      category: 'marketing',
+      reason: 'PROMOTIONAL',
+    });
+    expect(f.calls[2]!.url).toContain('after=CUR');
+  });
+
+  it('describes a number before it is saved', async () => {
+    const f = fakeFetch([
+      {
+        body: {
+          display_phone_number: '+91 98000 00001',
+          verified_name: 'Meta Co',
+          quality_rating: 'GREEN',
+          messaging_limit_tier: 'TIER_1K',
+          id: '106540352242922',
+        },
+      },
+    ]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn });
+    expect(await meta.describeNumber('tok', '106540352242922')).toMatchObject({
+      phoneE164: '+919800000001',
+      verifiedName: 'Meta Co',
+      messagingLimitTier: 'TIER_1K',
+    });
+    expect(f.calls[0]!.headers.authorization).toBe('Bearer tok');
+  });
+
+  it('needs the account ids', async () => {
+    const meta = new MetaCloudWhatsAppProvider({ fetch: fakeFetch([]).fn });
+    await expect(meta.markRead({ ...ctx, account: {} }, 'wamid')).rejects.toMatchObject({
+      providerCode: 'missing_phone_number_id',
+    });
+  });
+});

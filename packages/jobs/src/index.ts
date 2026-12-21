@@ -10,6 +10,7 @@ export * from './tasks/journeys';
 export * from './tasks/webhooks';
 export * from './tasks/webhook-transport';
 export * from './tasks/erasure';
+export * from './tasks/whatsapp';
 
 import type { AnyTask, ScheduleDef } from './task';
 import {
@@ -24,6 +25,12 @@ import { journeysAdvance, journeysSweep } from './tasks/journeys';
 import { rfmCompute, rfmNightly } from './tasks/rfm';
 import { segmentRefresh, segmentsDueSweep } from './tasks/segments';
 import { webhooksDeliver, webhooksSweep } from './tasks/webhooks';
+import {
+  whatsappAccountCheck,
+  whatsappAccountsSweep,
+  whatsappEventsProcess,
+  whatsappEventsSweep,
+} from './tasks/whatsapp';
 import {
   checkoutsAbandon,
   checkoutsAbandonSweep,
@@ -43,6 +50,8 @@ export const ALL_TASKS: AnyTask[] = [
   journeysAdvance,
   webhooksDeliver,
   erasuresRun,
+  whatsappEventsProcess,
+  whatsappAccountCheck,
 ];
 export const ALL_SCHEDULES: ScheduleDef[] = [
   segmentsDueSweep,
@@ -55,6 +64,8 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   journeysSweep,
   webhooksSweep,
   erasuresSweep,
+  whatsappEventsSweep,
+  whatsappAccountsSweep,
 ];
 /** Local concurrency per queue (doc 04 §7 lists the hosted limits). */
 export const DEFAULT_QUEUES: Record<string, number> = {

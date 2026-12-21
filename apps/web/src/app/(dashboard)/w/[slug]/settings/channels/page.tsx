@@ -1,27 +1,184 @@
 import type { Metadata } from 'next';
-import { MessageCircle } from 'lucide-react';
+import Link from 'next/link';
+import { Gauge, Mail, MessageCircle, Signal, Webhook } from 'lucide-react';
 import { can } from '@nudgely/core';
-import { listChannelAccounts } from '@nudgely/db';
+import { listChannelAccounts, type ChannelAccount } from '@nudgely/db';
 import { addSandboxChannelAction } from '@/app/campaign-actions';
-import { EmptyState } from '@/components/empty-state';
+import {
+  checkChannelAction,
+  connectWhatsAppAction,
+  disconnectChannelAction,
+} from '@/app/channel-actions';
+import { CheckChannelButton, ConnectWhatsAppForm, CopyField } from '@/components/channel-forms';
 import { ActionButton } from '@/components/forms';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { sandboxChannelEnabled } from '@/lib/flags';
 import { requireMembership } from '@/lib/session';
+import { metaWebhookSetup } from '@/lib/whatsapp';
 
 export const metadata: Metadata = { title: 'Channels' };
 
-const STATUS_LABEL: Record<string, string> = {
-  pending: 'Setting up',
-  active: 'Connected',
-  restricted: 'Restricted',
-  disconnected: 'Disconnected',
-  error: 'Needs attention',
+const STATUS: Record<string, { label: string; dot: string; text: string }> = {
+  pending: { label: 'Setting up', dot: 'bg-info', text: 'text-info' },
+  active: { label: 'Connected', dot: 'bg-success', text: 'text-success' },
+  restricted: { label: 'Restricted by Meta', dot: 'bg-warning', text: 'text-warning' },
+  disconnected: { label: 'Disconnected', dot: 'bg-fg-muted', text: 'text-fg-muted' },
+  error: { label: 'Needs attention', dot: 'bg-danger', text: 'text-danger' },
 };
 
-export default async function ChannelsPage({ params }: { params: Promise<{ slug: string }> }) {
+const QUALITY: Record<string, { label: string; cls: string; hint: string }> = {
+  GREEN: {
+    label: 'High',
+    cls: 'bg-success-bg text-success',
+    hint: 'Customers are happy with your messages.',
+  },
+  YELLOW: {
+    label: 'Medium',
+    cls: 'bg-warning-bg text-warning',
+    hint: 'Some customers blocked or reported you. Send fewer promotions for a few days.',
+  },
+  RED: {
+    label: 'Low',
+    cls: 'bg-danger-bg text-danger',
+    hint: 'Many blocks or reports. Meta may lower your limit: pause marketing and review your templates.',
+  },
+};
+
+function tierLabel(tier: string | null): string | null {
+  if (!tier) return null;
+  const m = /TIER_(\d+)(K?)/i.exec(tier);
+  if (m) return `${(Number(m[1]) * (m[2] ? 1000 : 1)).toLocaleString('en-IN')} customers a day`;
+  if (/UNLIMITED/i.test(tier)) return 'No daily limit';
+  return tier;
+}
+
+const ERRORS: Record<string, string> = {
+  auth_expired:
+    'Meta stopped accepting the access token. Reconnect the number with a new permanent token.',
+  webhook_subscribe_failed:
+    'We could not subscribe to this number’s updates. Check the webhook settings below, then press Check now.',
+};
+
+function relative(d: Date | null): string {
+  if (!d) return 'never';
+  const mins = Math.round((Date.now() - d.getTime()) / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins} min ago`;
+  const h = Math.round(mins / 60);
+  return h < 24 ? `${h} h ago` : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+}
+
+function NumberCard({
+  a,
+  slug,
+  canManage,
+}: {
+  a: ChannelAccount;
+  slug: string;
+  canManage: boolean;
+}) {
+  const st = STATUS[a.status] ?? STATUS.pending!;
+  const q = a.qualityRating ? QUALITY[a.qualityRating.toUpperCase()] : undefined;
+  const tier = tierLabel(a.messagingLimitTier);
+  return (
+    <li className="rounded-lg border border-border bg-bg p-4" data-testid="channel-card">
+      <div className="flex flex-wrap items-start gap-3">
+        <span className="grid size-11 place-items-center rounded-full bg-[#25D366]/15 text-[#128C7E]">
+          <MessageCircle aria-hidden className="size-5" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="font-semibold">
+            {a.displayName}
+            {a.sandbox ? (
+              <span className="ml-2 rounded-full bg-warning-bg px-2 py-0.5 text-xs font-medium text-warning">
+                Test number
+              </span>
+            ) : null}
+          </p>
+          <p className="text-sm text-fg-muted">{a.phone ?? '—'}</p>
+        </div>
+        <span className={`inline-flex items-center gap-1.5 text-sm font-medium ${st.text}`}>
+          <span
+            aria-hidden
+            className={`size-2 rounded-full ${st.dot} ${a.status === 'active' ? 'animate-pulse' : ''}`}
+          />
+          {st.label}
+        </span>
+      </div>
+      {a.status !== 'disconnected' ? (
+        <dl className="mt-4 grid gap-3 sm:grid-cols-3">
+          <div className="rounded-md bg-surface-2 p-3">
+            <dt className="flex items-center gap-1 text-xs font-medium text-fg-muted">
+              <Signal aria-hidden className="size-3.5" /> Quality
+            </dt>
+            <dd className="mt-1">
+              {q ? (
+                <span className={`rounded-full px-2 py-0.5 text-sm font-semibold ${q.cls}`}>
+                  {q.label}
+                </span>
+              ) : (
+                <span className="text-sm">—</span>
+              )}
+              {q ? <span className="mt-1 block text-xs text-fg-muted">{q.hint}</span> : null}
+            </dd>
+          </div>
+          <div className="rounded-md bg-surface-2 p-3">
+            <dt className="flex items-center gap-1 text-xs font-medium text-fg-muted">
+              <Gauge aria-hidden className="size-3.5" /> Daily limit
+            </dt>
+            <dd className="mt-1 text-sm font-semibold">{tier ?? '—'}</dd>
+            <dd className="text-xs text-fg-muted">
+              New customers you can start chats with in 24 hours. It grows as you send good
+              messages.
+            </dd>
+          </div>
+          <div className="rounded-md bg-surface-2 p-3">
+            <dt className="text-xs font-medium text-fg-muted">Last checked</dt>
+            <dd className="mt-1 text-sm font-semibold">
+              {a.sandbox ? 'Simulated' : relative(a.lastCheckAt)}
+            </dd>
+            <dd className="text-xs text-fg-muted">
+              {a.sandbox
+                ? 'Nothing is sent from a test number.'
+                : 'Checked every hour, and on every Meta update.'}
+            </dd>
+          </div>
+        </dl>
+      ) : null}
+      {a.lastError && ERRORS[a.lastError] && a.status !== 'disconnected' ? (
+        <p role="alert" className="mt-3 rounded-md bg-danger-bg p-3 text-sm text-danger">
+          {ERRORS[a.lastError]}
+        </p>
+      ) : null}
+      {canManage && a.status !== 'disconnected' ? (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {a.provider === 'meta_cloud' ? (
+            <CheckChannelButton action={checkChannelAction.bind(null, slug, a.id)} />
+          ) : null}
+          {!a.sandbox ? (
+            <ActionButton
+              action={disconnectChannelAction.bind(null, slug, a.id)}
+              label="Disconnect"
+              tone="danger"
+              confirmText={`Disconnect ${a.phone ?? 'this number'}? Campaigns and journeys using it stop sending until you connect a number again.`}
+            />
+          ) : null}
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+export default async function ChannelsPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ slug: string }>;
+  searchParams: Promise<{ connected?: string }>;
+}) {
   const { slug } = await params;
+  const justConnected = (await searchParams).connected === '1';
   const { user, membership } = await requireMembership(slug);
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
   if (!can(membership.role, 'channels.read'))
@@ -35,78 +192,144 @@ export default async function ChannelsPage({ params }: { params: Promise<{ slug:
     );
   const accounts = await listChannelAccounts(appPool(), actor);
   const canManage = can(membership.role, 'channels.manage');
-  const offerSandbox = sandboxChannelEnabled() && canManage && !accounts.some((a) => a.sandbox);
+  const whatsapp = accounts.filter((a) => a.channel === 'whatsapp');
+  const live = whatsapp.filter((a) => a.status !== 'disconnected');
+  const realLive = live.filter((a) => !a.sandbox);
+  const offerSandbox =
+    sandboxChannelEnabled() &&
+    canManage &&
+    !accounts.some((a) => a.sandbox) &&
+    realLive.length === 0;
+  const hook = metaWebhookSetup();
 
   return (
     <>
       <TopBar title="Channels" />
-      <main className="max-w-4xl space-y-6 p-4 lg:p-6">
+      <main className="max-w-5xl space-y-6 p-4 lg:p-6">
         <section
           aria-labelledby="wa-title"
-          className="rounded-lg border border-border bg-surface p-5"
+          className="overflow-hidden rounded-xl border border-border bg-surface shadow-sm"
         >
-          <h2 id="wa-title" className="text-h3 font-semibold">
-            WhatsApp
-          </h2>
-          {accounts.filter((a) => a.channel === 'whatsapp').length === 0 ? (
-            <EmptyState
-              icon={MessageCircle}
-              title="No WhatsApp number yet"
-              body="Connecting your WhatsApp Business number through Meta arrives soon. Until then, campaigns can't be sent."
-              note={
-                offerSandbox
-                  ? 'On this server you can add a test number to try sending.'
-                  : undefined
-              }
-            />
-          ) : (
-            <ul className="mt-3 divide-y divide-border">
-              {accounts
-                .filter((a) => a.channel === 'whatsapp')
-                .map((a) => (
-                  <li key={a.id} className="flex flex-wrap items-center gap-3 py-3">
-                    <span className="flex-1">
-                      <span className="block font-medium">
-                        {a.displayName}
-                        {a.sandbox ? (
-                          <span className="ml-2 rounded-full bg-warning-bg px-2 py-0.5 text-xs font-medium text-warning">
-                            Test number
-                          </span>
-                        ) : null}
-                      </span>
-                      <span className="block text-sm text-fg-muted">
-                        {a.phone ?? '—'}
-                        {a.messagingLimitTier ? ` · ${a.messagingLimitTier}` : ''}
-                        {a.qualityRating ? ` · Quality ${a.qualityRating.toLowerCase()}` : ''}
-                      </span>
-                    </span>
-                    <span className="text-sm">{STATUS_LABEL[a.status] ?? a.status}</span>
-                  </li>
-                ))}
-            </ul>
-          )}
-          {offerSandbox ? (
-            <div className="mt-4 rounded-md bg-surface-2 p-3 text-sm">
-              <p className="mb-2 text-fg-muted">
-                A test number sends nothing. Templates are approved instantly and messages are
-                marked delivered, so you can try campaigns end to end.
+          <div className="flex flex-wrap items-center gap-3 border-b border-border bg-gradient-to-r from-[#25D366]/10 to-transparent p-5">
+            <span className="grid size-10 place-items-center rounded-lg bg-[#25D366] text-white shadow-sm">
+              <MessageCircle aria-hidden className="size-5" />
+            </span>
+            <div className="flex-1">
+              <h2 id="wa-title" className="text-h3 font-semibold">
+                WhatsApp
+              </h2>
+              <p className="text-sm text-fg-muted">
+                {realLive.length
+                  ? 'Your number is live. Messages go out through Meta’s official WhatsApp Business API.'
+                  : 'Connect your WhatsApp Business number to send campaigns, journeys and replies.'}
               </p>
-              <ActionButton
-                action={addSandboxChannelAction.bind(null, slug)}
-                label="Add test number"
-              />
             </div>
-          ) : null}
+          </div>
+          <div className="space-y-5 p-5">
+            {justConnected && realLive.length ? (
+              <div
+                role="status"
+                className="flex items-start gap-3 rounded-lg border border-success bg-success-bg p-4"
+              >
+                <span className="grid size-9 shrink-0 place-items-center rounded-full bg-success text-lg text-white">
+                  ✓
+                </span>
+                <div className="flex-1">
+                  <p className="font-semibold">Your WhatsApp number is connected 🎉</p>
+                  <p className="mt-1 text-sm text-fg-muted">
+                    Next: set up the webhook below so you see deliveries and replies, then submit
+                    your templates. Meta usually approves them within minutes to a few hours.
+                  </p>
+                </div>
+                <Link
+                  href={`/w/${slug}/journeys`}
+                  className="min-h-9 shrink-0 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-primary-fg hover:bg-primary-hover"
+                >
+                  Set up a journey
+                </Link>
+              </div>
+            ) : null}
+            {whatsapp.length ? (
+              <ul className="space-y-3">
+                {whatsapp.map((a) => (
+                  <NumberCard key={a.id} a={a} slug={slug} canManage={canManage} />
+                ))}
+              </ul>
+            ) : null}
+            {canManage && realLive.length === 0 ? (
+              <div>
+                <h3 className="mb-3 font-semibold">Connect your WhatsApp Business number</h3>
+                <ConnectWhatsAppForm action={connectWhatsAppAction.bind(null, slug)} />
+              </div>
+            ) : null}
+            {!canManage && whatsapp.length === 0 ? (
+              <p className="text-sm text-fg-muted">
+                No number yet. An owner or admin can connect one here.
+              </p>
+            ) : null}
+            {offerSandbox ? (
+              <div className="flex flex-wrap items-center gap-3 rounded-lg border border-dashed border-border p-3 text-sm">
+                <p className="flex-1 text-fg-muted">
+                  Just exploring? A test number sends nothing: templates are approved instantly and
+                  messages are marked delivered.
+                </p>
+                <ActionButton
+                  action={addSandboxChannelAction.bind(null, slug)}
+                  label="Add test number"
+                />
+              </div>
+            ) : null}
+          </div>
         </section>
+
+        {canManage ? (
+          <section
+            aria-labelledby="hook-title"
+            className="rounded-xl border border-border bg-surface p-5 shadow-sm"
+          >
+            <div className="flex items-center gap-2">
+              <Webhook aria-hidden className="size-5 text-primary" />
+              <h2 id="hook-title" className="text-h3 font-semibold">
+                Delivery updates and replies
+              </h2>
+            </div>
+            <p className="mt-1 text-sm text-fg-muted">
+              In your Meta app, open <strong>WhatsApp → Configuration → Webhook</strong>, paste
+              these two values, and subscribe to the <code className="text-xs">messages</code>,{' '}
+              <code className="text-xs">message_template_status_update</code> and{' '}
+              <code className="text-xs">phone_number_quality_update</code> fields. Without this, you
+              won’t see delivered, read or replies.
+            </p>
+            {hook.url && hook.verifyToken ? (
+              <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                <CopyField label="Callback URL" value={hook.url} testId="wa-callback-url" />
+                <CopyField label="Verify token" value={hook.verifyToken} testId="wa-verify-token" />
+              </div>
+            ) : (
+              <p className="mt-3 rounded-md bg-warning-bg p-3 text-sm text-warning">
+                This server isn’t set up for Meta webhooks yet. Set <code>INGRESS_PUBLIC_URL</code>,{' '}
+                <code>META_APP_SECRET</code> and <code>META_WEBHOOK_VERIFY_TOKEN</code> (see the
+                deploy guide), then reload this page.
+              </p>
+            )}
+          </section>
+        ) : null}
+
         <section
           aria-labelledby="email-title"
-          className="rounded-lg border border-border bg-surface p-5"
+          className="rounded-xl border border-border bg-surface p-5 shadow-sm"
         >
-          <h2 id="email-title" className="text-h3 font-semibold">
-            Email
-          </h2>
+          <div className="flex items-center gap-2">
+            <Mail aria-hidden className="size-5 text-primary" />
+            <h2 id="email-title" className="text-h3 font-semibold">
+              Email
+            </h2>
+            <span className="rounded-full bg-info-bg px-2 py-0.5 text-xs font-medium text-info">
+              Coming next
+            </span>
+          </div>
           <p className="mt-2 text-sm text-fg-muted">
-            Sending from your own domain arrives with email campaigns.
+            Send campaigns and journeys from your own domain. This arrives with the email channel.
           </p>
         </section>
       </main>

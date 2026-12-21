@@ -1,6 +1,5 @@
 'use server';
 
-import { randomUUID } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { whatsAppProviderFor } from '@nudgely/adapters';
@@ -17,6 +16,7 @@ import {
   submitTemplate,
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
+import { accountContext } from '@/lib/whatsapp';
 import { linkBase } from '@/lib/links';
 import { requireMembership } from '@/lib/session';
 import type { FormState } from './actions';
@@ -46,17 +46,10 @@ export async function prepareTemplatesAction(
     if (!account) return { error: 'Connect a WhatsApp number in Settings → Channels first.' };
     const r = await createStarterTemplates(appPool(), actor, key, linkBase());
     counts.created = r.created;
+    const ctx = r.drafts.length ? await accountContext(actor.workspaceId, account) : null;
     for (const id of r.drafts) {
       await submitTemplate(appPool(), actor, id, account.id, (input) =>
-        whatsAppProviderFor(account.provider).submitTemplate(
-          {
-            workspaceId: actor.workspaceId,
-            channelAccountId: account.id,
-            requestId: randomUUID(),
-            credentials: { use: () => Promise.reject(new Error('no credentials configured')) },
-          },
-          input,
-        ),
+        whatsAppProviderFor(account.provider).submitTemplate(ctx!, input),
       );
       counts.submitted++;
     }

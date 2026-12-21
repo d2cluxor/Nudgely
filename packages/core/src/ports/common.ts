@@ -11,6 +11,8 @@ export interface AdapterContext {
   credentials: SecretHandle;
   requestId: string;
   signal?: AbortSignal;
+  /** Provider-side ids of the channel account (WhatsApp: WABA id and phone number id). */
+  account?: { wabaId?: string | null; phoneNumberId?: string | null };
 }
 
 export type ProviderErrorKind =

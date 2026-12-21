@@ -1,47 +1,26 @@
-import { randomUUID } from 'node:crypto';
 import { isSandbox, SandboxWhatsAppProvider, whatsAppProviderFor } from '@nudgely/adapters';
-import { ProviderError, type AdapterContext } from '@nudgely/core/ports';
 import {
   advanceDueEnrollments,
   dispatchDomainEvents,
   recordMessageStatus,
   workspacesWithJourneyWork,
   type JourneySender,
-  type SendOutcome,
 } from '@nudgely/db';
 import { defineTask, uuidPayload, type ScheduleDef } from '../task';
-import { providerSend } from './campaigns';
+import { contextFor, providerSend, sendFailure, type SendDeps } from './campaigns';
 
 const sandbox = new SandboxWhatsAppProvider();
 /** Extra dispatch-and-advance passes in one run for events the run's own steps raised. */
 const FOLLOW_UP_ROUNDS = 3;
 
-function failure(err: unknown): SendOutcome {
-  if (err instanceof ProviderError)
-    return {
-      ok: false,
-      errorKind: err.kind,
-      errorCode: err.providerCode,
-      retryable: err.retryable,
-      retryAfterMs: err.retryAfterMs,
-    };
-  return { ok: false, errorKind: 'unknown', retryable: true };
-}
-
 /** Template sends reuse the campaign path; free-form replies go through `sendSessionMessage`. */
-export function journeySender(workspaceId: string): JourneySender {
+export function journeySender(workspaceId: string, deps?: SendDeps): JourneySender {
+  const ctxFor = contextFor(workspaceId, deps);
   return {
-    template: providerSend(workspaceId),
+    template: providerSend(workspaceId, deps),
     async session(provider, req) {
-      const ctx: AdapterContext = {
-        workspaceId,
-        channelAccountId: 'unknown',
-        requestId: randomUUID(),
-        credentials: {
-          use: () => Promise.reject(new Error('no credentials configured for this provider')),
-        },
-      };
       try {
+        const ctx = await ctxFor(provider, req.messageId);
         const r = await whatsAppProviderFor(provider).sendSessionMessage(ctx, {
           to: req.to,
           body: { type: 'text', payload: { body: req.text } },
@@ -49,7 +28,7 @@ export function journeySender(workspaceId: string): JourneySender {
         });
         return { ok: true, providerMessageId: r.providerMessageId, pricingCategory: 'service' };
       } catch (err) {
-        return failure(err);
+        return sendFailure(err);
       }
     },
   };
@@ -66,13 +45,18 @@ export const journeysAdvance = defineTask<{ workspaceId: string }>({
   concurrencyKey: (p) => p.workspaceId,
   idempotencyKey: (p) => `journeys-advance:${p.workspaceId}`,
   parse: uuidPayload('workspaceId'),
-  async run(p, { pool, log, enqueue }) {
+  async run(p, { pool, log, enqueue, services }) {
     const started = Date.now();
     const d = await dispatchDomainEvents(pool, p.workspaceId, 500);
-    const a = await advanceDueEnrollments(pool, p.workspaceId, journeySender(p.workspaceId), {
-      limit: 200,
-      deadlineMs: 45_000,
-    });
+    const a = await advanceDueEnrollments(
+      pool,
+      p.workspaceId,
+      journeySender(p.workspaceId, { pool, vault: services.vault }),
+      {
+        limit: 200,
+        deadlineMs: 45_000,
+      },
+    );
     // Steps can raise events that start other journeys (a COD confirmation starts the payment
     // offer, AC-11C-01): handle those now rather than at the next minute's sweep.
     for (
@@ -85,10 +69,15 @@ export const journeysAdvance = defineTask<{ workspaceId: string }>({
       d.enrolled += more.enrolled;
       d.goals += more.goals;
       if (!more.enrolled && !more.goals) break;
-      const next = await advanceDueEnrollments(pool, p.workspaceId, journeySender(p.workspaceId), {
-        limit: 200,
-        deadlineMs: 45_000 - (Date.now() - started),
-      });
+      const next = await advanceDueEnrollments(
+        pool,
+        p.workspaceId,
+        journeySender(p.workspaceId, { pool, vault: services.vault }),
+        {
+          limit: 200,
+          deadlineMs: 45_000 - (Date.now() - started),
+        },
+      );
       a.enrollments += next.enrollments;
       a.steps += next.steps;
       a.sent.push(...next.sent);

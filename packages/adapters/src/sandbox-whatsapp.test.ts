@@ -66,7 +66,8 @@ describe('sandbox WhatsApp', () => {
     ).rejects.toBeInstanceOf(ProviderError);
   });
 
-  it('has no real adapter yet', () => {
-    expect(() => whatsAppProviderFor('meta_cloud')).toThrow(ProviderError);
+  it('picks the Meta adapter for meta_cloud and refuses unknown providers', () => {
+    expect(whatsAppProviderFor('meta_cloud').id).toBe('meta_cloud');
+    expect(() => whatsAppProviderFor('bsp_unknown')).toThrow(ProviderError);
   });
 });

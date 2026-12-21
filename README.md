@@ -477,6 +477,31 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 - Also listed: journey starts and exits (with the reason), orders (`stores.read`) and COD orders confirmed or cancelled by the team.
 - Paging uses a time cursor; items in the same millisecond as the page boundary move to the next page, so none are skipped.
 
+## WhatsApp (Meta Cloud API) notes
+
+- **Connect** (Settings → Channels, owner/admin): phone number ID, WhatsApp Business Account ID and a
+  permanent system-user token. The token is checked with Meta (number details), stored encrypted in
+  the credential vault (`meta_cloud` / `system_user_token`), and the app is subscribed to the WABA's
+  webhooks. A phone number ID can be live in one workspace only. **Disconnect** stops sending and
+  revokes the token; history stays. Embedded Signup replaces the manual form once Meta approves our app.
+- **Sending**: campaigns, journeys and replies go through `MetaCloudWhatsAppProvider`
+  (`packages/adapters`). The worker reads each number's token from the vault once per run and keeps
+  it in memory for five minutes. Meta error codes map to our error kinds (`metaErrorKind`):
+  rate limits and outages retry, the rest fail the message with the code.
+- **Webhooks**: `GET/POST /webhooks/whatsapp` on ingress. POST verifies `X-Hub-Signature-256` with
+  `META_APP_SECRET` (and `_PREVIOUS`), then splits each batch into one `inbound_events` row per
+  message, status or update (routed by phone number ID, or by WABA ID for template and quality
+  updates, migration 037; deduped per message id + status). The worker's `whatsapp-events-process`
+  (minute sweep) applies delivery receipts (forward only), turns customer messages into replies
+  (keywords, journey buttons, opt-outs), updates template statuses and rejection reasons in plain
+  words, and tracks quality rating, messaging limit and restrictions. Journey buttons carry signed
+  payloads, so a reply only answers the journey that sent it.
+- **Health**: `whatsapp-account-check` runs hourly per number (quality, limit, template statuses) and
+  on **Check now**. A refused token marks the number "Needs attention".
+- **Lag**: webhooks are applied by the minute sweep, so delivered/read/replies show within about a
+  minute. Not yet: Embedded Signup, media messages, interactive (list) messages, per-number pacing
+  beyond the 80/s default, pricing from status webhooks into message charges (billing).
+
 ## Webhook notes
 
 - **Settings → Webhooks** (owner, admin, developer): add an HTTPS endpoint (port 443/8443, public address), choose events, and copy the signing secret, which is shown once and stored encrypted in the credential vault. The endpoint page lists recent deliveries and offers **Send test event** (`ping`), **Rotate signing secret** (the old secret also signs for 24 hours), **Pause/Resume**, **Remove** and **Replay** for failed deliveries (one, or all).

@@ -1,7 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { isSandbox, SandboxWhatsAppProvider, whatsAppProviderFor } from '@nudgely/adapters';
+import {
+  contextForAccount,
+  isSandbox,
+  SandboxWhatsAppProvider,
+  whatsAppProviderFor,
+} from '@nudgely/adapters';
 import { ProviderError, type AdapterContext } from '@nudgely/core/ports';
 import {
+  channelAccountForMessage,
+  sendAccount,
+  type CredentialVault,
+  type Pool,
+  type WhatsAppSendAccount,
   activeCampaignRuns,
   dueCampaigns,
   recordMessageStatus,
@@ -18,23 +28,63 @@ const BATCH = 50;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+export interface SendDeps {
+  pool: Pool;
+  vault?: CredentialVault;
+}
+
+const NO_CREDENTIALS = {
+  use: () => Promise.reject(new Error('no credentials configured for this provider')),
+};
+const ACCOUNT_TTL_MS = 5 * 60_000;
+
 /**
- * Sends one message through the account's provider. Credentials are not wired yet: the only
- * provider (sandbox) needs none, and the Meta adapter will receive a vault-backed handle.
+ * Builds the adapter context for a message: the sandbox needs nothing; a Meta number needs its
+ * ids and access token, read from the vault once per account and kept for five minutes in this
+ * run's memory only.
  */
-export function providerSend(workspaceId: string, channelAccountId = 'unknown') {
-  return async (provider: string, req: SendRequest): Promise<SendOutcome> => {
-    const ctx: AdapterContext = {
+export function contextFor(workspaceId: string, deps?: SendDeps) {
+  const cache = new Map<string, { at: number; account: WhatsAppSendAccount }>();
+  return async (provider: string, messageId: string): Promise<AdapterContext> => {
+    const base = {
       workspaceId,
-      channelAccountId,
+      channelAccountId: 'unknown',
       requestId: randomUUID(),
-      credentials: {
-        use: () => Promise.reject(new Error('no credentials configured for this provider')),
-      },
+      credentials: NO_CREDENTIALS,
     };
+    if (isSandbox(provider) || !deps?.vault) return base;
+    const accountId = await channelAccountForMessage(deps.pool, workspaceId, messageId);
+    if (!accountId) return base;
+    let account = cache.get(accountId);
+    if (!account || Date.now() - account.at > ACCOUNT_TTL_MS) {
+      const a = await sendAccount(deps.pool, deps.vault, workspaceId, accountId);
+      if (!a) return base;
+      account = { at: Date.now(), account: a };
+      cache.set(a.id, account);
+    }
+    return contextForAccount(workspaceId, account.account);
+  };
+}
+
+export function sendFailure(err: unknown): SendOutcome {
+  if (err instanceof ProviderError)
+    return {
+      ok: false,
+      errorKind: err.kind,
+      errorCode: err.providerCode,
+      retryable: err.retryable,
+      retryAfterMs: err.retryAfterMs,
+    };
+  return { ok: false, errorKind: 'unknown', retryable: true };
+}
+
+/** Sends one template message through the account's provider. */
+export function providerSend(workspaceId: string, deps?: SendDeps) {
+  const ctxFor = contextFor(workspaceId, deps);
+  return async (provider: string, req: SendRequest): Promise<SendOutcome> => {
     try {
-      const p = whatsAppProviderFor(provider);
-      const r = await p.sendTemplate(ctx, {
+      const ctx = await ctxFor(provider, req.messageId);
+      const r = await whatsAppProviderFor(provider).sendTemplate(ctx, {
         to: req.to,
         templateName: req.templateName,
         language: req.language,
@@ -47,15 +97,7 @@ export function providerSend(workspaceId: string, channelAccountId = 'unknown') 
         pricingCategory: r.pricingHint?.category,
       };
     } catch (err) {
-      if (err instanceof ProviderError)
-        return {
-          ok: false,
-          errorKind: err.kind,
-          errorCode: err.providerCode,
-          retryable: err.retryable,
-          retryAfterMs: err.retryAfterMs,
-        };
-      return { ok: false, errorKind: 'unknown', retryable: true };
+      return sendFailure(err);
     }
   };
 }
@@ -92,9 +134,9 @@ export const campaignSend = defineTask<{ workspaceId: string; runId: string }>({
   concurrencyKey: (p) => p.runId,
   idempotencyKey: (p) => `campaign-send:${p.runId}`,
   parse: uuidPayload('workspaceId', 'runId'),
-  async run(p, { pool, log }) {
+  async run(p, { pool, log, services }) {
     const started = Date.now();
-    const send = providerSend(p.workspaceId);
+    const send = providerSend(p.workspaceId, { pool, vault: services.vault });
     const totals = { sent: 0, failed: 0, skipped: 0 };
     let last = '';
     while (Date.now() - started < SEND_SLICE_MS) {

@@ -35,6 +35,9 @@ export interface ChannelAccount {
   throughputMps: number | null;
   sandbox: boolean;
   connectedAt: Date | null;
+  lastCheckAt: Date | null;
+  /** Last problem seen by a health check (auth_expired, webhook_subscribe_failed ...). */
+  lastError: string | null;
 }
 
 const SANDBOX_PHONE = '+910000000000';
@@ -50,8 +53,10 @@ type Row = {
   messaging_limit_tier: string | null;
   throughput_mps: number | null;
   connected_at: Date | null;
+  last_health_check_at: Date | null;
+  last_error: string | null;
 };
-const COLS = `id, channel::text as channel, provider, display_name, status, phone_e164, quality_rating, messaging_limit_tier, throughput_mps, connected_at`;
+const COLS = `id, channel::text as channel, provider, display_name, status, phone_e164, quality_rating, messaging_limit_tier, throughput_mps, connected_at, last_health_check_at, config->>'last_error' as last_error`;
 const toAccount = (r: Row): ChannelAccount => ({
   id: r.id,
   channel: r.channel,
@@ -64,6 +69,8 @@ const toAccount = (r: Row): ChannelAccount => ({
   throughputMps: r.throughput_mps,
   sandbox: r.provider === 'sandbox',
   connectedAt: r.connected_at,
+  lastCheckAt: r.last_health_check_at,
+  lastError: r.last_error,
 });
 
 export async function listChannelAccounts(pool: Pool, actor: Actor): Promise<ChannelAccount[]> {

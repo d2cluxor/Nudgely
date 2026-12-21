@@ -8,7 +8,6 @@ import {
   parseDraft,
   type TemplateCategory,
 } from '@nudgely/core/templates';
-import { randomUUID } from 'node:crypto';
 import { whatsAppProviderFor } from '@nudgely/adapters';
 import {
   TemplateError,
@@ -19,6 +18,7 @@ import {
   submitTemplate,
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
+import { accountContext } from '@/lib/whatsapp';
 import { requireMembership } from '@/lib/session';
 import { TEMPLATE_STARTERS } from '@/lib/template-starters';
 import type { FormState } from './actions';
@@ -139,14 +139,9 @@ export async function submitTemplateAction(
     const accounts = await listChannelAccounts(appPool(), actor);
     const account = accounts.find((a) => a.channel === 'whatsapp' && a.status === 'active');
     if (!account) return { error: 'Connect a WhatsApp number in Settings → Channels first.' };
-    await submitTemplate(appPool(), actor, id, account.id, (input) =>
+    await submitTemplate(appPool(), actor, id, account.id, async (input) =>
       whatsAppProviderFor(account.provider).submitTemplate(
-        {
-          workspaceId: actor.workspaceId,
-          channelAccountId: account.id,
-          requestId: randomUUID(),
-          credentials: { use: () => Promise.reject(new Error('no credentials configured')) },
-        },
+        await accountContext(actor.workspaceId, account),
         input,
       ),
     );

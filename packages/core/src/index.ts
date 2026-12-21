@@ -14,3 +14,4 @@ export * from './journeys';
 export * from './webhooks';
 export * from './delivery';
 export * from './notifications';
+export * from './meta-whatsapp';

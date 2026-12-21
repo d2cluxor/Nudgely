@@ -1,0 +1,346 @@
+import {
+  META_GRAPH_VERSION_DEFAULT,
+  metaErrorKind,
+  parseMetaSlice,
+  routeMetaWebhook,
+} from '@nudgely/core';
+import {
+  ProviderError,
+  type AdapterContext,
+  type NormalizedEvent,
+  type SendResult,
+  type WhatsAppProvider,
+  type WhatsAppTemplateInput,
+} from '@nudgely/core/ports';
+
+/**
+ * WhatsApp Business Cloud API (Meta Graph API) adapter. The credential is a long-lived access
+ * token (a system-user token from the merchant's Meta Business, or the business token from
+ * Embedded Signup) kept encrypted in the credential vault; `ctx.credentials.use` hands it over
+ * for one call. `ctx.account` carries the WABA id and phone number id.
+ *
+ * Endpoints and fields follow the Cloud API reference [EXT-VERIFY against the Graph version in
+ * META_GRAPH_VERSION]. Webhook signature checks happen in ingress, not here.
+ */
+export interface MetaOptions {
+  graphVersion?: string;
+  baseUrl?: string;
+  /** Meta app id and secret, only for Embedded Signup's code exchange. */
+  appId?: string;
+  appSecret?: string;
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+}
+
+type Json = Record<string, unknown>;
+
+export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
+  readonly id = 'meta_cloud' as const;
+  readonly billingModes = ['merchant_direct_meta'] as const;
+  /** Cloud API default per-number throughput [EXT-VERIFY]; the worker paces to this. */
+  readonly throughputMps = 80;
+  readonly #base: string;
+  readonly #fetch: typeof fetch;
+  readonly #timeout: number;
+  readonly #appId?: string;
+  readonly #appSecret?: string;
+
+  constructor(opts: MetaOptions = {}) {
+    const version = opts.graphVersion ?? META_GRAPH_VERSION_DEFAULT;
+    this.#base = `${(opts.baseUrl ?? 'https://graph.facebook.com').replace(/\/+$/, '')}/${version}`;
+    this.#fetch = opts.fetch ?? fetch;
+    this.#timeout = opts.timeoutMs ?? 15_000;
+    this.#appId = opts.appId;
+    this.#appSecret = opts.appSecret;
+  }
+
+  // -- plumbing ---------------------------------------------------------------------------
+
+  async #call(
+    ctx: Pick<AdapterContext, 'credentials' | 'signal'> | null,
+    method: string,
+    path: string,
+    body?: Json,
+    token?: string,
+  ): Promise<Json> {
+    const run = async (bearer: string | undefined): Promise<Json> => {
+      const signal = ctx?.signal
+        ? AbortSignal.any([ctx.signal, AbortSignal.timeout(this.#timeout)])
+        : AbortSignal.timeout(this.#timeout);
+      let res: Response;
+      try {
+        res = await this.#fetch(`${this.#base}${path}`, {
+          method,
+          headers: {
+            ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
+            ...(body ? { 'content-type': 'application/json' } : {}),
+          },
+          body: body ? JSON.stringify(body) : undefined,
+          signal,
+        });
+      } catch {
+        throw new ProviderError('provider_unavailable', true, 'network');
+      }
+      const data = ((await res.json().catch(() => ({}))) ?? {}) as Json;
+      if (!res.ok || data.error) {
+        const err = (data.error ?? {}) as {
+          code?: number;
+          error_subcode?: number;
+          message?: string;
+        };
+        const { kind, retryable } = metaErrorKind(err.code, res.status);
+        const retryAfter = Number(res.headers.get('retry-after'));
+        throw new ProviderError(
+          kind,
+          retryable,
+          err.code !== undefined ? String(err.code) : `http_${res.status}`,
+          Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : undefined,
+        );
+      }
+      return data;
+    };
+    if (token !== undefined || !ctx) return run(token);
+    return ctx.credentials.use((secret) => run(secret.toString('utf8')));
+  }
+
+  #phone(ctx: AdapterContext): string {
+    const id = ctx.account?.phoneNumberId;
+    if (!id) throw new ProviderError('bad_request', false, 'missing_phone_number_id');
+    return encodeURIComponent(id);
+  }
+  #waba(ctx: AdapterContext): string {
+    const id = ctx.account?.wabaId;
+    if (!id) throw new ProviderError('bad_request', false, 'missing_waba_id');
+    return encodeURIComponent(id);
+  }
+
+  // -- onboarding -------------------------------------------------------------------------
+
+  /**
+   * Embedded Signup: swap the code from Meta's popup for a business token. The WABA and phone
+   * number ids come from the popup's session info, so the caller passes them alongside.
+   */
+  async completeSignup(code: string): Promise<{
+    wabaId: string;
+    phoneNumberId: string;
+    phoneE164: string;
+    credentialSecret: string;
+  }> {
+    if (!this.#appId || !this.#appSecret)
+      throw new ProviderError('bad_request', false, 'meta_app_not_configured');
+    const q = new URLSearchParams({ client_id: this.#appId, client_secret: this.#appSecret, code });
+    const r = await this.#call(null, 'GET', `/oauth/access_token?${q}`);
+    const token = typeof r.access_token === 'string' ? r.access_token : '';
+    if (!token) throw new ProviderError('auth_expired', false, 'no_token');
+    return { wabaId: '', phoneNumberId: '', phoneE164: '', credentialSecret: token };
+  }
+
+  /** Checks a token and ids before saving them: returns the number's details. */
+  async describeNumber(
+    token: string,
+    phoneNumberId: string,
+  ): Promise<{
+    phoneE164: string;
+    verifiedName: string;
+    qualityRating?: string;
+    messagingLimitTier?: string;
+    status: string;
+  }> {
+    const r = await this.#call(
+      null,
+      'GET',
+      `/${encodeURIComponent(phoneNumberId)}?fields=display_phone_number,verified_name,quality_rating,messaging_limit_tier,status,code_verification_status`,
+      undefined,
+      token,
+    );
+    const digits = String(r.display_phone_number ?? '').replace(/\D/g, '');
+    return {
+      phoneE164: digits ? `+${digits}` : '',
+      verifiedName: String(r.verified_name ?? ''),
+      qualityRating: typeof r.quality_rating === 'string' ? r.quality_rating : undefined,
+      messagingLimitTier:
+        typeof r.messaging_limit_tier === 'string' ? r.messaging_limit_tier : undefined,
+      status: typeof r.status === 'string' ? r.status : 'CONNECTED',
+    };
+  }
+
+  async registerPhone(ctx: AdapterContext, pin: string): Promise<void> {
+    await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/register`, {
+      messaging_product: 'whatsapp',
+      pin,
+    });
+  }
+
+  async subscribeAppToWaba(ctx: AdapterContext): Promise<void> {
+    await this.#call(ctx, 'POST', `/${this.#waba(ctx)}/subscribed_apps`);
+  }
+
+  async getPhoneHealth(ctx: AdapterContext) {
+    const r = await this.#call(
+      ctx,
+      'GET',
+      `/${this.#phone(ctx)}?fields=quality_rating,messaging_limit_tier,status,throughput`,
+    );
+    const level = String((r.throughput as Json | undefined)?.level ?? '');
+    return {
+      status: typeof r.status === 'string' ? r.status : 'CONNECTED',
+      qualityRating: typeof r.quality_rating === 'string' ? r.quality_rating : undefined,
+      messagingLimitTier:
+        typeof r.messaging_limit_tier === 'string' ? r.messaging_limit_tier : undefined,
+      throughputMps: level === 'HIGH' ? 1000 : this.throughputMps,
+    };
+  }
+
+  // -- templates --------------------------------------------------------------------------
+
+  async submitTemplate(ctx: AdapterContext, t: WhatsAppTemplateInput) {
+    const r = await this.#call(ctx, 'POST', `/${this.#waba(ctx)}/message_templates`, {
+      name: t.name,
+      language: t.language,
+      category: t.category.toUpperCase(),
+      components: t.components,
+    });
+    return { externalTemplateId: String(r.id ?? ''), status: String(r.status ?? 'PENDING') };
+  }
+
+  async listTemplates(ctx: AdapterContext, cursor?: string) {
+    const q = new URLSearchParams({
+      fields: 'id,name,language,status,category,rejected_reason',
+      limit: '100',
+    });
+    if (cursor) q.set('after', cursor);
+    const r = await this.#call(ctx, 'GET', `/${this.#waba(ctx)}/message_templates?${q}`);
+    const items = (Array.isArray(r.data) ? r.data : []).map((x: Json) => ({
+      externalTemplateId: String(x.id ?? ''),
+      name: String(x.name ?? ''),
+      language: String(x.language ?? ''),
+      status: String(x.status ?? ''),
+      category: String(x.category ?? '').toLowerCase(),
+      ...(typeof x.rejected_reason === 'string' && x.rejected_reason !== 'NONE'
+        ? { reason: x.rejected_reason }
+        : {}),
+    }));
+    const paging = r.paging as { next?: string; cursors?: { after?: string } } | undefined;
+    return {
+      items,
+      ...(paging?.next && paging.cursors?.after ? { next: paging.cursors.after } : {}),
+    };
+  }
+
+  async deleteTemplate(ctx: AdapterContext, name: string): Promise<void> {
+    await this.#call(
+      ctx,
+      'DELETE',
+      `/${this.#waba(ctx)}/message_templates?name=${encodeURIComponent(name)}`,
+    );
+  }
+
+  // -- messaging --------------------------------------------------------------------------
+
+  async sendTemplate(
+    ctx: AdapterContext,
+    msg: {
+      to: string;
+      templateName: string;
+      language: string;
+      components: unknown[];
+      clientReference: string;
+    },
+  ): Promise<SendResult> {
+    const r = await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/messages`, {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: msg.to.replace(/^\+/, ''),
+      type: 'template',
+      template: {
+        name: msg.templateName,
+        language: { code: msg.language },
+        components: msg.components,
+      },
+      biz_opaque_callback_data: msg.clientReference,
+    });
+    return { providerMessageId: firstMessageId(r), acceptedAt: new Date() };
+  }
+
+  async sendSessionMessage(
+    ctx: AdapterContext,
+    msg: {
+      to: string;
+      body: { type: 'text' | 'interactive' | 'image' | 'document'; payload: unknown };
+      clientReference: string;
+    },
+  ): Promise<SendResult> {
+    const r = await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/messages`, {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: msg.to.replace(/^\+/, ''),
+      type: msg.body.type,
+      [msg.body.type]:
+        msg.body.type === 'text'
+          ? { preview_url: false, ...(msg.body.payload as Json) }
+          : msg.body.payload,
+      biz_opaque_callback_data: msg.clientReference,
+    });
+    return {
+      providerMessageId: firstMessageId(r),
+      acceptedAt: new Date(),
+      pricingHint: { category: 'service', billable: false },
+    };
+  }
+
+  async uploadMedia(
+    ctx: AdapterContext,
+    file: { bytes: Uint8Array; mime: string },
+  ): Promise<{ mediaId: string }> {
+    return ctx.credentials.use(async (secret) => {
+      const form = new FormData();
+      form.set('messaging_product', 'whatsapp');
+      form.set('type', file.mime);
+      form.set('file', new Blob([new Uint8Array(file.bytes)], { type: file.mime }), 'upload');
+      const res = await this.#fetch(`${this.#base}/${this.#phone(ctx)}/media`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${secret.toString('utf8')}` },
+        body: form,
+        signal: AbortSignal.timeout(this.#timeout * 2),
+      });
+      const data = (await res.json().catch(() => ({}))) as Json;
+      if (!res.ok || typeof data.id !== 'string') {
+        const code = (data.error as { code?: number } | undefined)?.code;
+        const { kind, retryable } = metaErrorKind(code, res.status);
+        throw new ProviderError(
+          kind,
+          retryable,
+          code !== undefined ? String(code) : `http_${res.status}`,
+        );
+      }
+      return { mediaId: data.id };
+    });
+  }
+
+  async markRead(ctx: AdapterContext, providerMessageId: string): Promise<void> {
+    await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/messages`, {
+      messaging_product: 'whatsapp',
+      status: 'read',
+      message_id: providerMessageId,
+    });
+  }
+
+  // -- webhooks (signature is verified in ingress) ------------------------------------------
+
+  verifyWebhook(): boolean {
+    throw new Error('Verify X-Hub-Signature-256 in ingress (verifyMetaSignature).');
+  }
+  routeKeys(payload: unknown) {
+    return routeMetaWebhook(payload);
+  }
+  parseWebhook(slice: unknown): NormalizedEvent[] {
+    return parseMetaSlice(slice);
+  }
+}
+
+function firstMessageId(r: Json): string {
+  const id = (Array.isArray(r.messages) ? (r.messages[0] as Json | undefined)?.id : undefined) as
+    string | undefined;
+  if (!id) throw new ProviderError('unknown', false, 'no_message_id');
+  return id;
+}

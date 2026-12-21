@@ -1,0 +1,289 @@
+import type { NormalizedEvent, ProviderErrorKind } from './ports/common';
+
+/**
+ * Pure helpers for the WhatsApp Business Cloud API (Meta Graph API): webhook routing and parsing,
+ * and the error-code table. No network and no crypto here; the adapter (packages/adapters) makes
+ * the calls and ingress verifies X-Hub-Signature-256 before any of this runs.
+ *
+ * Webhook shape (field "messages"):
+ *   { object: 'whatsapp_business_account', entry: [{ id: <WABA id>, changes: [{ field: 'messages',
+ *     value: { metadata: { phone_number_id }, contacts?, messages?, statuses?, errors? } }] }] }
+ * Template and account updates arrive under other fields keyed only by the WABA id (entry.id).
+ */
+
+export const META_GRAPH_VERSION_DEFAULT = 'v23.0';
+
+export interface MetaRouteSlice {
+  /** phone_number_id for message traffic, WABA id for template and account updates. */
+  externalAccountId: string;
+  dedupeKey: string;
+  topic: string;
+  slice: unknown;
+}
+
+type Obj = Record<string, unknown>;
+const obj = (v: unknown): Obj | null =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : null;
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
+
+/** Splits one webhook POST into one slice per message, status or update (each deduped on its own). */
+export function routeMetaWebhook(payload: unknown): MetaRouteSlice[] {
+  const out: MetaRouteSlice[] = [];
+  const root = obj(payload);
+  if (!root || root.object !== 'whatsapp_business_account') return out;
+  for (const e of arr(root.entry)) {
+    const entry = obj(e);
+    const wabaId = str(entry?.id);
+    for (const c of arr(entry?.changes)) {
+      const change = obj(c);
+      const field = str(change?.field);
+      const value = obj(change?.value);
+      if (!field || !value) continue;
+      if (field === 'messages') {
+        const phoneNumberId = str(obj(value.metadata)?.phone_number_id);
+        if (!phoneNumberId) continue;
+        const contacts = arr(value.contacts);
+        for (const m of arr(value.messages)) {
+          const id = str(obj(m)?.id);
+          if (id)
+            out.push({
+              externalAccountId: phoneNumberId,
+              dedupeKey: `msg:${id}`,
+              topic: 'messages',
+              slice: { type: 'message', message: m, contacts },
+            });
+        }
+        for (const s of arr(value.statuses)) {
+          const st = obj(s);
+          const id = str(st?.id);
+          const status = str(st?.status);
+          if (id && status)
+            out.push({
+              externalAccountId: phoneNumberId,
+              dedupeKey: `status:${id}:${status}`,
+              topic: 'statuses',
+              slice: { type: 'status', status: s },
+            });
+        }
+      } else if (
+        wabaId &&
+        (field === 'message_template_status_update' ||
+          field === 'phone_number_quality_update' ||
+          field === 'account_update')
+      ) {
+        const tid = value.message_template_id;
+        const ref =
+          typeof tid === 'number' || typeof tid === 'string'
+            ? String(tid)
+            : (str(value.display_phone_number) ?? '');
+        const ev = str(value.event) ?? str(value.current_limit) ?? '';
+        const stamp =
+          typeof value.timestamp === 'number' || typeof value.timestamp === 'string'
+            ? String(value.timestamp)
+            : '';
+        out.push({
+          externalAccountId: wabaId,
+          dedupeKey: `${field}:${ref}:${ev}:${stamp}`.slice(0, 200),
+          topic: field,
+          slice: { type: field, value },
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/** "919876543210" → "+919876543210". */
+export function metaPhoneToE164(waId: string | undefined): string | null {
+  if (!waId) return null;
+  const digits = waId.replace(/\D/g, '');
+  return /^[1-9]\d{7,14}$/.test(digits) ? `+${digits}` : null;
+}
+
+const tsToDate = (v: unknown): Date => {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? new Date(n * 1000) : new Date();
+};
+
+/** Turns one routed slice into normalised events (see ports/common.ts). Unknown shapes give []. */
+export function parseMetaSlice(slice: unknown): NormalizedEvent[] {
+  const s = obj(slice);
+  if (!s) return [];
+  if (s.type === 'status') {
+    const st = obj(s.status);
+    const id = str(st?.id);
+    const status = str(st?.status);
+    if (!id || !status || !['sent', 'delivered', 'read', 'failed'].includes(status)) return [];
+    const err = obj(arr(st?.errors)[0]);
+    const pricing = obj(st?.pricing);
+    return [
+      {
+        kind: 'message_status',
+        providerMessageId: id,
+        status: status as 'sent' | 'delivered' | 'read' | 'failed',
+        occurredAt: tsToDate(st?.timestamp),
+        ...(err?.code !== undefined ? { errorCode: String(err.code) } : {}),
+        ...(pricing
+          ? {
+              pricing: {
+                category: str(pricing.category) ?? 'unknown',
+                billable: pricing.billable !== false,
+              },
+            }
+          : {}),
+      },
+    ];
+  }
+  if (s.type === 'message') {
+    const m = obj(s.message);
+    const id = str(m?.id);
+    const from = metaPhoneToE164(str(m?.from));
+    if (!m || !id || !from) return [];
+    const kind = str(m.type) ?? 'other';
+    const context = str(obj(m.context)?.id);
+    const base = {
+      kind: 'inbound_message' as const,
+      providerMessageId: id,
+      from,
+      occurredAt: tsToDate(m.timestamp),
+      ...(context ? { contextProviderMessageId: context } : {}),
+    };
+    if (kind === 'text') return [{ ...base, type: 'text', text: str(obj(m.text)?.body) ?? '' }];
+    if (kind === 'button') {
+      const b = obj(m.button);
+      return [
+        {
+          ...base,
+          type: 'button',
+          text: str(b?.text) ?? '',
+          ...(str(b?.payload) ? { buttonPayload: str(b?.payload) } : {}),
+        },
+      ];
+    }
+    if (kind === 'interactive') {
+      const i = obj(m.interactive);
+      const reply = obj(i?.button_reply) ?? obj(i?.list_reply);
+      return [
+        {
+          ...base,
+          type: 'interactive',
+          text: str(reply?.title) ?? '',
+          ...(str(reply?.id) ? { buttonPayload: str(reply?.id) } : {}),
+        },
+      ];
+    }
+    if (['image', 'video', 'audio', 'document', 'sticker'].includes(kind)) {
+      const caption = str(obj(m[kind])?.caption);
+      return [{ ...base, type: 'media', ...(caption ? { text: caption } : {}) }];
+    }
+    return [{ ...base, type: 'other' }];
+  }
+  if (s.type === 'message_template_status_update') {
+    const v = obj(s.value);
+    const id = v?.message_template_id;
+    const event = str(v?.event);
+    if ((typeof id !== 'string' && typeof id !== 'number') || !event) return [];
+    const reason = str(v?.reason);
+    return [
+      {
+        kind: 'template_status',
+        externalTemplateId: String(id),
+        status: event,
+        ...(reason && reason !== 'NONE' ? { reason } : {}),
+      },
+    ];
+  }
+  if (s.type === 'phone_number_quality_update') {
+    const v = obj(s.value);
+    const out: NormalizedEvent[] = [];
+    const limit = str(v?.current_limit);
+    if (limit) out.push({ kind: 'account_update', field: 'messaging_limit', value: limit });
+    const event = str(v?.event);
+    if (event === 'FLAGGED' || event === 'UNFLAGGED')
+      out.push({
+        kind: 'account_update',
+        field: 'quality_rating',
+        value: event === 'FLAGGED' ? 'RED' : 'GREEN',
+      });
+    return out;
+  }
+  if (s.type === 'account_update') {
+    const event = str(obj(s.value)?.event);
+    return event ? [{ kind: 'account_update', field: 'status', value: event }] : [];
+  }
+  return [];
+}
+
+/** Template status from Meta → our template status. */
+export function metaTemplateStatus(
+  status: string,
+): 'approved' | 'rejected' | 'submitted' | 'paused' | 'disabled' {
+  switch (status.toUpperCase()) {
+    case 'APPROVED':
+      return 'approved';
+    case 'REJECTED':
+      return 'rejected';
+    case 'PAUSED':
+      return 'paused';
+    case 'DISABLED':
+    case 'DELETED':
+    case 'PENDING_DELETION':
+      return 'disabled';
+    default:
+      return 'submitted';
+  }
+}
+
+/**
+ * Meta error code → our error kind and whether to retry. Codes from the Cloud API error reference
+ * [EXT-VERIFY: Meta adds codes over time; anything unknown is "unknown", retryable on 5xx only].
+ */
+export function metaErrorKind(
+  code: number | undefined,
+  httpStatus: number,
+): { kind: ProviderErrorKind; retryable: boolean } {
+  switch (code) {
+    case 190:
+    case 10:
+    case 200:
+      return { kind: 'auth_expired', retryable: false };
+    case 4:
+    case 80007:
+    case 130429:
+    case 131056:
+      return { kind: 'rate_limited', retryable: true };
+    case 131048:
+    case 368:
+      return { kind: 'quality_paused', retryable: false };
+    case 131026:
+    case 131021:
+    case 131030:
+      return { kind: 'invalid_recipient', retryable: false };
+    case 131047:
+      return { kind: 'outside_service_window', retryable: false };
+    case 131050:
+      return { kind: 'not_opted_in', retryable: false };
+    case 132000:
+    case 132001:
+    case 132005:
+    case 132007:
+    case 132012:
+    case 132015:
+    case 132016:
+      return { kind: 'template_not_approved', retryable: false };
+    case 131000:
+    case 131016:
+    case 1:
+    case 2:
+      return { kind: 'provider_unavailable', retryable: true };
+    case 100:
+    case 131008:
+    case 131009:
+      return { kind: 'bad_request', retryable: false };
+  }
+  if (httpStatus === 429) return { kind: 'rate_limited', retryable: true };
+  if (httpStatus >= 500) return { kind: 'provider_unavailable', retryable: true };
+  if (httpStatus === 401) return { kind: 'auth_expired', retryable: false };
+  return { kind: 'unknown', retryable: false };
+}
