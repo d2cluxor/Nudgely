@@ -1,0 +1,191 @@
+#!/usr/bin/env node
+/**
+ * One-command local setup. Works on Windows, macOS and Linux (no psql needed).
+ *
+ *   pnpm setup:local                       # uses postgres@localhost:5432, password from PGPASSWORD
+ *   pnpm setup:local -- postgres://postgres:secret@localhost:5432/postgres
+ *   pnpm setup:local -- --force            # rewrite the settings files and reset the app passwords
+ *
+ * It creates the database (default "nudgely", or NUDGELY_DB), applies every migration and the seed
+ * (all files are safe to re-run), creates the three login roles the apps connect as, and writes
+ * apps/web/.env.local, apps/ingress/.env.local and apps/worker/.env.local with fresh secrets.
+ * Settings files that already exist are left alone unless --force is given.
+ *
+ * `pnpm db:migrate` runs only the migration + seed part, against DATABASE_ADMIN_URL or the same
+ * argument. Use it after pulling new code.
+ */
+import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const args = process.argv.slice(2).filter((a) => a !== '--');
+const force = args.includes('--force');
+const migrateOnly = args.includes('--migrate-only');
+const urlArg = args.find((a) => !a.startsWith('--'));
+const adminUrl =
+  urlArg || process.env.DATABASE_ADMIN_URL || 'postgres://postgres@localhost:5432/postgres';
+const dbName = process.env.NUDGELY_DB || 'nudgely';
+
+const ROLES = [
+  { login: 'nudgely_app', group: 'app_user' },
+  { login: 'nudgely_auth', group: 'app_auth' },
+  { login: 'nudgely_ingress', group: 'app_ingress' },
+];
+const ENV_FILES = {
+  web: join(ROOT, 'apps/web/.env.local'),
+  ingress: join(ROOT, 'apps/ingress/.env.local'),
+  worker: join(ROOT, 'apps/worker/.env.local'),
+};
+
+function withDatabase(url, db) {
+  const u = new URL(url);
+  u.pathname = '/' + db;
+  return u;
+}
+
+async function connect(url) {
+  const client = new pg.Client({ connectionString: url.toString() });
+  try {
+    await client.connect();
+  } catch (err) {
+    const u = new URL(url);
+    console.error(`\nCould not connect to Postgres at ${u.hostname}:${u.port || 5432} as "${u.username}".`);
+    console.error(`  ${err.message}`);
+    console.error('Check that PostgreSQL 16 is running and the password is right. Either set it first:');
+    console.error('  PowerShell:  $env:PGPASSWORD="your-postgres-password"');
+    console.error('  bash:        export PGPASSWORD=your-postgres-password');
+    console.error('or pass a full address: pnpm setup:local -- postgres://postgres:PASSWORD@localhost:5432/postgres\n');
+    process.exit(1);
+  }
+  return client;
+}
+
+async function ensureDatabase() {
+  const admin = await connect(adminUrl);
+  const { rows } = await admin.query('select current_setting($1)::int as v', ['server_version_num']);
+  if (rows[0].v < 160000) {
+    console.warn(`Warning: PostgreSQL ${Math.floor(rows[0].v / 10000)} found; Nudgely is built for 16.`);
+  }
+  const exists = await admin.query('select 1 from pg_database where datname = $1', [dbName]);
+  if (exists.rowCount === 0) {
+    await admin.query(`create database "${dbName.replace(/"/g, '""')}"`);
+    console.log(`Created database ${dbName}`);
+  } else {
+    console.log(`Database ${dbName} already exists`);
+  }
+  await admin.end();
+}
+
+async function migrate(client) {
+  const dir = join(ROOT, 'db/migrations');
+  const files = readdirSync(dir)
+    .filter((f) => /^\d+.*\.sql$/.test(f))
+    .sort()
+    .map((f) => join(dir, f));
+  files.push(join(ROOT, 'db/seed/001_seed.sql'));
+  await client.query("set client_min_messages = 'warning'");
+  for (const file of files) {
+    try {
+      // A multi-statement query runs as one transaction, but psql runs a file statement by
+      // statement. Some files add enum values before their begin; (they must be committed before
+      // use), so send what comes before the first begin; line on its own.
+      const sql = readFileSync(file, 'utf8');
+      const at = sql.search(/^begin;\s*$/im);
+      if (at > 0 && sql.slice(0, at).replace(/--.*$/gm, '').trim()) {
+        await client.query(sql.slice(0, at));
+        await client.query(sql.slice(at));
+      } else {
+        await client.query(sql);
+      }
+    } catch (err) {
+      console.error(`\nFailed in ${file.slice(ROOT.length + 1)}: ${err.message}`);
+      process.exit(1);
+    }
+  }
+  console.log(`Applied ${files.length - 1} migrations and the seed`);
+}
+
+const secret = (n = 32) => randomBytes(n).toString('base64');
+const password = () => randomBytes(18).toString('hex');
+
+async function setRoles(client) {
+  const pw = {};
+  for (const r of ROLES) {
+    pw[r.login] = password();
+    const exists = await client.query('select 1 from pg_roles where rolname = $1', [r.login]);
+    // Role names are constants and the password is hex, so plain interpolation is safe here.
+    await client.query(
+      exists.rowCount === 0
+        ? `create role ${r.login} login password '${pw[r.login]}'`
+        : `alter role ${r.login} login password '${pw[r.login]}'`,
+    );
+    await client.query(`grant ${r.group} to ${r.login}`);
+  }
+  console.log(`Login roles ready: ${ROLES.map((r) => r.login).join(', ')}`);
+  return pw;
+}
+
+function writeEnvFiles(pw) {
+  const u = new URL(adminUrl);
+  const host = `${u.hostname}:${u.port || 5432}`;
+  const db = (login) => `postgres://${login}:${pw[login]}@${host}/${dbName}`;
+  const kek = secret();
+  const lines = (obj) =>
+    '# Written by pnpm setup:local. Local development only; never use these values in production.\n' +
+    Object.entries(obj)
+      .map(([k, v]) => `${k}=${v}`)
+      .join('\n') +
+    '\n';
+  writeFileSync(
+    ENV_FILES.web,
+    lines({
+      DATABASE_URL: db('nudgely_app'),
+      AUTH_DATABASE_URL: db('nudgely_auth'),
+      BETTER_AUTH_SECRET: secret(),
+      BETTER_AUTH_URL: 'http://localhost:3000',
+      LOCAL_KEK_BASE64: kek,
+      ALLOW_LOCAL_KEK: '1',
+      API_KEY_PEPPER_BASE64: secret(),
+      ENABLE_SANDBOX_CHANNEL: '1',
+      LINK_BASE_URL: 'http://localhost:3001',
+    }),
+  );
+  writeFileSync(
+    ENV_FILES.ingress,
+    lines({
+      INGRESS_DATABASE_URL: db('nudgely_ingress'),
+      SHOPIFY_API_SECRET: 'local-test-secret',
+    }),
+  );
+  writeFileSync(
+    ENV_FILES.worker,
+    lines({
+      DATABASE_URL_WORKER: db('nudgely_app'),
+      LOCAL_KEK_BASE64: kek,
+      ALLOW_LOCAL_KEK: '1',
+      LINK_BASE_URL: 'http://localhost:3001',
+      WORKER_HEALTH_PORT: '3002',
+    }),
+  );
+  console.log('Wrote apps/web/.env.local, apps/ingress/.env.local, apps/worker/.env.local');
+}
+
+if (!migrateOnly) await ensureDatabase();
+const client = await connect(withDatabase(adminUrl, dbName));
+await migrate(client);
+if (!migrateOnly) {
+  const present = Object.values(ENV_FILES).filter((f) => existsSync(f));
+  if (present.length > 0 && !force) {
+    console.log(
+      'Settings files already exist, so logins and settings were left as they are.\n' +
+        'Run "pnpm setup:local -- --force" to make fresh ones.',
+    );
+  } else {
+    writeEnvFiles(await setRoles(client));
+  }
+}
+await client.end();
+console.log(migrateOnly ? 'Done.' : '\nDone. Start everything with:  pnpm dev\nThen open http://localhost:3000');

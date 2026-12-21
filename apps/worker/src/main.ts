@@ -1,4 +1,7 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { resolve } from 'node:path';
+import { parseEnv } from 'node:util';
 import { keyProviderFromEnv } from '@nudgely/crypto';
 import { CredentialVault, IdentityHasher, createPool } from '@nudgely/db';
 import {
@@ -18,6 +21,15 @@ import { readConfig } from './config';
  * Connects as a login role granted app_user (doc 05 §7); every query still goes through
  * withWorkspace()/withRole(), so RLS applies exactly as in the web app.
  */
+// Local runs: read apps/worker/.env.local (written by `pnpm setup:local`). Variables already set in
+// the environment win, so production settings are never overridden by a stray file.
+const envFile = resolve(process.cwd(), '.env.local');
+if (existsSync(envFile)) {
+  for (const [k, v] of Object.entries(parseEnv(readFileSync(envFile, 'utf8')))) {
+    if (process.env[k] === undefined) process.env[k] = v;
+  }
+}
+
 const config = readConfig(process.env);
 const log = consoleLogger;
 const pool = createPool(config.databaseUrl, config.poolSize);

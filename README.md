@@ -46,14 +46,30 @@ Not here yet, by design: `apps/admin`, a Trigger.dev adapter for `packages/jobs`
 
 ## Getting started
 
-Requires Node 22 and pnpm 10.
+Requires Node 22, pnpm 10 and PostgreSQL 16. Works on Windows, macOS and Linux.
 
 ```bash
 pnpm install
-cp .env.example apps/web/.env.local   # fill DATABASE_URL, AUTH_DATABASE_URL, BETTER_AUTH_SECRET
-pnpm dev          # web on :3000, ingress on :3001, worker (needs DATABASE_URL_WORKER)
+pnpm setup:local    # database, tables, logins and the three .env.local files (see below)
+pnpm dev            # web on :3000, ingress on :3001, worker (health on :3002)
+```
+
+`pnpm setup:local` connects as `postgres@localhost:5432` with the password in `PGPASSWORD`, or
+takes a full address: `pnpm setup:local -- postgres://postgres:PASSWORD@localhost:5432/postgres`.
+It creates the `nudgely` database (or `NUDGELY_DB`), applies every migration and the seed, creates
+the `nudgely_app`, `nudgely_auth` and `nudgely_ingress` logins with random passwords, and writes
+`apps/web/.env.local`, `apps/ingress/.env.local` and `apps/worker/.env.local` with fresh secrets and
+the sandbox WhatsApp number and test store switched on. Re-running it is safe; existing settings
+files are kept unless you add `-- --force`. After pulling new code, run `pnpm db:migrate` (same
+address rules). Verification and invite emails print in the terminal until Resend is set up.
+
+The worker reads `apps/worker/.env.local` itself; variables already set in the environment win.
+
+```bash
 pnpm lint && pnpm typecheck && pnpm test
 ```
+
+What is still to be built, and in which order: [docs/BUILD-PLAN.md](docs/BUILD-PLAN.md).
 
 ### Database checks (local Postgres 16)
 

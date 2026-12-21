@@ -13,7 +13,9 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "db:validate": "bash db/tests/run_validation.sh"
+    "db:validate": "bash db/tests/run_validation.sh",
+    "setup:local": "node packages/db/scripts/setup-local.mjs",
+    "db:migrate": "node packages/db/scripts/setup-local.mjs --migrate-only"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.0",

@@ -1,0 +1,58 @@
+# Nudgely: what is left to build
+
+Written on 2026-12-21. It lists everything still missing for a P1 launch (doc 16) and the order it
+will be built in. Each step ships as its own commit, with tests, on the development branch.
+
+## Where things stand
+
+Built and tested, running on the sandbox WhatsApp number and the test store:
+
+- Sign-up and login, workspaces, team and roles, audit log, notifications, search
+- Contacts, consent, CSV import, erasure and data export, segments, RFM
+- Templates (drafts and a pretend approval), campaigns, link clicks, attribution, replies inbox
+- The journey engine and the playbooks: abandoned cart, COD confirmation, COD-to-prepaid, welcome,
+  browse abandonment, order status, plus playbook updates
+- The Shopify order and customer normaliser, the Shopify webhook endpoint, outbound webhooks
+- The background worker, analytics and the health page
+
+## Defaults chosen for the open questions
+
+These keep the work moving. Each one can be changed later, and the code keeps every choice in one
+place.
+
+| Question                              | Default used                                                     | How hard to change later          |
+| ------------------------------------- | ---------------------------------------------------------------- | --------------------------------- |
+| Roles: 6 or 7?                        | Keep the 6 database roles; billing actions go to owner and admin | Small: one role-matrix row        |
+| System email: Resend or SES?          | Resend (already wired)                                           | Small: the mailer is one file     |
+| Payment-link provider                 | Razorpay Payment Links (doc 13 already uses Razorpay)            | Medium: one adapter behind a port |
+| Extra playbooks (win-back and others) | Not built until the owner decides                                | n/a                               |
+
+## Build order
+
+Steps marked **needs an account** can be fully coded and tested against recorded API responses
+here. They only go live once the account's keys are added in settings.
+
+| #   | Step                               | What it delivers                                                                                                                                                                                                         | Needs an account           |
+| --- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------- |
+| 1   | **Local setup and deploy kit**     | `pnpm setup:local` (one command, works on Windows: database, tables, logins, settings files); `pnpm db:migrate`; worker reads its settings file; VPS deploy guide (Ubuntu, Nginx, SSL, PM2, backups)                     | No                         |
+| 2   | **Real WhatsApp (Meta Cloud API)** | Send adapter, delivery-status and reply webhooks on ingress with signature check, connect a number with a token (Embedded Signup when Meta approves the app), template submit and status sync, quality and tier tracking | Meta app + WhatsApp number |
+| 3   | **Shopify app**                    | OAuth install, webhook registration, 365-day backfill, 15-minute reconciliation, privacy webhooks, uninstall, order tagging and marking COD orders paid                                                                  | Shopify Partner app        |
+| 4   | **Shopify web pixel**              | Product views and add-to-cart from the live store for browse abandonment                                                                                                                                                 | Shopify Partner app        |
+| 5   | **Payment links (Razorpay)**       | Real COD-to-prepaid links, payment webhook, refunds left to the merchant                                                                                                                                                 | Razorpay account           |
+| 6   | **Email channel**                  | Resend adapter for system and marketing email, domain verification (SPF, DKIM, DMARC), email templates, unsubscribe link, bounces and complaints to suppression, email steps in journeys and campaigns                   | Resend account + domain    |
+| 7   | **Public REST API**                | API keys with scopes (already in crypto and core), rate limits, contacts, events, orders and messages endpoints, OpenAPI docs page                                                                                       | No                         |
+| 8   | **Billing and wallet**             | Plans and trial limits, Razorpay subscriptions, Shopify Billing, wallet ledger and holds, message charges, GST invoices, dunning, pricing page                                                                           | Razorpay; Shopify Partner  |
+| 9   | **Visual journey editor**          | Canvas to view and edit journeys (React Flow), validation on the canvas, publish as a new version                                                                                                                        | No                         |
+| 10  | **Onboarding wizard**              | First-run steps: store, WhatsApp number, first playbook                                                                                                                                                                  | No                         |
+| 11  | **Admin console**                  | Staff login, workspace search, trial extension, credits, feature flags, audited impersonation                                                                                                                            | No                         |
+| 12  | **Hardening**                      | Rate limits, error tracking, uptime checks, backups and a restore drill, load test, security review fixes                                                                                                                | No                         |
+
+## Things only the owner can do (start now, they take weeks)
+
+- Meta Business Verification and a Meta app with WhatsApp; App Review for Embedded Signup
+- Shopify Partner account and an app; app listing review later
+- Razorpay account with KYC; enable Payment Links and Subscriptions
+- Resend account and a sending domain
+- A VPS (Ubuntu, about 8 GB RAM) and a domain such as `app.yourdomain.com` plus `go.yourdomain.com`
+  for the link and webhook address
+- Legal: privacy policy, terms, refund policy pages (Razorpay and Meta ask for them)
