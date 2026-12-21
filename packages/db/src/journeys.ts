@@ -305,7 +305,9 @@ function installNotes(def: JourneyDefinition): string[] {
     notes.push(
       `Sent 15 minutes after a cash-on-delivery order of ₹${PREPAID_MIN_ORDER} or more, unless the order is cancelled, already paid or the customer asked to cancel it.`,
       'Payment links are test links for now: a test page where you can “pay” without money moving. Real links come from your payment gateway once it is connected.',
-      'When the customer pays, the order is marked paid and tagged “converted_to_prepaid”. Links stop working after 24 hours.',
+      def.nodes.some((n) => n.config.template_key === 'cod_to_prepaid_paid')
+        ? 'When the customer pays, the order is marked paid and tagged “converted_to_prepaid”, and they get a thank-you message saying nothing is due on delivery. Links stop working after 24 hours.'
+        : 'When the customer pays, the order is marked paid and tagged “converted_to_prepaid”. Links stop working after 24 hours.',
     );
   }
   if (def.trigger?.type === 'order_created')
@@ -665,6 +667,18 @@ export function starterTemplates(linkBase: string): Record<string, TemplateDraft
         'body.3': { sample: '₹50', binding: 'payment.saving' },
         'body.4': { sample: '₹949', binding: 'payment.amount' },
         'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'payment.url' },
+      },
+    },
+    cod_to_prepaid_paid: {
+      ...base,
+      name: 'cod_to_prepaid_paid',
+      category: 'utility',
+      body: 'Hi {{1}}, thank you! We have received your payment of {{2}} for order {{3}}. Nothing to pay on delivery: your order ships as usual.',
+      buttons: [],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: '₹949', binding: 'payment.amount' },
+        'body.3': { sample: '#1001', binding: 'order.name' },
       },
     },
     order_cancelled: {

@@ -668,6 +668,7 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     expect(setup.slots.map((x) => [x.key, x.needs])).toEqual([
       ['cod_to_prepaid_link_offer', ['offer']],
       ['cod_to_prepaid_link', ['plain']],
+      ['cod_to_prepaid_paid', []],
     ]);
     expect(setup.prepaid).toEqual({ kind: 'none', value: null, cap: null });
     await expect(
@@ -675,7 +676,7 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     ).rejects.toMatchObject({ code: 'invalid' });
     journeys.c2p = await installPlaybook(pool, as(), 'cod_to_prepaid', { templates, prepaid: { kind: 'flat', value: 50 } });
     const j = (await getJourney(pool, as(), journeys.c2p))!;
-    expect(j.steps.map((x) => x.id)).toEqual(['n_wait', 'n_link_offer', 'n_send_offer', 'n_wait_pay', 'n_mark_paid', 'n_exit_nopay', 'n_exit_paid']);
+    expect(j.steps.map((x) => x.id)).toEqual(['n_wait', 'n_link_offer', 'n_send_offer', 'n_wait_pay', 'n_mark_paid', 'n_exit_nopay', 'n_send_thanks', 'n_exit_paid']);
     expect(j.problems).toEqual([]);
     expect(j.prepaid).toMatchObject({ discount: { kind: 'flat', value: 50 }, links: 0, paid: 0 });
     expect(j.notes.join(' ')).toContain('test links');
@@ -717,7 +718,14 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     expect(await pay('x'.repeat(24))).toBe('not_found');
     expect(await pay(link!.provider_link_id)).toBe('paid');
     expect(await pay(link!.provider_link_id)).toBe('already_paid');
+    sentTemplates.length = 0;
     await tick();
+    // They get a thank-you saying nothing is due on delivery.
+    expect(sentTemplates.map((x) => x.templateName)).toEqual(['cod_to_prepaid_paid']);
+    const thanks = JSON.stringify(sentTemplates[0]!.components);
+    expect(thanks).toContain('₹1,249');
+    expect(thanks).toContain('Neha');
+    expect(thanks).toMatch(/"#\d+"/);
     expect((await enrollmentsOf('c2p')).find((x) => x.id === runs[0]!.id)).toMatchObject({ status: 'completed', exit_reason: 'converted' });
     const [order] = await q<{ cod_status: string; financial_status: string; tags: string[] }>(
       `select cod_status::text, financial_status, tags from orders where workspace_id = $1 and id = $2`,

@@ -104,7 +104,10 @@ export async function processShopifyEvents(
     const status = await withWorkspace(pool, sys(workspaceId), async (db) => {
       const r = await db.query<InboundRow>(
         `select id, provider::text, topic, external_account_id, payload, attempts from inbound_events
-          where ${PENDING} order by received_at, id limit 1 for update skip locked`,
+          where ${PENDING}
+          -- Store data before storefront events received at the same moment: a product view
+          -- needs the product it names, which may be in a sync event queued alongside it.
+          order by received_at, (provider = 'storefront_pixel'), id limit 1 for update skip locked`,
       );
       const ev = r.rows[0];
       if (!ev) return null;

@@ -801,6 +801,15 @@ values
    }
   },
   {
+   "id": "n_send_thanks",
+   "type": "send_whatsapp",
+   "label": "Thanks for paying",
+   "config": {
+    "template_key": "cod_to_prepaid_paid",
+    "max_delay": "PT2H"
+   }
+  },
+  {
    "id": "n_exit_paid",
    "type": "exit",
    "label": "Finish: paid online",
@@ -864,6 +873,10 @@ values
   },
   {
    "from": "n_mark_paid",
+   "to": "n_send_thanks"
+  },
+  {
+   "from": "n_send_thanks",
    "to": "n_exit_paid"
   }
  ],
@@ -874,7 +887,7 @@ values
   "max_enrollment_age": "P2D"
  }
 }$j$::jsonb,
- '[{"key": "cod_to_prepaid_link_offer", "channel": "whatsapp"}, {"key": "cod_to_prepaid_link", "channel": "whatsapp"}]'::jsonb),
+ '[{"key": "cod_to_prepaid_link_offer", "channel": "whatsapp"}, {"key": "cod_to_prepaid_link", "channel": "whatsapp"}, {"key": "cod_to_prepaid_paid", "channel": "whatsapp"}]'::jsonb),
 
 ('welcome_series', 'Welcome series',
  'Three WhatsApp messages after a marketing opt-in (right away, day 2, day 5), with your welcome code if you have one. Stops at the first order.',
