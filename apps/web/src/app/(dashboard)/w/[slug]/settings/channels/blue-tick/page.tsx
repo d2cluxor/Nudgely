@@ -138,8 +138,8 @@ export default async function BlueTickPage({ params }: { params: Promise<{ slug:
             <p className="text-sm text-fg-muted">
               An Official Business Account (OBA) shows a blue checkmark next to your name, the way
               the &ldquo;green tick&rdquo; used to. It tells customers the account really is your
-              brand. Meta decides; there is no paid fast track and no API to apply, but you can
-              check your status here once you have applied.
+              brand. Meta decides; there is no paid fast track and no API to apply. You see the
+              decision in WhatsApp Manager.
             </p>
           </div>
         </section>
