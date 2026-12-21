@@ -221,6 +221,7 @@ export function PlaybookSetupForm({
   asksAboutImports = false,
   welcome = null,
   prepaid = null,
+  prepaidTiming = null,
 }: {
   action: Action;
   defaultName: string;
@@ -231,6 +232,8 @@ export function PlaybookSetupForm({
   welcome?: { currentCode: string | null } | null;
   /** COD-to-prepaid choices; null for other playbooks. */
   prepaid?: PrepaidView | null;
+  /** COD-to-prepaid: whether a COD confirmation journey exists to follow. */
+  prepaidTiming?: { codConfirmation: boolean } | null;
 }) {
   const [state, formAction, pending] = useActionState(action, {});
   const v = state.values ?? {};
@@ -323,6 +326,43 @@ export function PlaybookSetupForm({
               defaultChecked={v.continueAfterOrder === 'on'}
             />
             <span>Keep sending after their first order (for welcoming new customers)</span>
+          </label>
+        </fieldset>
+      ) : null}
+      {prepaidTiming ? (
+        <fieldset className="space-y-2 text-sm">
+          <legend className="mb-1 font-semibold">When to offer</legend>
+          <label className="flex items-start gap-2">
+            <input
+              type="radio"
+              name="prepaidTiming"
+              value="after_confirm"
+              className="mt-1"
+              disabled={!prepaidTiming.codConfirmation}
+              defaultChecked={
+                prepaidTiming.codConfirmation &&
+                (v.prepaidTiming ?? 'after_confirm') === 'after_confirm'
+              }
+            />
+            <span>
+              Right after they confirm the order in the COD confirmation journey
+              {prepaidTiming.codConfirmation ? ' (recommended)' : ''}
+              {!prepaidTiming.codConfirmation ? (
+                <span className="block text-xs text-fg-muted">
+                  Set up the COD confirmation journey first to use this.
+                </span>
+              ) : null}
+            </span>
+          </label>
+          <label className="flex items-start gap-2">
+            <input
+              type="radio"
+              name="prepaidTiming"
+              value="standalone"
+              className="mt-1"
+              defaultChecked={!prepaidTiming.codConfirmation || v.prepaidTiming === 'standalone'}
+            />
+            <span>15 minutes after the order is placed</span>
           </label>
         </fieldset>
       ) : null}

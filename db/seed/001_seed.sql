@@ -725,7 +725,8 @@ values
    "id": "n_wait",
    "type": "wait_delay",
    "config": {
-    "duration": "PT15M"
+    "duration": "PT15M",
+    "prepaid_timing": "standalone"
    }
   },
   {

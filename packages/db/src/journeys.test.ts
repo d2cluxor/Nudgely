@@ -764,6 +764,62 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     await setJourneyStatus(pool, as(), journeys.c2p, 'paused');
   });
 
+  it('can offer the payment link right after the customer confirms their COD order', async () => {
+    await pool.query(`update journeys set status = 'archived' where id = $1`, [journeys.c2p]);
+    await setJourneyStatus(pool, as(), journeys.cod!, 'paused');
+    await pool.query(`update journeys set status = 'archived' where id = $1`, [journeys.cod]);
+    // Without a COD confirmation journey there is nothing to follow.
+    expect((await playbookSetup(pool, as(), 'cod_to_prepaid')).prepaidTiming).toEqual({ codConfirmation: false });
+    await expect(installPlaybook(pool, as(), 'cod_to_prepaid', { templates, prepaidTiming: 'after_confirm' })).rejects.toMatchObject({ code: 'invalid' });
+    await pool.query(`update journeys set status = 'paused' where id = $1`, [journeys.cod]);
+    expect((await playbookSetup(pool, as(), 'cod_to_prepaid')).prepaidTiming).toEqual({ codConfirmation: true });
+
+    journeys.c2p = await installPlaybook(pool, as(), 'cod_to_prepaid', { templates, prepaidTiming: 'after_confirm' });
+    const j = (await getJourney(pool, as(), journeys.c2p))!;
+    expect(j.trigger).toBe('Customer confirms a cash-on-delivery order');
+    expect(j.steps.map((x) => x.id)).not.toContain('n_wait');
+    expect(j.notes.join(' ')).toContain('right after the customer confirms');
+    // It can only run while the confirmation journey does.
+    expect(j.problems.map((x) => x.message)).toEqual(['Turn on the COD confirmation journey first: this journey starts when customers confirm there.']);
+    await setJourneyStatus(pool, as(), journeys.cod!, 'active');
+    await setJourneyStatus(pool, as(), journeys.c2p, 'active');
+
+    // The customer taps Confirm: the offer follows at once, with no 15-minute wait.
+    sentTemplates.length = 0;
+    await sendTestStoreEvent(pool, as(), { kind: 'cod_order', phone: '9876543240', firstName: 'Neha', amount: 1500 });
+    await tick();
+    expect(sentTemplates.map((x) => x.templateName)).toEqual(['cod_confirm']);
+    expect((await enrollmentsOf('c2p'))).toHaveLength(0);
+    await simulateSandboxReply(pool, as(), { phone: '9876543240', text: 'Confirm order', button: true });
+    await tick(); // the confirmation journey records the Confirm…
+    await tick(); // …and the next worker pass starts the offer (seconds later in production)
+    expect(sentTemplates.map((x) => x.templateName)).toEqual(['cod_confirm', 'cod_to_prepaid_link']);
+    expect(JSON.stringify(sentTemplates[1]!.components)).toContain('₹1,500');
+    const [run] = await enrollmentsOf('c2p');
+    expect(run).toMatchObject({ status: 'waiting', current_node_id: 'n_wait_pay' });
+
+    // Support confirming by hand counts too, and does not stop a payment offer already running.
+    await sendTestStoreEvent(pool, as(), { kind: 'cod_order', phone: '9876543240', firstName: 'Neha', amount: 800 });
+    await tick();
+    const order = await latestOrder();
+    await actOnCodOrder(pool, as('support'), order.id, 'confirm');
+    await tick();
+    const runs = await enrollmentsOf('c2p');
+    expect(runs).toHaveLength(2);
+    expect(runs.find((x) => x.id === run!.id)).toMatchObject({ status: 'waiting' });
+    expect(runs.find((x) => x.trigger_ref_id === order.id)).toMatchObject({ status: 'waiting', current_node_id: 'n_wait_pay' });
+
+    // A newer playbook version keeps the timing chosen at setup: nothing to offer.
+    const v = (await pool.query<{ version: number }>(`select version from playbooks where key = 'cod_to_prepaid'`)).rows[0]!.version;
+    try {
+      await pool.query(`update playbooks set version = version + 1 where key = 'cod_to_prepaid'`);
+      expect((await getJourney(pool, as(), journeys.c2p))!.update).toBeNull();
+    } finally {
+      await pool.query(`update playbooks set version = $1 where key = 'cod_to_prepaid'`, [v]);
+    }
+    await setJourneyStatus(pool, as(), journeys.c2p, 'paused');
+  });
+
   it('reminds a recognised shopper about a product they viewed, once a week, unless they start buying', async () => {
     journeys.browse = await installPlaybook(pool, as(), 'browse_abandonment', { templates });
     const j = (await getJourney(pool, as(), journeys.browse))!;

@@ -119,7 +119,8 @@ async function stopJourney(db: Queryable, orderId: string) {
   const e = await db.query<{ id: string }>(
     `update journey_enrollments e set status = 'exited', exit_reason = 'handled_manually', exited_at = now(), next_run_at = null
        from journeys j
-      where j.id = e.journey_id and j.trigger_type = 'order_cod_created' and e.trigger_ref_type = 'order'
+      where j.id = e.journey_id and j.trigger_type = 'order_cod_created' and j.playbook_key is distinct from 'cod_to_prepaid'
+        and e.trigger_ref_type = 'order'
         and e.trigger_ref_id = $1 and e.status in ('active', 'waiting')
      returning e.id`,
     [orderId],

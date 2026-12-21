@@ -188,6 +188,8 @@ export interface PlaybookSetup {
   welcome: { currentCode: string | null } | null;
   /** COD-to-prepaid choices: the discount for paying online, as currently saved. */
   prepaid: PrepaidDiscount | null;
+  /** COD-to-prepaid: whether "right after they confirm" is possible (a COD confirmation journey exists). */
+  prepaidTiming: { codConfirmation: boolean } | null;
 }
 
 /** A discount for paying online instead of cash on delivery (FR-PBK-003; default none). */
@@ -286,6 +288,16 @@ async function loadPlaybook(db: Queryable, key: string) {
   return p;
 }
 
+export type PrepaidTiming = 'after_confirm' | 'standalone';
+
+/** Whether the workspace has a COD confirmation journey (set up, or turned on). */
+async function hasCodConfirmation(db: Queryable, on = false): Promise<boolean> {
+  const r = await db.query(
+    `select 1 from journeys where playbook_key = 'cod_confirmation' and ${on ? "status = 'active'" : "status <> 'archived'"} limit 1`,
+  );
+  return !!r.rowCount;
+}
+
 function installNotes(def: JourneyDefinition): string[] {
   const notes: string[] = [];
   if (def.nodes.some((n) => n.type === 'send_whatsapp' && n.config.fallback))
@@ -303,7 +315,9 @@ function installNotes(def: JourneyDefinition): string[] {
     );
   if (def.nodes.some(isPaymentLinkStep)) {
     notes.push(
-      `Sent 15 minutes after a cash-on-delivery order of ₹${PREPAID_MIN_ORDER} or more, unless the order is cancelled, already paid or the customer asked to cancel it.`,
+      def.trigger.type === 'order_cod_confirmed'
+        ? `Sent right after the customer confirms a cash-on-delivery order of ₹${PREPAID_MIN_ORDER} or more (by tapping Confirm, replying, or your team confirming it on the COD orders page), unless the order is cancelled or already paid.`
+        : `Sent 15 minutes after a cash-on-delivery order of ₹${PREPAID_MIN_ORDER} or more, unless the order is cancelled, already paid or the customer asked to cancel it.`,
       'Payment links are test links for now: a test page where you can “pay” without money moving. Real links come from your payment gateway once it is connected.',
       def.nodes.some((n) => n.config.template_key === 'cod_to_prepaid_paid')
         ? 'When the customer pays, the order is marked paid and tagged “converted_to_prepaid”, and they get a thank-you message saying nothing is due on delivery. Links stop working after 24 hours.'
@@ -430,12 +444,18 @@ export async function playbookSetup(pool: Pool, actor: Actor, key: string): Prom
         suggestedTemplateId: s.kind === 'template' ? (templates.find((t) => t.name === s.key)?.id ?? null) : null,
       })),
       templates,
-      notes: installNotes(p.default_definition),
+      notes: installNotes(p.default_definition).map((n) =>
+        // The timing is chosen on the setup form, so the note does not assume one.
+        n.startsWith('Sent 15 minutes after a cash-on-delivery order')
+          ? `Sent right after the customer confirms, or 15 minutes after the order (you choose below), for cash-on-delivery orders of ₹${PREPAID_MIN_ORDER} or more, unless the order is cancelled or already paid.`
+          : n,
+      ),
       asksAboutImports: p.trigger_type === 'marketing_consent_granted',
       welcome: p.default_definition.nodes.some((n) => n.config.code_template_key || n.config.variant)
         ? { currentCode: (await db.query<{ welcome_code: string | null }>(`select welcome_code from workspace_settings limit 1`)).rows[0]?.welcome_code ?? null }
         : null,
       prepaid: p.default_definition.nodes.some(isPaymentLinkStep) ? await savedPrepaidDiscount(db) : null,
+      prepaidTiming: p.default_definition.nodes.some(isPaymentLinkStep) ? { codConfirmation: await hasCodConfirmation(db) } : null,
     };
   });
 }
@@ -738,6 +758,11 @@ export interface InstallInput {
   welcomeCode?: string | null;
   /** Welcome journeys: keep sending after their first order (the default stops the series). */
   continueAfterOrder?: boolean;
+  /**
+   * COD-to-prepaid: offer right after the customer confirms in the COD confirmation journey
+   * (`after_confirm`), or 15 minutes after the order (`standalone`, the default here).
+   */
+  prepaidTiming?: PrepaidTiming;
   /** COD-to-prepaid: the discount for paying online (default none). */
   prepaid?: Partial<PrepaidDiscount>;
 }
@@ -788,6 +813,12 @@ async function buildFromPlaybook(
   if (def.nodes.some(isPaymentLinkStep)) {
     const discount = cleanPrepaidDiscount(input.prepaid);
     keepPrepaidVariant(def, discount.kind === 'none' ? 'plain' : 'offer');
+    if (input.prepaidTiming === 'after_confirm') {
+      // Straight after the confirmation, in the same conversation (doc 03 F-11C, AC-11C-01).
+      def.trigger.type = 'order_cod_confirmed';
+      dropSteps(def, (n) => n.config.prepaid_timing === 'standalone');
+    }
+    for (const n of def.nodes) delete n.config.prepaid_timing;
     prepaid = discount;
   }
   for (const n of def.nodes) {
@@ -821,13 +852,15 @@ export async function installPlaybook(pool: Pool, actor: Actor, key: string, inp
     const existing = await db.query(`select 1 from journeys where playbook_key = $1 and status <> 'archived'`, [key]);
     if (existing.rowCount) throw new JourneyError('exists', 'This playbook is already set up. Open it from the journeys list.');
     const { def, welcomeCode, prepaid } = await buildFromPlaybook(db, p, input);
+    if (def.trigger.type === 'order_cod_confirmed' && !(await hasCodConfirmation(db)))
+      throw new JourneyError('invalid', 'Set up the COD confirmation journey first, or send the offer 15 minutes after the order.');
     if (welcomeCode) await saveWelcomeCode(db, actor, welcomeCode);
     if (prepaid) await savePrepaidDiscount(db, actor, prepaid);
     const name = (input.name ?? p.name).trim().replace(/\s+/g, ' ').slice(0, 120) || p.name;
     const j = await db.query<{ id: string }>(
       `insert into journeys (workspace_id, name, status, trigger_type, trigger_filter, playbook_key, playbook_version, reentry_policy, created_by, install_notes)
        values ($1, $2, 'draft', $3, $4, $5, $6, $7, $8, $9) returning id`,
-      [actor.workspaceId, name, p.trigger_type, def.trigger.filters ?? {}, key, p.version, def.reentry ?? {}, actor.userId, installNotes(def)],
+      [actor.workspaceId, name, def.trigger.type, def.trigger.filters ?? {}, key, p.version, def.reentry ?? {}, actor.userId, installNotes(def)],
     );
     const id = j.rows[0]!.id;
     const body = JSON.stringify(def);
@@ -916,6 +949,7 @@ async function choicesFrom(db: Queryable, current: JourneyDefinition, fresh: Jou
     continueAfterOrder: !(current.goals ?? []).length && !!(fresh.goals ?? []).length,
     includeImported: !hasRule(current.trigger.filters),
     prepaid: fresh.nodes.some(isPaymentLinkStep) ? await savedPrepaidDiscount(db) : undefined,
+    prepaidTiming: current.trigger.type === 'order_cod_confirmed' ? 'after_confirm' : 'standalone',
   };
 }
 
@@ -1005,7 +1039,7 @@ export async function applyPlaybookUpdate(pool: Pool, actor: Actor, journeyId: s
       `update journeys set playbook_version = $2, trigger_type = $3, trigger_filter = $4, reentry_policy = $5, install_notes = $6,
               active_version_id = case when status = 'active' then $7::uuid else active_version_id end, updated_at = now()
         where id = $1`,
-      [journeyId, plan.playbook.version, plan.playbook.trigger_type, plan.next.trigger.filters ?? {}, plan.next.reentry ?? {}, installNotes(plan.next), v.rows[0]!.id],
+      [journeyId, plan.playbook.version, plan.next.trigger.type, plan.next.trigger.filters ?? {}, plan.next.reentry ?? {}, installNotes(plan.next), v.rows[0]!.id],
     );
     await audit(db, actor, 'journey.playbook_updated', journeyId, {
       name: plan.journey.name,
@@ -1031,6 +1065,8 @@ async function journeyProblems(db: Queryable, def: JourneyDefinition): Promise<D
   const problems = validateDefinition(def);
   const acc = await db.query(`select 1 from channel_accounts where channel = 'whatsapp' and status = 'active' limit 1`);
   if (!acc.rowCount) problems.push({ message: 'Connect a WhatsApp number first (Settings → Channels).' });
+  if (def.trigger.type === 'order_cod_confirmed' && !(await hasCodConfirmation(db, true)))
+    problems.push({ message: 'Turn on the COD confirmation journey first: this journey starts when customers confirm there.' });
   for (const n of def.nodes) {
     if (n.type !== 'send_whatsapp' || n.config.session_text) continue;
     const label = n.label ?? SESSION_LABELS[String(n.config.template_key ?? '')] ?? n.id;

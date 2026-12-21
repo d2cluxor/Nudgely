@@ -106,6 +106,7 @@ export async function installPlaybookAction(
       welcomeCode: String(form.get('welcomeCode') ?? ''),
       continueAfterOrder: form.get('continueAfterOrder') === 'on',
       prepaid: prepaidFrom(form),
+      prepaidTiming: form.get('prepaidTiming') === 'after_confirm' ? 'after_confirm' : 'standalone',
     });
   } catch (err) {
     const msg = friendly(err);

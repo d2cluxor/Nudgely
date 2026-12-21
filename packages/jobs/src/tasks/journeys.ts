@@ -13,6 +13,8 @@ import { defineTask, uuidPayload, type ScheduleDef } from '../task';
 import { providerSend } from './campaigns';
 
 const sandbox = new SandboxWhatsAppProvider();
+/** Extra dispatch-and-advance passes in one run for events the run's own steps raised. */
+const FOLLOW_UP_ROUNDS = 3;
 
 function failure(err: unknown): SendOutcome {
   if (err instanceof ProviderError)
@@ -71,6 +73,27 @@ export const journeysAdvance = defineTask<{ workspaceId: string }>({
       limit: 200,
       deadlineMs: 45_000,
     });
+    // Steps can raise events that start other journeys (a COD confirmation starts the payment
+    // offer, AC-11C-01): handle those now rather than at the next minute's sweep.
+    for (
+      let round = 0;
+      round < FOLLOW_UP_ROUNDS && a.steps && Date.now() - started < 45_000;
+      round++
+    ) {
+      const more = await dispatchDomainEvents(pool, p.workspaceId, 500);
+      d.events += more.events;
+      d.enrolled += more.enrolled;
+      d.goals += more.goals;
+      if (!more.enrolled && !more.goals) break;
+      const next = await advanceDueEnrollments(pool, p.workspaceId, journeySender(p.workspaceId), {
+        limit: 200,
+        deadlineMs: 45_000 - (Date.now() - started),
+      });
+      a.enrollments += next.enrollments;
+      a.steps += next.steps;
+      a.sent.push(...next.sent);
+      a.autoReplies += next.autoReplies;
+    }
     for (const s of a.sent)
       if (isSandbox(s.provider))
         for (const ev of sandbox.receiptsFor(s.providerMessageId, s.sentAt))
