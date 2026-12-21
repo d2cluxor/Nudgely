@@ -142,6 +142,8 @@ export const EVENT_TRIGGERS: Record<string, string> = {
  */
 export const EVENT_GOALS: Record<string, { event: string; name?: string }[]> = {
   'order.created': [{ event: 'order_created' }],
+  // Repeat-purchase journeys (replenishment, cross-sell, win-back) end on a COD order too.
+  'order.cod_created': [{ event: 'order_cod_created' }],
   'order.paid': [{ event: 'order_paid' }],
   'order.cancelled': [
     { event: 'custom_event', name: 'order_cancelled' },

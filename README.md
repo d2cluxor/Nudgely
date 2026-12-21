@@ -546,6 +546,18 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 - A contact's page shows the same chat under Activity (switch to Timeline for the plain list). Template previews show a phone with your brand name.
 - Keyword replies, automatic replies and the reply simulator are at the bottom of the Inbox page.
 
+## Repeat-purchase and feedback journey notes
+
+- Five more playbooks (P2), each one wait and one template from the template library:
+  review request (3 days after delivery), feedback survey / NPS (7 days after delivery),
+  cross-sell (10 days after shipping), replenishment (30 days) and win-back (75 days).
+- Setup's "Create the templates" uses the library draft when the playbook has no starter of its own.
+- Cross-sell, replenishment and win-back stop when the customer orders again, prepaid or COD
+  (`order.cod_created` now also counts as a goal event). `max_enrollment_age` is longer than each
+  wait, because it also limits how long an enrollment may run.
+- Not built yet: birthday, back-in-stock and price-drop journeys need new triggers (a birthday
+  field and daily schedule, inventory and price webhooks).
+
 ## AI assistant notes
 
 - Settings at `/w/<slug>/ai`: switch on, name, tone, extra instructions, handover message, daily caps,

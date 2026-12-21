@@ -45,6 +45,7 @@ import {
   skipInfo,
 } from '@nudgely/core';
 import { approvedTemplate, messagingPolicies, type SendOutcome, type SendRequest } from './campaigns';
+import { libraryDraft } from '@nudgely/core/template-library';
 import { createTemplate, saveTemplate } from './templates';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
@@ -91,6 +92,11 @@ export const INSTALLABLE_PLAYBOOKS = [
   'order_status_updates',
   'order_cancellation',
   'welcome_series',
+  'review_request',
+  'nps_feedback',
+  'cross_sell',
+  'replenishment',
+  'win_back',
 ] as const;
 /** A send whose outcome was never recorded for this long is marked failed, never re-sent. */
 const STALE_SEND_MINUTES = 10;
@@ -327,9 +333,15 @@ function installNotes(def: JourneyDefinition): string[] {
   }
   if (def.trigger?.type === 'order_created')
     notes.push('Cash-on-delivery orders are left out: the COD confirmation playbook asks those customers to confirm instead.');
+  if (def.goals?.some((g) => g.event === 'order_cod_created'))
+    notes.push('Stops as soon as the customer places another order (prepaid or cash on delivery).');
+  if (def.trigger?.type === 'fulfillment_created')
+    notes.push('Starts when you fulfil an order in Shopify, once per order. Marketing message: quiet hours, message limits and opt-outs apply.');
+  if (def.trigger?.type === 'fulfillment_status_changed' && def.nodes.some((n) => n.type === 'wait_delay'))
+    notes.push('Starts when the shipment is marked delivered, which needs a shipping app that updates the status in Shopify. Replies (ratings, comments) arrive in the inbox.');
   if (def.trigger?.type === 'order_cancelled')
     notes.push('Sent when an order is cancelled in Shopify, including COD orders the customer asked to cancel once you cancel them there.');
-  if (def.trigger?.type === 'fulfillment_status_changed')
+  if (def.trigger?.type === 'fulfillment_status_changed' && !def.nodes.some((n) => n.type === 'wait_delay'))
     notes.push(
       '“Shipped” goes out when you fulfil an order in Shopify. “Out for delivery” and “Delivered” need a shipping app (such as your courier aggregator) that updates the shipment status in Shopify.',
     );
@@ -724,7 +736,8 @@ export async function createStarterTemplates(pool: Pool, actor: Actor, key: stri
   const starters = starterTemplates(linkBase);
   let created = 0;
   for (const k of keys) {
-    const draft = starters[k];
+    // Playbook-specific content first, then the template library (review, win-back and so on).
+    const draft = starters[k] ?? libraryDraft(k, linkBase);
     if (!draft) continue;
     const exists = await withWorkspace(pool, ctx(actor), async (db) =>
       (await db.query(`select 1 from templates where channel = 'whatsapp' and name = $1 and language = $2`, [k, draft.language])).rowCount,

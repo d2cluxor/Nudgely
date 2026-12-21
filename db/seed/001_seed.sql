@@ -1438,7 +1438,372 @@ values
   "max_enrollment_age": "P2D"
  }
 }$j$::jsonb,
- '[{"key": "order_cancelled", "channel": "whatsapp"}]'::jsonb)
+ '[{"key": "order_cancelled", "channel": "whatsapp"}]'::jsonb),
+
+-- Repeat-purchase and feedback playbooks (P2): one wait, one library template.
+('review_request', 'Review request',
+ 'Asks for a review 3 days after an order is delivered.',
+ 'lifecycle', 'P2', 'fulfillment_status_changed',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "fulfillment_status_changed",
+  "filters": {
+   "op": "and",
+   "rules": [
+    {
+     "field": "event.shipment_status",
+     "operator": "eq",
+     "value": "delivered"
+    }
+   ]
+  }
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "order:{{event.order_id}}:review"
+ },
+ "goals": [],
+ "nodes": [
+  {
+   "id": "n_wait",
+   "type": "wait_delay",
+   "label": "Wait 3 days",
+   "config": {
+    "duration": "P3D"
+   }
+  },
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Ask for a review",
+   "config": {
+    "template_key": "review_request",
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_wait"
+  },
+  {
+   "from": "n_wait",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P5D"
+ }
+}$j$::jsonb,
+ '[{"key": "review_request", "channel": "whatsapp"}]'::jsonb),
+
+('nps_feedback', 'Feedback survey (NPS)',
+ 'Asks how likely they are to recommend you, 7 days after delivery. Answers arrive in the inbox.',
+ 'lifecycle', 'P2', 'fulfillment_status_changed',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "fulfillment_status_changed",
+  "filters": {
+   "op": "and",
+   "rules": [
+    {
+     "field": "event.shipment_status",
+     "operator": "eq",
+     "value": "delivered"
+    }
+   ]
+  }
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "order:{{event.order_id}}:nps"
+ },
+ "goals": [],
+ "nodes": [
+  {
+   "id": "n_wait",
+   "type": "wait_delay",
+   "label": "Wait 7 days",
+   "config": {
+    "duration": "P7D"
+   }
+  },
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Ask for feedback",
+   "config": {
+    "template_key": "nps_survey",
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_wait"
+  },
+  {
+   "from": "n_wait",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P10D"
+ }
+}$j$::jsonb,
+ '[{"key": "nps_survey", "channel": "whatsapp"}]'::jsonb),
+
+('cross_sell', 'Cross-sell after purchase',
+ 'Suggests products that go well with their order, 10 days after it ships. Stops if they order again.',
+ 'lifecycle', 'P2', 'fulfillment_created',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "fulfillment_created"
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "order:{{event.order_id}}:cross_sell"
+ },
+ "goals": [
+  {
+   "id": "g_reorder",
+   "event": "order_created",
+   "action": "exit_enrollment",
+   "counts_as_conversion": true
+  },
+  {
+   "id": "g_reorder_cod",
+   "event": "order_cod_created",
+   "action": "exit_enrollment",
+   "counts_as_conversion": true
+  }
+ ],
+ "nodes": [
+  {
+   "id": "n_wait",
+   "type": "wait_delay",
+   "label": "Wait 10 days",
+   "config": {
+    "duration": "P10D"
+   }
+  },
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Suggest related products",
+   "config": {
+    "template_key": "cross_sell",
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_wait"
+  },
+  {
+   "from": "n_wait",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P14D"
+ }
+}$j$::jsonb,
+ '[{"key": "cross_sell", "channel": "whatsapp"}]'::jsonb),
+
+('replenishment', 'Replenishment reminder',
+ 'Reminds them to restock 30 days after an order ships (consumables like skincare, coffee, supplements). Stops if they order again.',
+ 'lifecycle', 'P2', 'fulfillment_created',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "fulfillment_created"
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "order:{{event.order_id}}:replenish"
+ },
+ "goals": [
+  {
+   "id": "g_reorder",
+   "event": "order_created",
+   "action": "exit_enrollment",
+   "counts_as_conversion": true
+  },
+  {
+   "id": "g_reorder_cod",
+   "event": "order_cod_created",
+   "action": "exit_enrollment",
+   "counts_as_conversion": true
+  }
+ ],
+ "nodes": [
+  {
+   "id": "n_wait",
+   "type": "wait_delay",
+   "label": "Wait 30 days",
+   "config": {
+    "duration": "P30D"
+   }
+  },
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Remind them to restock",
+   "config": {
+    "template_key": "replenishment",
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_wait"
+  },
+  {
+   "from": "n_wait",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P35D"
+ }
+}$j$::jsonb,
+ '[{"key": "replenishment", "channel": "whatsapp"}]'::jsonb),
+
+('win_back', 'Win-back',
+ 'Brings back customers with no new order 75 days after their last one shipped. Stops when they order again.',
+ 'lifecycle', 'P2', 'fulfillment_created',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "fulfillment_created"
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "order:{{event.order_id}}:win_back"
+ },
+ "goals": [
+  {
+   "id": "g_reorder",
+   "event": "order_created",
+   "action": "exit_enrollment",
+   "counts_as_conversion": true
+  },
+  {
+   "id": "g_reorder_cod",
+   "event": "order_cod_created",
+   "action": "exit_enrollment",
+   "counts_as_conversion": true
+  }
+ ],
+ "nodes": [
+  {
+   "id": "n_wait",
+   "type": "wait_delay",
+   "label": "Wait 75 days",
+   "config": {
+    "duration": "P75D"
+   }
+  },
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Win them back",
+   "config": {
+    "template_key": "win_back",
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_wait"
+  },
+  {
+   "from": "n_wait",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P80D"
+ }
+}$j$::jsonb,
+ '[{"key": "win_back", "channel": "whatsapp"}]'::jsonb)
 on conflict (key) do update set name = excluded.name, description = excluded.description,
   default_definition = excluded.default_definition, required_templates = excluded.required_templates,
   trigger_type = excluded.trigger_type,

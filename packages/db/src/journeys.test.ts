@@ -13,6 +13,7 @@ import {
   changeConsentManually,
   connectTestStore,
   createPool,
+  createStarterTemplates,
   createTemplate,
   createWorkspace,
   dispatchDomainEvents,
@@ -143,6 +144,11 @@ describe.skipIf(!url)('journeys against Postgres', () => {
       'order_status_updates',
       'order_cancellation',
       'welcome_series',
+      'review_request',
+      'nps_feedback',
+      'cross_sell',
+      'replenishment',
+      'win_back',
     ]);
     const setup = await playbookSetup(pool, as(), 'cod_confirmation');
     expect(setup.slots.map((s) => [s.key, s.kind])).toEqual([
@@ -1036,5 +1042,60 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     } finally {
       await pool.query(`update playbooks set version = $1 where key = 'browse_abandonment'`, [restore.rows[0]!.version]);
     }
+  });
+
+  it('asks for a review after delivery and wins customers back, stopping when they order again', async () => {
+    await pool.query(`update messaging_policies set freq_caps = '{"marketing": {"whatsapp": {"max": 10, "per": "P1D"}}}' where workspace_id = $1`, [ws.workspaceId]);
+    const phone = '9876543299';
+    const dev = (await upsertContact(pool, hasher, as(), { firstName: 'Dev', phone, source: 'manual' })).contactId;
+    await changeConsentManually(pool, as(), dev, { channel: 'whatsapp', purpose: 'marketing', action: 'grant', note: 'Signed up in store' });
+    const ids: Record<string, string> = {};
+    for (const key of ['review_request', 'win_back']) {
+      // These playbooks take their starter template from the template library.
+      const { created, drafts } = await createStarterTemplates(pool, as(), key, 'https://go.nudgely.test');
+      expect(created).toBe(1);
+      for (const id of drafts) await submitTemplate(pool, as(), id, accountId, async () => ({ externalTemplateId: `x_${id}`, status: 'APPROVED' }));
+      const [t] = await q<{ id: string }>(`select id from templates where workspace_id = $1 and name = $2`, [key === 'review_request' ? 'review_request' : 'win_back']);
+      ids[key] = t!.id;
+    }
+    const setup = await playbookSetup(pool, as(), 'win_back');
+    expect(setup.notes.join(' ')).toContain('Stops as soon as the customer places another order');
+    journeys.review = await installPlaybook(pool, as(), 'review_request', { templates: { review_request: ids.review_request! } });
+    journeys.winback = await installPlaybook(pool, as(), 'win_back', { templates: { win_back: ids.win_back! } });
+    await setJourneyStatus(pool, as(), journeys.review!, 'active');
+    await setJourneyStatus(pool, as(), journeys.winback!, 'active');
+    sentTemplates.length = 0;
+
+    await sendTestStoreEvent(pool, as(), { kind: 'order', phone, firstName: 'Dev', amount: 650 });
+    await tick();
+    await sendTestStoreEvent(pool, as(), { kind: 'shipment', phone, shipmentStatus: 'shipped' });
+    await tick();
+    await sendTestStoreEvent(pool, as(), { kind: 'shipment', phone, shipmentStatus: 'delivered' });
+    await tick();
+    expect((await enrollmentsOf('winback')).map((e) => e.status)).toEqual(['active']);
+    expect((await enrollmentsOf('review')).map((e) => e.status)).toEqual(['active']);
+    expect(sentTemplates.filter((t) => ['review_request', 'win_back'].includes(t.templateName))).toEqual([]);
+
+    await shift(3 * 24 + 1);
+    await tick();
+    expect(sentTemplates.map((t) => t.templateName)).toEqual(['review_request']);
+    expect(JSON.stringify(sentTemplates[0]!.components)).toContain('Dev');
+    await shift(72 * 24);
+    await tick();
+    expect(sentTemplates.map((t) => t.templateName)).toEqual(['review_request', 'win_back']);
+    expect((await enrollmentsOf('winback')).map((e) => e.status)).toEqual(['completed']);
+
+    // Another order ships, then they buy again (cash on delivery): no win-back for that one.
+    await sendTestStoreEvent(pool, as(), { kind: 'order', phone, amount: 400 });
+    await tick();
+    await sendTestStoreEvent(pool, as(), { kind: 'shipment', phone, shipmentStatus: 'shipped' });
+    await tick();
+    await sendTestStoreEvent(pool, as(), { kind: 'cod_order', phone, amount: 300 });
+    await tick();
+    const w = await enrollmentsOf('winback');
+    expect(w.map((e) => [e.status, e.exit_reason])).toEqual([
+      ['completed', 'completed'],
+      ['exited', 'goal:g_reorder_cod'],
+    ]);
   });
 });
