@@ -735,6 +735,13 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     expect(order!.tags).toContain('converted_to_prepaid');
     const paidView = (await getJourney(pool, as(), journeys.c2p))!;
     expect(paidView.prepaid).toMatchObject({ links: 1, paid: 1, collected: 1249, discounts: 50 });
+    // The report: offers, taps (bots left out upstream), payments and the COD orders paid online.
+    const report = paidView.prepaid!.report;
+    expect(report.map((p) => p.label)).toEqual(['Last 7 days', 'Last 30 days', 'All time']);
+    expect(report[2]).toMatchObject({ offers: 1, tapped: 0, paid: 1, conversion: 1, collected: 1249, discounts: 50, converted: 1 });
+    expect(report[2]!.codOrders).toBeGreaterThanOrEqual(2);
+    await pool.query(`update messages set first_clicked_at = now() where workspace_id = $1 and id = (select message_id from journey_step_runs where enrollment_id = $2 and node_id = 'n_send_offer')`, [ws.workspaceId, runs[0]!.id]);
+    expect((await getJourney(pool, as(), journeys.c2p))!.prepaid!.report[0]).toMatchObject({ offers: 1, tapped: 1, paid: 1 });
     expect(paidView.totals).toMatchObject({ goalMet: 1, completed: 0 });
     expect(paidView.steps.find((x) => x.id === 'n_wait_pay')).toMatchObject({ typeLabel: 'Wait for payment', outcomes: [{ outcome: 'paid', count: 1 }] });
 

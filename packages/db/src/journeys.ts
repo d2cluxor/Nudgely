@@ -1177,7 +1177,7 @@ export interface JourneyDetail {
   /** Set when the journey's messages quote the workspace's welcome code. */
   welcomeCode: { code: string | null } | null;
   /** COD-to-prepaid journeys: the discount and what the payment links did. */
-  prepaid: { discount: PrepaidDiscount; links: number; paid: number; collected: number; discounts: number } | null;
+  prepaid: { discount: PrepaidDiscount; links: number; paid: number; collected: number; discounts: number; report: PrepaidPeriod[] } | null;
   /** A newer version of the playbook this journey came from, with what it would change. */
   update: PlaybookUpdate | null;
 }
@@ -1343,10 +1343,78 @@ export async function getJourney(pool: Pool, actor: Actor, id: string): Promise<
       welcomeCode: def.nodes.some((n) => n.config.uses_welcome_code)
         ? { code: (await db.query<{ welcome_code: string | null }>(`select welcome_code from workspace_settings limit 1`)).rows[0]?.welcome_code ?? null }
         : null,
-      prepaid: def.nodes.some(isPaymentLinkStep) ? await prepaidTotals(db, id) : null,
+      prepaid: def.nodes.some(isPaymentLinkStep) ? { ...(await prepaidTotals(db, id)), report: await prepaidReport(db, id, def) } : null,
       update: can(actor.role, 'journeys.write') ? await updateOffer(db, id) : null,
     };
   });
+}
+
+/** One period of the COD-to-prepaid report (doc 03 F-11C "Report"). */
+export interface PrepaidPeriod {
+  label: string;
+  /** Offers that reached WhatsApp (sent, delivered or read). */
+  offers: number;
+  /** Offers whose link a person tapped (suspected bots left out). */
+  tapped: number;
+  paid: number;
+  /** Paid ÷ offers, 0–1; null with no offers. */
+  conversion: number | null;
+  collected: number;
+  discounts: number;
+  /** Cash-on-delivery orders placed in the period, and how many were paid online instead. */
+  codOrders: number;
+  converted: number;
+}
+
+const PREPAID_PERIODS: Array<{ label: string; days: number | null }> = [
+  { label: 'Last 7 days', days: 7 },
+  { label: 'Last 30 days', days: 30 },
+  { label: 'All time', days: null },
+];
+
+async function prepaidReport(db: Queryable, journeyId: string, def: JourneyDefinition): Promise<PrepaidPeriod[]> {
+  // Offer steps are the message steps that send the payment link, whatever the variant.
+  const offerNodes = def.nodes
+    .filter((n) => n.type === 'send_whatsapp' && def.edges.some((e) => e.from === n.id && def.nodes.find((x) => x.id === e.to && isEventWait(x))))
+    .map((n) => n.id);
+  const out: PrepaidPeriod[] = [];
+  for (const { label, days } of PREPAID_PERIODS) {
+    const since = days == null ? null : new Date(Date.now() - days * 86_400_000);
+    const r = await db.query<{ offers: number; tapped: number; paid: number; collected: string; discounts: string; cod_orders: number; converted: number }>(
+      `select
+         (select count(*) from journey_step_runs s join journey_enrollments e on e.id = s.enrollment_id
+            join messages m on m.id = s.message_id and m.created_at = s.message_created_at
+           where e.journey_id = $1 and s.node_id = any($2::text[]) and m.status in ('sent', 'delivered', 'read')
+             and ($3::timestamptz is null or m.created_at >= $3))::int as offers,
+         (select count(*) from journey_step_runs s join journey_enrollments e on e.id = s.enrollment_id
+            join messages m on m.id = s.message_id and m.created_at = s.message_created_at
+           where e.journey_id = $1 and s.node_id = any($2::text[]) and m.first_clicked_at is not null
+             and ($3::timestamptz is null or m.created_at >= $3))::int as tapped,
+         count(l.id) filter (where l.status = 'paid')::int as paid,
+         coalesce(sum(l.amount) filter (where l.status = 'paid'), 0)::text as collected,
+         coalesce(sum(l.discount_amount) filter (where l.status = 'paid'), 0)::text as discounts,
+         (select count(*) from orders o where o.payment_method = 'cod' and not o.is_test
+             and ($3::timestamptz is null or o.placed_at >= $3))::int as cod_orders,
+         (select count(*) from orders o where o.payment_method = 'cod' and not o.is_test and o.cod_status = 'converted_to_prepaid'
+             and ($3::timestamptz is null or o.placed_at >= $3))::int as converted
+       from payment_links l join journey_enrollments e on e.id = l.journey_enrollment_id
+      where e.journey_id = $1 and ($3::timestamptz is null or l.created_at >= $3)`,
+      [journeyId, offerNodes, since],
+    );
+    const x = r.rows[0]!;
+    out.push({
+      label,
+      offers: x.offers,
+      tapped: x.tapped,
+      paid: x.paid,
+      conversion: x.offers ? x.paid / x.offers : null,
+      collected: Number(x.collected),
+      discounts: Number(x.discounts),
+      codOrders: x.cod_orders,
+      converted: x.converted,
+    });
+  }
+  return out;
 }
 
 async function prepaidTotals(db: Queryable, journeyId: string) {
@@ -2083,7 +2151,10 @@ async function linkDestination(db: Queryable, e: EnrollmentRowFull): Promise<str
   const order = (e.context.order ?? {}) as Record<string, unknown>;
   const payment = (e.context.payment ?? {}) as Record<string, unknown>;
   const product = (e.context.product ?? {}) as Record<string, unknown>;
-  for (const url of [payment.url, product.url, fulfillment.tracking_url, checkout.recovery_url, order.status_url])
+  // The payment page is ours (built from the configured link domain, which is plain http in local
+  // runs); everything else comes from store data and must be https.
+  if (typeof payment.url === 'string' && /^https?:\/\//.test(payment.url)) return payment.url;
+  for (const url of [product.url, fulfillment.tracking_url, checkout.recovery_url, order.status_url])
     if (typeof url === 'string' && /^https:\/\//.test(url)) return url;
   const s = await db.query<{ shop_domain: string }>(`select shop_domain::text from stores where uninstalled_at is null order by created_at limit 1`);
   return s.rows[0] ? `https://${s.rows[0].shop_domain}/` : null;

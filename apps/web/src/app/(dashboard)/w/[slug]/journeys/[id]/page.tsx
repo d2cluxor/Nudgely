@@ -2,7 +2,13 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { can } from '@nudgely/core';
-import { describePrepaidDiscount, exitLabel, getJourney, skipLabel } from '@nudgely/db';
+import {
+  describePrepaidDiscount,
+  exitLabel,
+  getJourney,
+  skipLabel,
+  type PrepaidPeriod,
+} from '@nudgely/db';
 import {
   applyPlaybookUpdateAction,
   setJourneyStatusAction,
@@ -29,6 +35,8 @@ const timeFmt = new Intl.DateTimeFormat('en-IN', {
   timeZone: 'Asia/Kolkata',
 });
 const n = (v: number) => v.toLocaleString('en-IN');
+const pct = (part: number, whole: number) =>
+  whole ? ` (${Math.round((part / whole) * 100)}%)` : '';
 
 const OUTCOME_LABELS: Record<string, string> = {
   'choice:confirm': 'Confirmed',
@@ -213,19 +221,58 @@ export default async function JourneyPage({
             <h2 id="pay-title" className="font-semibold">
               Paid online instead
             </h2>
-            <dl className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
-              {[
-                ['Payment links', n(j.prepaid.links)],
-                ['Paid', n(j.prepaid.paid)],
-                ['Collected', `₹${n(j.prepaid.collected)}`],
-                ['Discounts given', `₹${n(j.prepaid.discounts)}`],
-              ].map(([label, value]) => (
-                <div key={label}>
-                  <dt className="text-xs text-fg-muted">{label}</dt>
-                  <dd className="text-lg font-semibold tabular-nums">{value}</dd>
-                </div>
-              ))}
-            </dl>
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full min-w-[32rem] text-sm">
+                <caption className="sr-only">Payment offers by period</caption>
+                <thead>
+                  <tr className="border-b border-border text-left text-fg-muted">
+                    <th scope="col" className="py-2 pr-4 font-medium">
+                      <span className="sr-only">Measure</span>
+                    </th>
+                    {j.prepaid.report.map((p) => (
+                      <th key={p.label} scope="col" className="py-2 pr-4 text-right font-medium">
+                        {p.label}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border tabular-nums">
+                  {(
+                    [
+                      ['Offers sent', (p) => n(p.offers)],
+                      ['Tapped the link', (p) => `${n(p.tapped)}${pct(p.tapped, p.offers)}`],
+                      ['Paid online', (p) => n(p.paid)],
+                      [
+                        'Offers that were paid',
+                        (p) => (p.conversion == null ? '—' : `${Math.round(p.conversion * 100)}%`),
+                      ],
+                      ['Collected online', (p) => `₹${n(p.collected)}`],
+                      ['Discounts given', (p) => `₹${n(p.discounts)}`],
+                      [
+                        'COD orders paid online instead',
+                        (p) =>
+                          `${n(p.converted)} of ${n(p.codOrders)}${pct(p.converted, p.codOrders)}`,
+                      ],
+                    ] as Array<[string, (p: PrepaidPeriod) => string]>
+                  ).map(([label, cell]) => (
+                    <tr key={label}>
+                      <th scope="row" className="py-2 pr-4 text-left font-normal">
+                        {label}
+                      </th>
+                      {j.prepaid!.report.map((p) => (
+                        <td key={p.label} className="py-2 pr-4 text-right">
+                          {cell(p)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="mt-2 text-xs text-fg-muted">
+              Offers, taps and payments count from when the offer or link was created; COD orders
+              from when they were placed. Taps leave out link checks by bots and message previews.
+            </p>
             <p className="mt-3 text-sm text-fg-muted">
               Discount for paying online: {describePrepaidDiscount(j.prepaid.discount)}.
             </p>
