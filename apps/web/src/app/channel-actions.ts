@@ -15,7 +15,7 @@ import {
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { credentialVault } from '@/lib/keys';
-import { requireMembership } from '@/lib/session';
+import { requireMembership, verificationBlock } from '@/lib/session';
 import type { FormState } from './actions';
 
 async function actorFor(slug: string) {
@@ -52,6 +52,8 @@ export async function connectWhatsAppAction(
   _prev: FormState,
   form: FormData,
 ): Promise<FormState> {
+  const blocked = await verificationBlock(slug);
+  if (blocked) return { error: blocked };
   const actor = await actorFor(slug);
   const input = {
     wabaId: String(form.get('wabaId') ?? '').trim(),

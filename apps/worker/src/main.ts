@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { parseEnv } from 'node:util';
+import { reportError } from '@nudgely/core/alerts';
 import { keyProviderFromEnv } from '@nudgely/crypto';
 import { CredentialVault, IdentityHasher, createPool } from '@nudgely/db';
 import {
@@ -10,6 +11,7 @@ import {
   DEFAULT_QUEUES,
   LocalRunner,
   consoleLogger,
+  type Logger,
 } from '@nudgely/jobs';
 import { readConfig } from './config';
 
@@ -31,7 +33,16 @@ if (existsSync(envFile)) {
 }
 
 const config = readConfig(process.env);
-const log = consoleLogger;
+// Errors (a task that failed for good, a schedule that failed) also go to ALERT_WEBHOOK_URL.
+const log: Logger = (level, msg, fields) => {
+  consoleLogger(level, msg, fields);
+  if (level === 'error') reportError({ source: 'worker', title: msg, detail: fields });
+};
+process.on('unhandledRejection', (err) =>
+  log('error', 'unhandled rejection', {
+    error: String(err instanceof Error ? err.message : err).slice(0, 200),
+  }),
+);
 const pool = createPool(config.databaseUrl, config.poolSize);
 pool.on('error', (err) =>
   log('error', 'idle db client error', { error: err.message.slice(0, 200) }),

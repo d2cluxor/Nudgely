@@ -16,6 +16,7 @@ import {
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { inviteEmail } from '@/lib/emails';
+import { getAuth } from '@/lib/auth';
 import { mailer } from '@/lib/mailer';
 import { requireMembership, requireUser } from '@/lib/session';
 
@@ -157,4 +158,27 @@ export async function removeMemberAction(
   const result = await teamAction(slug, (actor) => removeMember(appPool(), actor, targetUserId));
   if (result.ok && targetUserId === user.id) redirect('/workspaces'); // left the workspace
   return result;
+}
+
+const lastVerifySend = new Map<string, number>();
+
+/** Sends a new verification link to the signed-in user (once a minute at most). */
+export async function resendVerificationAction(): Promise<FormState> {
+  const user = await requireUser();
+  if (user.emailVerified) return { ok: true };
+  const last = lastVerifySend.get(user.id) ?? 0;
+  if (Date.now() - last < 60_000)
+    return {
+      error: 'We just sent one. Check your inbox and spam folder, or try again in a minute.',
+    };
+  lastVerifySend.set(user.id, Date.now());
+  try {
+    await getAuth().api.sendVerificationEmail({
+      body: { email: user.email, callbackURL: '/workspaces' },
+      headers: await headers(),
+    });
+  } catch {
+    return { error: 'The email could not be sent just now. Try again in a minute.' };
+  }
+  return { ok: true };
 }

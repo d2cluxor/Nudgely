@@ -5,6 +5,7 @@ import { cache } from 'react';
 import { membershipBySlug, type Membership } from '@nudgely/db';
 import { getAuth } from './auth';
 import { appPool } from './db';
+import { VERIFY_FIRST, needsVerification } from './verification';
 
 /** Current Better Auth session (cached per request). */
 export const getSession = cache(async () => {
@@ -30,3 +31,9 @@ export const requireMembership = cache(
     return { user, membership };
   },
 );
+
+/** For actions that send or connect: an error message if the user must verify their email first. */
+export async function verificationBlock(slug: string): Promise<string | null> {
+  const { user } = await requireMembership(slug);
+  return needsVerification(user) ? VERIFY_FIRST : null;
+}

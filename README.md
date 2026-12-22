@@ -626,6 +626,13 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 - Run the worker locally:
   `DATABASE_URL_WORKER=postgres://nudgely_app:…@localhost:5432/nudgely WORKER_HEALTH_PORT=3002 pnpm --filter @nudgely/worker dev`
 
+## Going-live notes
+
+- **Deploying**: `docs/DEPLOY.md` walks through one Ubuntu VPS: PostgreSQL, Node 22, PM2 (`deploy/ecosystem.config.cjs`), Nginx with HTTPS (`deploy/nginx/`), nightly backups with an off-server copy (`deploy/backup.sh`) and a monthly restore drill (`deploy/restore-check.sh`). `pnpm setup:local -- <admin url> --production --app-url=https://app.… --link-url=https://go.…` writes production settings files (mode 600) with placeholders for the keys to add. `deploy/update.sh` backs up, pulls, migrates, builds and reloads.
+- **Error alerts**: set `ALERT_WEBHOOK_URL` (a Slack or Discord incoming webhook, https only). Server errors in web and ingress (`src/instrumentation.ts`, Next's `onRequestError`) and worker errors (a job that failed for good, a failed schedule, an unhandled rejection) post one line: source, route or task, error type and a short message. The same alert is sent at most once per 10 minutes and at most 30 an hour per process; sending never blocks or throws (`@nudgely/core/alerts`).
+- **Email verification**: on in production (`AUTH_REQUIRE_EMAIL_VERIFICATION` overrides). Unverified users can sign in and look around. They cannot connect WhatsApp or Razorpay, schedule or resume a campaign, turn on a journey, or reply in the inbox: the action explains why. A banner offers **Send a new link** (at most once a minute). Google sign-ins arrive verified.
+- **Legal pages**: `/privacy`, `/terms` and `/refund-policy` are public, linked from the login and sign-up pages, and filled in from `LEGAL_*` settings. They are a starting draft written for this product (DPDP Act 2023, the services we pass data to, retention, grievance officer); have a lawyer review them.
+
 ## Auth notes
 
 - Sign-up/login: email + password (12–128 chars, breached-password check, scrypt) and Google when

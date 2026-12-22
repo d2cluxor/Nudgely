@@ -16,7 +16,7 @@ import {
   updateCampaign,
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
-import { requireMembership } from '@/lib/session';
+import { requireMembership, verificationBlock } from '@/lib/session';
 import { sandboxChannelEnabled } from '@/lib/flags';
 import { istLocalToIso } from '@/lib/ist';
 import type { FormState } from './actions';
@@ -112,6 +112,8 @@ export async function scheduleCampaignAction(
   _prev: FormState,
   form: FormData,
 ): Promise<FormState> {
+  const blocked = await verificationBlock(slug);
+  if (blocked) return { error: blocked };
   const actor = await actorFor(slug);
   const raw = String(form.get('confirm') ?? '').replace(/[,\s]/g, '');
   const confirm = raw === '' ? null : Number(raw);
@@ -135,6 +137,10 @@ export async function campaignStateAction(
   action: 'unschedule' | 'pause' | 'resume' | 'cancel',
   _prev: FormState,
 ): Promise<FormState> {
+  if (action === 'resume') {
+    const blocked = await verificationBlock(slug);
+    if (blocked) return { error: blocked };
+  }
   const actor = await actorFor(slug);
   try {
     await changeCampaignState(appPool(), actor, id, action);

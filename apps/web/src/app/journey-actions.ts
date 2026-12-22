@@ -18,7 +18,7 @@ import {
 import { appPool } from '@/lib/db';
 import { accountContext } from '@/lib/whatsapp';
 import { linkBase } from '@/lib/links';
-import { requireMembership } from '@/lib/session';
+import { requireMembership, verificationBlock } from '@/lib/session';
 import type { FormState } from './actions';
 
 async function actorFor(slug: string) {
@@ -170,6 +170,10 @@ export async function setJourneyStatusAction(
   status: 'active' | 'paused',
   _prev: FormState,
 ): Promise<FormState> {
+  if (status === 'active') {
+    const blocked = await verificationBlock(slug);
+    if (blocked) return { error: blocked };
+  }
   try {
     await setJourneyStatus(appPool(), await actorFor(slug), id, status);
   } catch (err) {

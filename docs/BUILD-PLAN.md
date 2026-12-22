@@ -24,6 +24,8 @@ Built and tested, running on the sandbox WhatsApp number and the test store:
 - Campaign follow-ups (did not read, did not tap, did not buy) and a messaging-limit warning
 - Blue tick guide (Settings → Channels) and a gap analysis: `docs/research/gap-analysis-2026-12.md`
 - Razorpay payment links for COD-to-prepaid (step 5)
+- Deploy kit (step 1): `docs/DEPLOY.md`, PM2 and Nginx files, backups with a restore check;
+  error alerts, email verification gate and legal pages (part of step 12)
 - Full audit of what is left: `docs/research/audit-2026-12-22.md`
 
 ## Defaults chosen for the open questions
@@ -45,7 +47,7 @@ here. They only go live once the account's keys are added in settings.
 
 | #   | Step                                  | What it delivers                                                                                                                                                                                                         | Needs an account           |
 | --- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------- |
-| 1   | **Local setup and deploy kit**        | `pnpm setup:local` (one command, works on Windows: database, tables, logins, settings files); `pnpm db:migrate`; worker reads its settings file; VPS deploy guide (Ubuntu, Nginx, SSL, PM2, backups)                     | No                         |
+| 1   | ✅ **Local setup and deploy kit**     | `pnpm setup:local` (one command, works on Windows: database, tables, logins, settings files); `pnpm db:migrate`; worker reads its settings file; VPS deploy guide (Ubuntu, Nginx, SSL, PM2, backups)                     | No                         |
 | 2   | ✅ **Real WhatsApp (Meta Cloud API)** | Send adapter, delivery-status and reply webhooks on ingress with signature check, connect a number with a token (Embedded Signup when Meta approves the app), template submit and status sync, quality and tier tracking | Meta app + WhatsApp number |
 | 3   | ✅ **Shopify app**                    | OAuth install, webhook registration, 365-day backfill, 15-minute reconciliation, privacy webhooks, uninstall, order tagging and marking COD orders paid                                                                  | Shopify Partner app        |
 | 4   | ✅ **Shopify web pixel**              | Product views and add-to-cart from the live store for browse abandonment                                                                                                                                                 | Shopify Partner app        |

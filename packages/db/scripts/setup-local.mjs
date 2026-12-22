@@ -13,6 +13,11 @@
  *
  * `pnpm db:migrate` runs only the migration + seed part, against DATABASE_ADMIN_URL or the same
  * argument. Use it after pulling new code.
+ *
+ * On a server (docs/DEPLOY.md):
+ *   pnpm setup:local -- --production --app-url=https://app.example.com --link-url=https://go.example.com
+ * writes production settings instead: your two addresses, no sandbox channel, and placeholders for
+ * the keys you add (email, Meta, Shopify, alerts, legal details). Files are readable by you only.
  */
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -24,6 +29,14 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const args = process.argv.slice(2).filter((a) => a !== '--');
 const force = args.includes('--force');
 const migrateOnly = args.includes('--migrate-only');
+const production = args.includes('--production');
+const flag = (name) => args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+const appUrl = (flag('app-url') || 'http://localhost:3000').replace(/\/+$/, '');
+const linkUrl = (flag('link-url') || 'http://localhost:3001').replace(/\/+$/, '');
+if (production && (!/^https:\/\//.test(appUrl) || !/^https:\/\//.test(linkUrl))) {
+  console.error('--production needs --app-url=https://... and --link-url=https://... (two subdomains).');
+  process.exit(1);
+}
 const urlArg = args.find((a) => !a.startsWith('--'));
 const adminUrl =
   urlArg || process.env.DATABASE_ADMIN_URL || 'postgres://postgres@localhost:5432/postgres';
@@ -133,42 +146,70 @@ function writeEnvFiles(pw) {
   const host = `${u.hostname}:${u.port || 5432}`;
   const db = (login) => `postgres://${login}:${pw[login]}@${host}/${dbName}`;
   const kek = secret();
-  const lines = (obj) =>
-    '# Written by pnpm setup:local. Local development only; never use these values in production.\n' +
+  const header = production
+    ? '# Written by pnpm setup:local --production. Secrets: keep this file private (chmod 600) and\n' +
+      '# back it up somewhere safe. LOCAL_KEK_BASE64 decrypts every stored token: losing it means\n' +
+      '# reconnecting WhatsApp, Shopify and Razorpay for every workspace.\n'
+    : '# Written by pnpm setup:local. Local development only; never use these values in production.\n';
+  const lines = (obj, extra = '') =>
+    header +
     Object.entries(obj)
       .map(([k, v]) => `${k}=${v}`)
       .join('\n') +
-    '\n';
-  writeFileSync(
+    '\n' +
+    (production ? extra : '');
+  const write = (file, text) => writeFileSync(file, text, { mode: 0o600 });
+  const shared = production
+    ? '\n# Error alerts to Slack or Discord (an https incoming-webhook URL)\nALERT_WEBHOOK_URL=\nAPP_ENV=production\n'
+    : '';
+  write(
     ENV_FILES.web,
-    lines({
-      DATABASE_URL: db('nudgely_app'),
-      AUTH_DATABASE_URL: db('nudgely_auth'),
-      BETTER_AUTH_SECRET: secret(),
-      BETTER_AUTH_URL: 'http://localhost:3000',
-      LOCAL_KEK_BASE64: kek,
-      ALLOW_LOCAL_KEK: '1',
-      API_KEY_PEPPER_BASE64: secret(),
-      ENABLE_SANDBOX_CHANNEL: '1',
-      LINK_BASE_URL: 'http://localhost:3001',
-    }),
+    lines(
+      {
+        DATABASE_URL: db('nudgely_app'),
+        AUTH_DATABASE_URL: db('nudgely_auth'),
+        BETTER_AUTH_SECRET: secret(),
+        BETTER_AUTH_URL: appUrl,
+        LOCAL_KEK_BASE64: kek,
+        ALLOW_LOCAL_KEK: '1',
+        API_KEY_PEPPER_BASE64: secret(),
+        ...(production ? { INGRESS_PUBLIC_URL: linkUrl } : { ENABLE_SANDBOX_CHANNEL: '1' }),
+        LINK_BASE_URL: linkUrl,
+      },
+      shared +
+        '\n# System email (sign-up verification, password reset, invitations): required in production\n' +
+        'RESEND_API_KEY=\nMAIL_FROM=Nudgely <no-reply@yourdomain.com>\n' +
+        '\n# Optional: Google sign-in\nGOOGLE_CLIENT_ID=\nGOOGLE_CLIENT_SECRET=\n' +
+        '\n# Meta (WhatsApp) and Shopify apps: see .env.example for what each one is\n' +
+        'META_APP_ID=\nMETA_APP_SECRET=\nMETA_WEBHOOK_VERIFY_TOKEN=\nSHOPIFY_API_KEY=\nSHOPIFY_API_SECRET=\n' +
+        '\n# Optional: Claude writes the AI assistant replies\nANTHROPIC_API_KEY=\n' +
+        '\n# Shown on /privacy, /terms and /refund-policy\n' +
+        'LEGAL_BUSINESS_NAME=\nLEGAL_CONTACT_EMAIL=\nLEGAL_ADDRESS=\nLEGAL_GRIEVANCE_OFFICER=\n',
+    ),
   );
-  writeFileSync(
+  write(
     ENV_FILES.ingress,
-    lines({
-      INGRESS_DATABASE_URL: db('nudgely_ingress'),
-      SHOPIFY_API_SECRET: 'local-test-secret',
-    }),
+    lines(
+      {
+        INGRESS_DATABASE_URL: db('nudgely_ingress'),
+        SHOPIFY_API_SECRET: production ? '' : 'local-test-secret',
+      },
+      shared + '\n# Same values as the web app\nMETA_APP_SECRET=\nMETA_WEBHOOK_VERIFY_TOKEN=\n',
+    ),
   );
-  writeFileSync(
+  write(
     ENV_FILES.worker,
-    lines({
-      DATABASE_URL_WORKER: db('nudgely_app'),
-      LOCAL_KEK_BASE64: kek,
-      ALLOW_LOCAL_KEK: '1',
-      LINK_BASE_URL: 'http://localhost:3001',
-      WORKER_HEALTH_PORT: '3002',
-    }),
+    lines(
+      {
+        DATABASE_URL_WORKER: db('nudgely_app'),
+        LOCAL_KEK_BASE64: kek,
+        ALLOW_LOCAL_KEK: '1',
+        LINK_BASE_URL: linkUrl,
+        WORKER_HEALTH_PORT: '3002',
+      },
+      shared +
+        '\n# Same values as the web app\nMETA_APP_ID=\nMETA_APP_SECRET=\nSHOPIFY_API_KEY=\nSHOPIFY_API_SECRET=\nANTHROPIC_API_KEY=\n',
+    ),
   );
   console.log('Wrote apps/web/.env.local, apps/ingress/.env.local, apps/worker/.env.local');
 }
@@ -188,4 +229,10 @@ if (!migrateOnly) {
   }
 }
 await client.end();
-console.log(migrateOnly ? 'Done.' : '\nDone. Start everything with:  pnpm dev\nThen open http://localhost:3000');
+console.log(
+  migrateOnly
+    ? 'Done.'
+    : production
+      ? '\nDone. Fill in the empty settings in apps/*/.env.local, then build and start (docs/DEPLOY.md).'
+      : '\nDone. Start everything with:  pnpm dev\nThen open http://localhost:3000',
+);
