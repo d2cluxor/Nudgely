@@ -27,6 +27,7 @@ Built and tested, running on the sandbox WhatsApp number and the test store:
 - Deploy kit (step 1): `docs/DEPLOY.md`, PM2 and Nginx files, backups with a restore check;
   error alerts, email verification gate and legal pages (part of step 12)
 - Full audit of what is left: `docs/research/audit-2026-12-22.md`
+- Competitor research and prioritised gap list (32 items): `docs/research/competitor-gaps-2026-12-22.md`
 
 ## Defaults chosen for the open questions
 
