@@ -26,6 +26,8 @@ export type ProviderErrorKind =
   | 'auth_expired'
   | 'provider_unavailable'
   | 'bad_request'
+  /** The brand is suspended by the platform: nothing is sent until it is reactivated. */
+  | 'account_suspended'
   | 'unknown';
 
 export class ProviderError extends Error {

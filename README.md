@@ -626,6 +626,23 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 - Run the worker locally:
   `DATABASE_URL_WORKER=postgres://nudgely_app:…@localhost:5432/nudgely WORKER_HEALTH_PORT=3002 pnpm --filter @nudgely/worker dev`
 
+## Platform console (`/admin`)
+
+Nudgely is public: anyone signs up and creates a workspace per brand. The people who run Nudgely get a separate console at `/admin` (404 for everyone else). Four staff roles:
+
+| Role      | Sees                             | Can do                                                                  |
+| --------- | -------------------------------- | ----------------------------------------------------------------------- |
+| Owner     | Every brand, revenue (MRR), team | Add/remove staff, assign brands to sales, suspend/reactivate, audit log |
+| Developer | Every brand, system health       | Open any brand's dashboard to debug                                     |
+| Sales     | Only brands assigned to them     | Open those brands' dashboards to help set up                            |
+| Support   | Every brand                      | Read only                                                               |
+
+- **First owner**: put your email in `PLATFORM_OWNER_EMAILS`, sign up normally, open `/admin`. It works only while no owner exists (checked in Postgres); after that owners add people on **Nudgely team** (they sign up first).
+- **Opening a brand** needs a written reason. The staff member joins as an admin marked **Nudgely team** on the brand's Team page, the brand's own audit log records it as a `platform_admin` action, and the console shows a dark banner with a way back.
+- **Suspending** stops every send at once (checked in the worker before each WhatsApp call; running campaigns pause), and the brand sees a notice. Reactivating returns it to paying or trial.
+- **Security**: all console reads and writes go through `SECURITY DEFINER` functions owned by `app_staff`, a NOLOGIN role no login is a member of (migration 041). Each function checks the caller's level and, for sales, the assignment. Every write goes to the append-only `platform_audit_logs`.
+- No second sign-in factor exists yet for staff; add one before you hire beyond a small trusted team.
+
 ## Going-live notes
 
 - **Deploying**: `docs/DEPLOY.md` walks through one Ubuntu VPS: PostgreSQL, Node 22, PM2 (`deploy/ecosystem.config.cjs`), Nginx with HTTPS (`deploy/nginx/`), nightly backups with an off-server copy (`deploy/backup.sh`) and a monthly restore drill (`deploy/restore-check.sh`). `pnpm setup:local -- <admin url> --production --app-url=https://app.… --link-url=https://go.…` writes production settings files (mode 600) with placeholders for the keys to add. `deploy/update.sh` backs up, pulls, migrates, builds and reloads.

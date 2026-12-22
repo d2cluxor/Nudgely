@@ -2,6 +2,8 @@ import Link from 'next/link';
 import { resendVerificationAction } from '@/app/actions';
 import { Sidebar } from '@/components/sidebar';
 import { VerifyBanner } from '@/components/verify-banner';
+import { staffMe } from '@nudgely/db';
+import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
 import { trialDaysLeft } from '@/lib/trial';
 import { needsVerification } from '@/lib/verification';
@@ -16,6 +18,7 @@ export default async function WorkspaceLayout({
   const { slug } = await params;
   const { user, membership } = await requireMembership(slug);
   const daysLeft = trialDaysLeft(membership.trialEndsAt);
+  const staff = await staffMe(appPool(), user.id);
 
   return (
     <div className="flex min-h-dvh">
@@ -26,6 +29,26 @@ export default async function WorkspaceLayout({
         role={membership.role}
       />
       <div className="flex min-w-0 flex-1 flex-col">
+        {staff ? (
+          <div
+            data-testid="staff-banner"
+            className="border-b border-slate-800 bg-slate-900 px-4 py-1.5 text-center text-sm text-slate-100 lg:px-6"
+          >
+            Nudgely team view of {membership.name} ·{' '}
+            <Link href="/admin" className="font-medium text-amber-300 underline underline-offset-2">
+              Back to the console
+            </Link>
+          </div>
+        ) : null}
+        {membership.status === 'suspended' ? (
+          <div
+            role="alert"
+            className="border-b border-danger bg-danger-bg px-4 py-2 text-center text-sm text-danger lg:px-6"
+          >
+            This account is suspended, so no messages are sent. Contact Nudgely support to restore
+            it.
+          </div>
+        ) : null}
         {needsVerification(user) ? (
           <VerifyBanner email={user.email} action={resendVerificationAction} />
         ) : null}

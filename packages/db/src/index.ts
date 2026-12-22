@@ -34,3 +34,4 @@ export * from './shopify-app';
 export * from './conversations';
 export * from './ai';
 export * from './payments';
+export * from './staff';

@@ -774,6 +774,11 @@ export async function sendRunBatch(
         where campaign_run_id = $1 and status = 'sending' and updated_at < now() - make_interval(mins => $2)`,
       [runId, STALE_SENDING_MINUTES],
     );
+    const ws = await db.query<{ status: string }>(`select status::text from workspaces where id = $1`, [workspaceId]);
+    if (ws.rows[0]?.status === 'suspended' || ws.rows[0]?.status === 'closed') {
+      await finishCampaign(db, run.campaign_id, 'paused', 'This account is suspended, so nothing is sent. Contact Nudgely support.');
+      return { stop: true as const };
+    }
     if (run.account_status !== 'active' || !run.provider) {
       await finishCampaign(db, run.campaign_id, 'paused', 'The WhatsApp number is not connected. Reconnect it, then resume.');
       return { stop: true as const };

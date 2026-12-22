@@ -17,6 +17,7 @@ import {
   recordMessageStatus,
   sendRunBatch,
   startCampaign,
+  workspaceCanSend,
   type SendOutcome,
   type SendRequest,
 } from '@nudgely/db';
@@ -37,6 +38,7 @@ const NO_CREDENTIALS = {
   use: () => Promise.reject(new Error('no credentials configured for this provider')),
 };
 const ACCOUNT_TTL_MS = 5 * 60_000;
+const STANDING_TTL_MS = 60_000;
 
 /**
  * Builds the adapter context for a message: the sandbox needs nothing; a Meta number needs its
@@ -45,7 +47,14 @@ const ACCOUNT_TTL_MS = 5 * 60_000;
  */
 export function contextFor(workspaceId: string, deps?: SendDeps) {
   const cache = new Map<string, { at: number; account: WhatsAppSendAccount }>();
+  let standing: { at: number; ok: boolean } | null = null;
   return async (provider: string, messageId: string): Promise<AdapterContext> => {
+    // A brand suspended from the platform console sends nothing, on any provider.
+    if (deps?.pool) {
+      if (!standing || Date.now() - standing.at > STANDING_TTL_MS)
+        standing = { at: Date.now(), ok: await workspaceCanSend(deps.pool, workspaceId) };
+      if (!standing.ok) throw new ProviderError('account_suspended', false);
+    }
     const base = {
       workspaceId,
       channelAccountId: 'unknown',

@@ -183,6 +183,8 @@ function writeEnvFiles(pw) {
         '\n# Meta (WhatsApp) and Shopify apps: see .env.example for what each one is\n' +
         'META_APP_ID=\nMETA_APP_SECRET=\nMETA_WEBHOOK_VERIFY_TOKEN=\nSHOPIFY_API_KEY=\nSHOPIFY_API_SECRET=\n' +
         '\n# Optional: Claude writes the AI assistant replies\nANTHROPIC_API_KEY=\n' +
+        '\n# Your own email: the first time you sign up and open /admin you become the platform owner\n' +
+        'PLATFORM_OWNER_EMAILS=\n' +
         '\n# Shown on /privacy, /terms and /refund-policy\n' +
         'LEGAL_BUSINESS_NAME=\nLEGAL_CONTACT_EMAIL=\nLEGAL_ADDRESS=\nLEGAL_GRIEVANCE_OFFICER=\n',
     ),

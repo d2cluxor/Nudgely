@@ -6,15 +6,29 @@ import { CreateWorkspaceForm } from '@/components/forms';
 import { SignOutButton } from '@/components/sign-out-button';
 import { appPool } from '@/lib/db';
 import { requireUser } from '@/lib/session';
+import { currentStaff } from '@/lib/staff';
 
 export const metadata: Metadata = { title: 'Workspaces' };
 
 export default async function WorkspacesPage() {
   const user = await requireUser('/workspaces');
-  const workspaces = await listMyWorkspaces(appPool(), user.id);
+  const [workspaces, staff] = await Promise.all([
+    listMyWorkspaces(appPool(), user.id),
+    currentStaff(),
+  ]);
 
   return (
     <>
+      {staff ? (
+        <Link
+          href="/admin"
+          data-testid="console-link"
+          className="mb-6 flex min-h-12 items-center justify-between rounded-md bg-slate-900 px-4 text-white hover:bg-slate-800"
+        >
+          <span className="font-medium">Nudgely console</span>
+          <span className="text-sm capitalize text-amber-300">{staff.level} →</span>
+        </Link>
+      ) : null}
       {workspaces.length > 0 ? (
         <section aria-labelledby="ws-title" className="mb-8">
           <h1 id="ws-title" className="text-h2 font-semibold">

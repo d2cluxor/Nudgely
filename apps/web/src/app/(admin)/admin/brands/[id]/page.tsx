@@ -1,0 +1,243 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { brandDetail, listStaff } from '@nudgely/db';
+import {
+  assignBrandAction,
+  leaveBrandAction,
+  openBrandAction,
+  setSuspendedAction,
+  unassignBrandAction,
+} from '@/app/staff-actions';
+import { BrandStatus, Card, PageHead, Stat, fmtDate, fmtTime, inr } from '@/components/admin-ui';
+import { ActionButton } from '@/components/forms';
+import { AssignForm, ReasonForm } from '@/components/staff-forms';
+import { appPool } from '@/lib/db';
+import { can, requireStaff } from '@/lib/staff';
+
+export const metadata: Metadata = { title: 'Brand' };
+
+const ACTION_LABEL: Record<string, string> = {
+  'brand.open': 'Opened the dashboard',
+  'brand.leave': 'Left the dashboard',
+  'brand.suspend': 'Suspended',
+  'brand.reactivate': 'Reactivated',
+  'brand.assign': 'Sales person assigned',
+  'brand.unassign': 'Sales person removed',
+};
+
+export default async function BrandPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const { user, staff } = await requireStaff();
+  const b = await brandDetail(appPool(), user.id, id);
+  if (!b) notFound();
+  const sales = can.assign(staff.level)
+    ? (await listStaff(appPool(), user.id)).filter(
+        (s) => s.level === 'sales' && !b.assigned.some((a) => a.id === s.id),
+      )
+    : [];
+  const readRate = b.counts.sent_30d
+    ? Math.round((b.counts.read_30d / b.counts.sent_30d) * 100)
+    : null;
+
+  return (
+    <>
+      <PageHead
+        title={b.name}
+        subtitle={`/${b.slug} · joined ${fmtDate(b.created_at)}${b.legal_name ? ` · ${b.legal_name}` : ''}`}
+      >
+        <div className="flex items-center gap-3">
+          <BrandStatus status={b.status} />
+          {b.joined ? (
+            <Link
+              href={`/w/${b.slug}`}
+              className="inline-flex min-h-11 items-center rounded-md bg-primary px-4 font-medium text-primary-fg hover:bg-primary-hover"
+            >
+              Open dashboard →
+            </Link>
+          ) : null}
+        </div>
+      </PageHead>
+      <div className="space-y-6 p-4 lg:p-8">
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <Stat label="Contacts" value={b.counts.contacts} />
+          <Stat
+            label="Orders, 30 days"
+            value={b.counts.orders_30d}
+            note={`${inr(b.counts.revenue_30d)} revenue`}
+          />
+          <Stat
+            label="Messages sent, 30 days"
+            value={b.counts.sent_30d}
+            note={
+              readRate !== null ? `${readRate}% read · ${b.counts.failed_30d} failed` : undefined
+            }
+          />
+          <Stat
+            label="Journeys on"
+            value={b.counts.journeys_on}
+            note={`${b.counts.campaigns_30d} campaigns in 30 days`}
+          />
+        </div>
+
+        <div className="grid gap-6 lg:grid-cols-2">
+          <Card title="Plan">
+            {b.plan ? (
+              <p>
+                <span className="font-medium">{b.plan.name}</span> · {b.plan.status}
+                {b.plan.price_inr ? ` · ${inr(b.plan.price_inr)}/month` : ''}
+              </p>
+            ) : (
+              <p className="text-fg-muted">No plan.</p>
+            )}
+            {b.status === 'trialing' ? (
+              <p className="mt-1 text-sm text-fg-muted">Trial ends {fmtDate(b.trial_ends_at)}</p>
+            ) : null}
+            {b.gstin ? <p className="mt-1 text-sm text-fg-muted">GSTIN {b.gstin}</p> : null}
+          </Card>
+          <Card title="Connections">
+            <ul className="space-y-1.5 text-sm">
+              {b.channels.map((c, i) => (
+                <li key={i}>
+                  WhatsApp {c.phone ?? c.name} · {c.provider === 'sandbox' ? 'sandbox' : c.status}
+                  {c.quality ? ` · quality ${c.quality}` : ''}
+                </li>
+              ))}
+              {b.channels.length === 0 ? (
+                <li className="text-fg-muted">No WhatsApp number yet</li>
+              ) : null}
+              {b.stores.map((s, i) => (
+                <li key={`s${i}`}>
+                  Store {s.domain ?? '—'} · {s.status}
+                  {s.synced ? ` · synced ${fmtTime(s.synced)}` : ''}
+                </li>
+              ))}
+              {b.stores.length === 0 ? <li className="text-fg-muted">No store connected</li> : null}
+              <li>
+                {b.gateway
+                  ? `Razorpay · ${b.gateway.mode} mode · ${b.gateway.status}`
+                  : 'No payment gateway'}
+              </li>
+            </ul>
+          </Card>
+        </div>
+
+        <div className="grid gap-6 lg:grid-cols-2">
+          <Card title="Brand team">
+            <ul className="divide-y divide-border text-sm">
+              {b.members.map((m) => (
+                <li key={m.email} className="flex items-center justify-between gap-2 py-2">
+                  <span className="min-w-0">
+                    <span className="block truncate font-medium">{m.name ?? m.email}</span>
+                    <span className="block truncate text-xs text-fg-subtle">
+                      {m.email}
+                      {m.verified ? '' : ' · email not verified'}
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-xs capitalize text-fg-muted">
+                    {m.platform_staff ? 'Nudgely team' : m.role}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </Card>
+          <Card title="Sales person">
+            {b.assigned.length ? (
+              <ul className="mb-3 space-y-1 text-sm">
+                {b.assigned.map((a) => (
+                  <li key={a.id} className="flex items-center justify-between">
+                    <span>{a.name ?? a.email}</span>
+                    {can.assign(staff.level) ? (
+                      <ActionButton
+                        action={unassignBrandAction.bind(null, b.id, a.id)}
+                        label="Remove"
+                        tone="danger"
+                      />
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mb-3 text-sm text-fg-muted">Nobody assigned.</p>
+            )}
+            {can.assign(staff.level) ? (
+              <AssignForm
+                action={assignBrandAction.bind(null, b.id)}
+                options={sales.map((s) => ({
+                  id: s.id,
+                  label: s.name ? `${s.name} (${s.email})` : s.email,
+                }))}
+              />
+            ) : null}
+          </Card>
+        </div>
+
+        {can.openBrand(staff.level) ? (
+          <Card title={b.joined ? 'You are in this brand' : 'Open this brand’s dashboard'}>
+            {b.joined ? (
+              <div className="flex flex-wrap items-center gap-3 text-sm">
+                <p className="text-fg-muted">You appear on their Team page as “Nudgely team”.</p>
+                <ActionButton
+                  action={leaveBrandAction.bind(null, b.id)}
+                  label="Leave brand"
+                  tone="danger"
+                />
+              </div>
+            ) : (
+              <ReasonForm
+                action={openBrandAction.bind(null, b.id)}
+                label="Open dashboard"
+                placeholder="e.g. Helping set up the COD confirmation journey"
+                hint="You join as an admin marked “Nudgely team”. The brand sees this in its audit log, with your reason."
+                testId="open-brand"
+              />
+            )}
+          </Card>
+        ) : null}
+
+        {can.suspend(staff.level) ? (
+          <Card title={b.status === 'suspended' ? 'Reactivate' : 'Suspend'}>
+            {b.status === 'suspended' ? (
+              <ReasonForm
+                action={setSuspendedAction.bind(null, b.id, false)}
+                label="Reactivate brand"
+                placeholder="e.g. Issue resolved with the brand"
+                hint="Sending starts again. Paused campaigns stay paused until the brand resumes them."
+                done="Reactivated."
+                testId="reactivate"
+              />
+            ) : (
+              <ReasonForm
+                action={setSuspendedAction.bind(null, b.id, true)}
+                label="Suspend brand"
+                placeholder="e.g. Repeated spam complaints from Meta"
+                hint="Every message stops at once; running campaigns pause. The brand can still sign in and sees a notice."
+                tone="danger"
+                done="Suspended."
+                testId="suspend"
+              />
+            )}
+          </Card>
+        ) : null}
+
+        <Card title="Console history">
+          {b.history.length ? (
+            <ul className="space-y-1.5 text-sm">
+              {b.history.map((h, i) => (
+                <li key={i}>
+                  <span className="text-fg-muted">{fmtTime(h.at)}</span> ·{' '}
+                  {ACTION_LABEL[h.action] ?? h.action} by {h.by ?? '—'}
+                  {h.reason && h.reason !== h.action ? (
+                    <span className="text-fg-muted"> — {h.reason}</span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-fg-muted">Nothing yet.</p>
+          )}
+        </Card>
+      </div>
+    </>
+  );
+}

@@ -1,0 +1,46 @@
+import 'server-only';
+import { notFound } from 'next/navigation';
+import { cache } from 'react';
+import { claimFirstOwner, staffMe, type StaffLevel, type StaffMe } from '@nudgely/db';
+import { appPool } from './db';
+import { requireUser } from './session';
+import { verificationEnforced } from './verification';
+
+/** Emails allowed to become the first owner (PLATFORM_OWNER_EMAILS, comma separated). */
+export function ownerEmails(env: Record<string, string | undefined> = process.env): string[] {
+  return (env.PLATFORM_OWNER_EMAILS ?? '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+/**
+ * The signed-in user's staff record. The first time an address in PLATFORM_OWNER_EMAILS opens
+ * the console it becomes the owner, but only while no owner exists (checked in Postgres).
+ */
+export const currentStaff = cache(async (): Promise<StaffMe | null> => {
+  const user = await requireUser('/admin');
+  const me = await staffMe(appPool(), user.id);
+  if (me) return me;
+  if (!ownerEmails().includes(user.email.toLowerCase())) return null;
+  if (!(await claimFirstOwner(appPool(), user.id, verificationEnforced()))) return null;
+  return staffMe(appPool(), user.id);
+});
+
+/** Staff member with one of the levels, else 404 (brand users never learn the console exists). */
+export async function requireStaff(levels?: StaffLevel[]) {
+  const user = await requireUser('/admin');
+  const staff = await currentStaff();
+  if (!staff || (levels && !levels.includes(staff.level))) notFound();
+  return { user, staff };
+}
+
+export const can = {
+  seeRevenue: (l: StaffLevel) => l === 'owner',
+  manageStaff: (l: StaffLevel) => l === 'owner',
+  suspend: (l: StaffLevel) => l === 'owner',
+  assign: (l: StaffLevel) => l === 'owner',
+  openBrand: (l: StaffLevel) => l !== 'support',
+  health: (l: StaffLevel) => l === 'owner' || l === 'developer',
+  audit: (l: StaffLevel) => l === 'owner',
+};

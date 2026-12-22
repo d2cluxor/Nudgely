@@ -68,6 +68,11 @@ export default async function TeamPage({ params }: { params: Promise<{ slug: str
                     <td className="py-2">
                       {m.name ?? '—'}
                       {isMe ? <span className="ml-2 text-xs text-fg-subtle">(you)</span> : null}
+                      {m.platformStaff ? (
+                        <span className="ml-2 rounded-full bg-slate-900 px-2 py-0.5 text-xs text-amber-300">
+                          Nudgely team
+                        </span>
+                      ) : null}
                     </td>
                     <td className="py-2">{m.email}</td>
                     <td className="py-2 capitalize">
