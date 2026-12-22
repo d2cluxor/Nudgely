@@ -23,6 +23,8 @@ Built and tested, running on the sandbox WhatsApp number and the test store:
 - Five more playbooks: review request, NPS, cross-sell, replenishment, win-back
 - Campaign follow-ups (did not read, did not tap, did not buy) and a messaging-limit warning
 - Blue tick guide (Settings → Channels) and a gap analysis: `docs/research/gap-analysis-2026-12.md`
+- Razorpay payment links for COD-to-prepaid (step 5)
+- Full audit of what is left: `docs/research/audit-2026-12-22.md`
 
 ## Defaults chosen for the open questions
 
@@ -47,7 +49,7 @@ here. They only go live once the account's keys are added in settings.
 | 2   | ✅ **Real WhatsApp (Meta Cloud API)** | Send adapter, delivery-status and reply webhooks on ingress with signature check, connect a number with a token (Embedded Signup when Meta approves the app), template submit and status sync, quality and tier tracking | Meta app + WhatsApp number |
 | 3   | ✅ **Shopify app**                    | OAuth install, webhook registration, 365-day backfill, 15-minute reconciliation, privacy webhooks, uninstall, order tagging and marking COD orders paid                                                                  | Shopify Partner app        |
 | 4   | ✅ **Shopify web pixel**              | Product views and add-to-cart from the live store for browse abandonment                                                                                                                                                 | Shopify Partner app        |
-| 5   | **Payment links (Razorpay)**          | Real COD-to-prepaid links, payment webhook, refunds left to the merchant                                                                                                                                                 | Razorpay account           |
+| 5   | ✅ **Payment links (Razorpay)**       | Real COD-to-prepaid links, payment webhook, refunds left to the merchant                                                                                                                                                 | Razorpay account           |
 | 6   | **Email channel**                     | Resend adapter for system and marketing email, domain verification (SPF, DKIM, DMARC), email templates, unsubscribe link, bounces and complaints to suppression, email steps in journeys and campaigns                   | Resend account + domain    |
 | 7   | **Public REST API**                   | API keys with scopes (already in crypto and core), rate limits, contacts, events, orders and messages endpoints, OpenAPI docs page                                                                                       | No                         |
 | 8   | **Billing and wallet**                | Plans and trial limits, Razorpay subscriptions, Shopify Billing, wallet ledger and holds, message charges, GST invoices, dunning, pricing page                                                                           | Razorpay; Shopify Partner  |
