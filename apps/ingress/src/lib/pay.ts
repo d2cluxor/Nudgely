@@ -1,12 +1,20 @@
 import { withRole, type Pool } from '@nudgely/db';
 
 /**
- * The TEST payment page for COD-to-prepaid links (F-11C). Until a payment gateway is chosen
- * (spike S-5), journeys create test links that open this page on the link domain: a tester
- * "pays" without any money moving, and the journey reacts exactly as it would to a real
- * payment. The token in the URL is the only key; the page shows no personal data.
+ * The payment page behind every COD-to-prepaid link (F-11C), `/pay/<token>` on the link domain.
+ *
+ * - Razorpay links (the merchant connected Razorpay): the page sends the customer on to
+ *   Razorpay's payment page. Razorpay sends them back here after paying; we ask the worker for
+ *   an early check and show "confirming" until the payment is seen. Payment is only ever taken
+ *   from Razorpay's own API, never from the query string.
+ * - Test links (no gateway connected): a tester "pays" here without any money moving, and the
+ *   journey reacts exactly as it would to a real payment.
+ * The token in the URL is the only key; the page shows no personal data.
  */
 export interface PayInfo {
+  provider?: string;
+  test?: boolean;
+  redirect?: string | null;
   shop: string;
   order_number: string | null;
   amount: number;
@@ -18,6 +26,8 @@ export type PaySettleResult = 'paid' | 'already_paid' | 'expired' | 'closed' | '
 export interface PayDeps {
   lookup(token: string): Promise<PayInfo | null>;
   settle(token: string): Promise<PaySettleResult>;
+  /** The customer is back from the gateway: check this link soon. */
+  requestCheck?(token: string): Promise<void>;
 }
 
 export const PAY_TOKEN_RE = /^[A-Za-z0-9]{24}$/;
@@ -27,7 +37,7 @@ export function createPayDeps(pool: Pool): PayDeps {
     lookup: (token) =>
       withRole(pool, 'app_ingress', async (db) => {
         const r = await db.query<{ info: PayInfo | null }>(
-          'select app.test_payment_link($1) as info',
+          'select app.payment_link_page($1) as info',
           [token],
         );
         return r.rows[0]?.info ?? null;
@@ -39,6 +49,10 @@ export function createPayDeps(pool: Pool): PayDeps {
           [token],
         );
         return r.rows[0]?.r ?? 'not_found';
+      }),
+    requestCheck: (token) =>
+      withRole(pool, 'app_ingress', async (db) => {
+        await db.query('select app.request_payment_link_check($1)', [token]);
       }),
   };
 }
@@ -66,11 +80,22 @@ const HEADERS = {
     "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 };
 
-function page(status: number, title: string, body: string): Response {
+function page(
+  status: number,
+  title: string,
+  body: string,
+  opts: { test?: boolean; refresh?: { seconds: number; url: string } } = {},
+): Response {
+  const test = opts.test ?? true;
+  const refresh = opts.refresh
+    ? `<meta http-equiv="refresh" content="${opts.refresh.seconds};url=${esc(opts.refresh.url)}">`
+    : '';
   return new Response(
-    `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>` +
+    `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${refresh}<title>${esc(title)}</title>` +
       `<body style="font-family:system-ui,sans-serif;max-width:28rem;margin:3rem auto;padding:0 1rem;color:#1a1a1a;line-height:1.5">` +
-      `<p style="display:inline-block;margin:0 0 1rem;padding:.2rem .6rem;border-radius:999px;background:#fff4d6;color:#7a5200;font-size:.8rem;font-weight:600">Test payment: no money moves</p>` +
+      (test
+        ? `<p style="display:inline-block;margin:0 0 1rem;padding:.2rem .6rem;border-radius:999px;background:#fff4d6;color:#7a5200;font-size:.8rem;font-weight:600">Test payment: no money moves</p>`
+        : '') +
       `<h1 style="font-size:1.35rem;margin:0 0 .75rem">${esc(title)}</h1>${body}</body></html>`,
     { status, headers: HEADERS },
   );
@@ -89,29 +114,59 @@ const UNAVAILABLE = () =>
     '<p>We could not open this payment just now. Try again in a minute.</p>',
   );
 
-function render(token: string, info: PayInfo): Response {
+function render(token: string, info: PayInfo, returning = false): Response {
   const order = info.order_number ? `order ${esc(info.order_number)}` : 'your order';
   const shop = esc(info.shop);
+  const gateway = Boolean(info.provider && info.provider !== 'test');
+  const test = gateway ? Boolean(info.test) : true;
   switch (info.status) {
     case 'paid':
       return page(
         200,
         'Payment received',
         `<p>Thank you. ${shop} has your payment of ${esc(money(info.amount, info.currency))} for ${order}. Nothing is due on delivery.</p>`,
+        { test },
       );
     case 'expired':
       return page(
         410,
         'This payment link has expired',
         `<p>You can still pay cash on delivery for ${order}. Nothing else is needed.</p>`,
+        { test },
       );
     case 'closed':
       return page(
         410,
         'This payment link is closed',
         `<p>${shop} has closed this link. Nothing is due here.</p>`,
+        { test },
       );
     default: {
+      if (gateway) {
+        if (returning)
+          return page(
+            200,
+            'Confirming your payment',
+            `<p>Thank you. We are confirming your payment of ${esc(money(info.amount, info.currency))} with ${shop}. This page updates by itself in a few seconds.</p>` +
+              `<p style="font-size:.85rem;color:#555">If you closed the payment page without paying, <a href="/pay/${esc(token)}">open it again</a>.</p>`,
+            { test, refresh: { seconds: 5, url: `/pay/${token}?checking=1` } },
+          );
+        if (info.redirect && /^https:\/\//.test(info.redirect))
+          return new Response(null, {
+            status: 302,
+            headers: {
+              location: info.redirect,
+              'cache-control': 'no-store',
+              'referrer-policy': 'no-referrer',
+            },
+          });
+        return page(
+          200,
+          'Getting your payment page ready',
+          `<p>${shop}: ${esc(money(info.amount, info.currency))} for ${order}. The secure payment page opens in a moment.</p>`,
+          { test, refresh: { seconds: 3, url: `/pay/${token}` } },
+        );
+      }
       const saving =
         info.discount > 0
           ? `<p style="margin:.25rem 0;color:#1d6b35">You save ${esc(money(info.discount, info.currency))} by paying online.</p>`
@@ -145,7 +200,13 @@ export async function handlePay(
       });
     }
     const info = await deps.lookup(token);
-    return info ? render(token, info) : NOT_FOUND();
+    if (!info) return NOT_FOUND();
+    const q = new URL(request.url).searchParams;
+    // Back from Razorpay (its callback adds razorpay_* parameters): ask for an early check. What
+    // the parameters say is never trusted; the worker asks Razorpay's API.
+    const back = q.has('razorpay_payment_link_id') || q.has('razorpay_payment_id');
+    if (back && info.status === 'open') await deps.requestCheck?.(token);
+    return render(token, info, back || q.get('checking') === '1');
   } catch (err) {
     log?.('pay_page_failed', { error: err instanceof Error ? err.message.slice(0, 120) : 'error' });
     return UNAVAILABLE();

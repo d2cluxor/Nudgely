@@ -85,6 +85,13 @@ const PAGES: PalettePage[] = [
     keywords: 'green tick official business account oba verified badge',
     perms: ['channels.read'],
   },
+  {
+    group: 'Go to',
+    label: 'Payments (Razorpay)',
+    path: '/settings/payments',
+    keywords: 'razorpay payment link gateway prepaid upi cod to prepaid',
+    perms: ['workspace.settings.read'],
+  },
 
   {
     group: 'Go to',

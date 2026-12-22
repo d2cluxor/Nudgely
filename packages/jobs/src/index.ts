@@ -13,6 +13,7 @@ export * from './tasks/erasure';
 export * from './tasks/whatsapp';
 export * from './tasks/shopify-app';
 export * from './tasks/ai';
+export * from './tasks/payments';
 
 import type { AnyTask, ScheduleDef } from './task';
 import {
@@ -41,6 +42,7 @@ import {
 } from './tasks/shopify';
 import { shopifyStoreSync, shopifyStoresSweep } from './tasks/shopify-app';
 import { aiReplies, aiRepliesSweep } from './tasks/ai';
+import { paymentLinksSweep, paymentLinksWork } from './tasks/payments';
 
 export const ALL_TASKS: AnyTask[] = [
   segmentRefresh,
@@ -58,6 +60,7 @@ export const ALL_TASKS: AnyTask[] = [
   whatsappAccountCheck,
   shopifyStoreSync,
   aiReplies,
+  paymentLinksWork,
 ];
 export const ALL_SCHEDULES: ScheduleDef[] = [
   segmentsDueSweep,
@@ -74,6 +77,7 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   whatsappAccountsSweep,
   shopifyStoresSweep,
   aiRepliesSweep,
+  paymentLinksSweep,
 ];
 /** Local concurrency per queue (doc 04 §7 lists the hosted limits). */
 export const DEFAULT_QUEUES: Record<string, number> = {

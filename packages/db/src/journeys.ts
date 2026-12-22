@@ -47,6 +47,7 @@ import {
 import { approvedTemplate, messagingPolicies, type SendOutcome, type SendRequest } from './campaigns';
 import { libraryDraft } from '@nudgely/core/template-library';
 import { createTemplate, saveTemplate } from './templates';
+import { activeGatewayFor } from './payments';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -325,7 +326,7 @@ function installNotes(def: JourneyDefinition): string[] {
       def.trigger.type === 'order_cod_confirmed'
         ? `Sent right after the customer confirms a cash-on-delivery order of ₹${PREPAID_MIN_ORDER} or more (by tapping Confirm, replying, or your team confirming it on the COD orders page), unless the order is cancelled or already paid.`
         : `Sent 15 minutes after a cash-on-delivery order of ₹${PREPAID_MIN_ORDER} or more, unless the order is cancelled, already paid or the customer asked to cancel it.`,
-      'Payment links are test links for now: a test page where you can “pay” without money moving. Real links come from your payment gateway once it is connected.',
+      'Payment links are test links (a page where you can “pay” without money moving) until you connect Razorpay in Settings → Payments. Then customers pay on Razorpay and the journey moves on when Razorpay confirms it.',
       def.nodes.some((n) => n.config.template_key === 'cod_to_prepaid_paid')
         ? 'When the customer pays, the order is marked paid and tagged “converted_to_prepaid”, and they get a thank-you message saying nothing is due on delivery. Links stop working after 24 hours.'
         : 'When the customer pays, the order is marked paid and tagged “converted_to_prepaid”. Links stop working after 24 hours.',
@@ -2247,12 +2248,15 @@ async function runPaymentLink(db: Queryable, workspaceId: string, e: EnrollmentR
     const total = Number(o.total);
     const saving = prepaidSaving(total, await savedPrepaidDiscount(db));
     const token = payToken();
+    // With Razorpay connected the link is a real one: the worker creates it at Razorpay and our
+    // short URL redirects there. Otherwise it is a test link (no money moves).
+    const gateway = await activeGatewayFor(db);
     link = (
       await db.query<{ id: string; url: string; amount: string; discount_amount: string; expires_at: Date }>(
-        `insert into payment_links (workspace_id, order_id, contact_id, journey_enrollment_id, provider, provider_link_id, url, amount, discount_amount, expires_at)
-         values ($1, $2, $3, $4, 'test', $5, $6, $7, $8, now() + make_interval(hours => $9))
+        `insert into payment_links (workspace_id, order_id, contact_id, journey_enrollment_id, provider, provider_link_id, url, amount, discount_amount, expires_at, gateway_id, test_mode)
+         values ($1, $2, $3, $4, $10::payment_link_provider, $5, $6, $7, $8, now() + make_interval(hours => $9), $11, $12)
          returning id, url, amount::text, discount_amount::text, expires_at`,
-        [workspaceId, orderId, e.contact_id, e.id, token, `${linkBase}/pay/${token}`, (total - saving).toFixed(2), saving.toFixed(2), o.hours ?? 24],
+        [workspaceId, orderId, e.contact_id, e.id, token, `${linkBase}/pay/${token}`, (total - saving).toFixed(2), saving.toFixed(2), o.hours ?? 24, gateway ? 'razorpay' : 'test', gateway?.id ?? null, gateway?.mode === 'test'],
       )
     ).rows[0]!;
   }
@@ -2545,7 +2549,7 @@ export async function advanceDueEnrollments(
   sender: JourneySender,
   opts: { limit?: number; deadlineMs?: number; linkBase?: string } = {},
 ): Promise<AdvanceResult> {
-  // The short-link domain also serves payment pages (test links: /pay/<token>).
+  // The short-link domain also serves payment pages (/pay/<token>: test links, or a redirect to Razorpay).
   const linkBase = (opts.linkBase ?? process.env.LINK_BASE_URL ?? 'https://go.nudgely.app').replace(/\/+$/, '');
   const due = await withWorkspace(pool, sys(workspaceId), async (db) =>
     (

@@ -375,7 +375,7 @@ export async function pendingOrderActions(pool: Pool, workspaceId: string, store
     const p = await db.query<{ id: string; external_id: string }>(
       `select p.id, o.external_id from payment_links p join orders o on o.id = p.order_id
          left join workspace_settings w on w.workspace_id = p.workspace_id
-        where o.store_id = $1 and coalesce(w.shopify_mark_paid, true) and not o.is_test and p.provider <> 'test'
+        where o.store_id = $1 and coalesce(w.shopify_mark_paid, true) and not o.is_test and p.provider <> 'test' and not p.test_mode
           and p.status = 'paid' and not p.shopify_marked_paid and p.paid_at > now() - interval '3 days'
         order by p.paid_at limit $2`,
       [storeId, limit],

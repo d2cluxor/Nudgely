@@ -2,12 +2,14 @@ import { isSandbox, SandboxWhatsAppProvider, whatsAppProviderFor } from '@nudgel
 import {
   advanceDueEnrollments,
   dispatchDomainEvents,
+  hasGatewayLinksToCreate,
   recordMessageStatus,
   workspacesWithJourneyWork,
   type JourneySender,
 } from '@nudgely/db';
 import { defineTask, uuidPayload, type ScheduleDef } from '../task';
 import { contextFor, providerSend, sendFailure, type SendDeps } from './campaigns';
+import { paymentLinksWork } from './payments';
 
 const sandbox = new SandboxWhatsAppProvider();
 /** Extra dispatch-and-advance passes in one run for events the run's own steps raised. */
@@ -87,6 +89,9 @@ export const journeysAdvance = defineTask<{ workspaceId: string }>({
       if (isSandbox(s.provider))
         for (const ev of sandbox.receiptsFor(s.providerMessageId, s.sentAt))
           await recordMessageStatus(pool, p.workspaceId, ev);
+    // A real (Razorpay) payment link was asked for: create it now, not at the next sweep.
+    if (a.steps && (await hasGatewayLinksToCreate(pool, p.workspaceId)))
+      enqueue(paymentLinksWork, { workspaceId: p.workspaceId });
     if (d.events === 500 || a.enrollments === 200) enqueue(journeysAdvance, p, { delayMs: 1000 }); // more waiting: keep going
     if (d.events || a.enrollments || a.autoReplies)
       log('info', 'journeys advanced', {

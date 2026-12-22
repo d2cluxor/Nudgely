@@ -69,3 +69,51 @@ describe('/pay/:token (test payment links)', () => {
     expect(down.status).toBe(503);
   });
 });
+
+describe('/pay/:token (Razorpay links)', () => {
+  const rzp = (over: Partial<PayInfo> = {}) =>
+    info({ provider: 'razorpay', test: false, redirect: 'https://rzp.io/i/abc', ...over });
+  const at = (q = '') => new Request(`https://go.test/pay/${TOKEN}${q}`);
+
+  it('sends the customer on to Razorpay', async () => {
+    const res = await handlePay(at(), TOKEN, deps(rzp()));
+    expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toBe('https://rzp.io/i/abc');
+  });
+
+  it('waits for the link to exist, without a test badge', async () => {
+    const res = await handlePay(at(), TOKEN, deps(rzp({ redirect: null })));
+    const html = await res.text();
+    expect(html).toContain('Getting your payment page ready');
+    expect(html).toContain('http-equiv="refresh"');
+    expect(html).not.toContain('Test payment');
+  });
+
+  it('asks for a check when the customer comes back, and never trusts the query', async () => {
+    const d = { ...deps(rzp()), requestCheck: vi.fn(async () => {}) };
+    const res = await handlePay(
+      at(
+        '?razorpay_payment_id=pay_1&razorpay_payment_link_id=plink_1&razorpay_payment_link_status=paid',
+      ),
+      TOKEN,
+      d,
+    );
+    expect(d.requestCheck).toHaveBeenCalledWith(TOKEN);
+    expect(d.settle).not.toHaveBeenCalled();
+    const html = await res.text();
+    expect(html).toContain('Confirming your payment');
+    expect(html).toContain(`/pay/${TOKEN}?checking=1`);
+    const paid = await (
+      await handlePay(at('?checking=1'), TOKEN, deps(rzp({ status: 'paid' })))
+    ).text();
+    expect(paid).toContain('Payment received');
+    expect(paid).not.toContain('Test payment');
+  });
+
+  it('marks Razorpay test-mode links as tests', async () => {
+    const html = await (
+      await handlePay(at(), TOKEN, deps(rzp({ test: true, redirect: null })))
+    ).text();
+    expect(html).toContain('Test payment: no money moves');
+  });
+});

@@ -1,4 +1,4 @@
-import type { AiResponder } from '@nudgely/core/ports';
+import type { AiResponder, PaymentGatewayProvider } from '@nudgely/core/ports';
 import type { CredentialVault, IdentityHasher, Pool, WebhookTransport } from '@nudgely/db';
 
 /**
@@ -34,6 +34,8 @@ export interface TaskServices {
   webhookTransport?: WebhookTransport;
   /** Writes AI replies; defaults to Claude when ANTHROPIC_API_KEY is set, else the demo responder. */
   ai?: AiResponder;
+  /** Tests swap in a fake; the worker uses Razorpay. */
+  paymentGateway?: PaymentGatewayProvider;
 }
 
 export interface TaskContext {

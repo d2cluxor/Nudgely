@@ -453,8 +453,8 @@ async function buildObject(db: Queryable, ev: EventRow, pii: boolean): Promise<R
     };
   }
   if (ev.event_type === 'payment_link.paid') {
-    const l = await db.query<{ id: string; order_id: string; order_number: string | null; external_id: string | null; amount: string; discount_amount: string; currency: string; provider: string; paid_at: Date | null; is_test: boolean }>(
-      `select l.id, l.order_id, o.order_number, o.external_id, l.amount::text, l.discount_amount::text, l.currency, l.provider::text, l.paid_at, o.is_test
+    const l = await db.query<{ id: string; order_id: string; order_number: string | null; external_id: string | null; amount: string; discount_amount: string; currency: string; provider: string; paid_at: Date | null; is_test: boolean; test_mode: boolean }>(
+      `select l.id, l.order_id, o.order_number, o.external_id, l.amount::text, l.discount_amount::text, l.currency, l.provider::text, l.paid_at, o.is_test, l.test_mode
          from payment_links l join orders o on o.id = l.order_id where l.id = $1`,
       [p.payment_link_id],
     );
@@ -470,7 +470,7 @@ async function buildObject(db: Queryable, ev: EventRow, pii: boolean): Promise<R
       discount: link.discount_amount,
       currency: link.currency,
       provider: link.provider,
-      test: link.provider === 'test' || link.is_test,
+      test: link.provider === 'test' || link.test_mode || link.is_test,
       paid_at: link.paid_at,
       ...(await contactBits(db, ev.contact_id, pii)),
     };

@@ -1,9 +1,18 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { LocalKeyProvider } from '@nudgely/crypto';
 import type { JourneyDefinition } from '@nudgely/core';
+import { ProviderError, type CreatePaymentLinkInput, type GatewayLink, type PaymentGatewayProvider } from '@nudgely/core/ports';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  CredentialVault,
   IdentityHasher,
+  connectRazorpay,
+  disconnectPaymentGateway,
+  getPaymentGateway,
+  hasGatewayLinksToCreate,
+  recentPaymentLinks,
+  runPaymentLinkWork,
+  workspacesWithPaymentWork,
   abandonCheckouts,
   addSandboxWhatsApp,
   actOnCodOrder,
@@ -881,6 +890,96 @@ describe.skipIf(!url)('journeys against Postgres', () => {
     expect((await codQueue(pool, as('support'), 'confirmed')).orders.find((o) => o.id === order.id)).toMatchObject({ paidThenCancel: false });
     await expect(actOnCodOrder(pool, as('support'), order.id, 'cancel')).rejects.toMatchObject({ code: 'conflict' });
     await setJourneyStatus(pool, as(), journeys.c2p, 'paused');
+  });
+
+  it('sends real Razorpay links when Razorpay is connected, and moves on when Razorpay says paid', async () => {
+    const vault = new CredentialVault(new LocalKeyProvider(randomBytes(32).toString('base64')));
+    const made: CreatePaymentLinkInput[] = [];
+    let status: GatewayLink['status'] = 'created';
+    let refuse = false;
+    const gw: PaymentGatewayProvider = {
+      provider: 'razorpay',
+      verifyKeys: async (k) => {
+        if (k.keySecret !== 'goodsecret1') throw new ProviderError('auth_expired', false, 'razorpay_401');
+      },
+      createLink: async (_k, input) => {
+        made.push(input);
+        return { id: 'plink_T1', url: 'https://rzp.io/i/t1', status: 'created', amountPaid: 0 };
+      },
+      findByReference: async () => null,
+      fetchLink: async () => {
+        if (refuse) throw new ProviderError('auth_expired', false, 'razorpay_401');
+        return { id: 'plink_T1', url: 'https://rzp.io/i/t1', status, amountPaid: status === 'paid' ? 1 : 0 };
+      },
+    };
+    await expect(connectRazorpay(pool, vault, gw, as(), { keyId: 'sk_live_x', keySecret: 'goodsecret1' })).rejects.toMatchObject({ code: 'invalid' });
+    await expect(connectRazorpay(pool, vault, gw, as(), { keyId: 'rzp_test_AbCdEf123456', keySecret: 'badsecret1' })).rejects.toMatchObject({ code: 'rejected' });
+    await expect(connectRazorpay(pool, vault, gw, as('marketer'), { keyId: 'rzp_test_AbCdEf123456', keySecret: 'goodsecret1' })).rejects.toThrow();
+    const g = await connectRazorpay(pool, vault, gw, as(), { keyId: 'rzp_test_AbCdEf123456', keySecret: 'goodsecret1' });
+    expect(g).toMatchObject({ mode: 'test', keyId: 'rzp_test_AbCdEf123456', status: 'active' });
+    expect(await getPaymentGateway(pool, as('analyst'))).toMatchObject({ id: g.id, mode: 'test' });
+
+    await setJourneyStatus(pool, as(), journeys.c2p!, 'active');
+    const ravi = (await upsertContact(pool, hasher, as(), { firstName: 'Ravi', phone: '9876543270', source: 'manual' })).contactId;
+    await changeConsentManually(pool, as(), ravi, { channel: 'whatsapp', purpose: 'marketing', action: 'grant', note: 'Signed up in store' });
+    sentTemplates.length = 0;
+    await sendTestStoreEvent(pool, as(), { kind: 'cod_order', phone: '9876543270', firstName: 'Ravi', amount: 1500 });
+    await tick();
+    const order = await latestOrder();
+    await shift(0.3);
+    await tick();
+    expect(sentTemplates.map((x) => x.templateName)).toContain('cod_to_prepaid_link');
+    const [run] = (await enrollmentsOf('c2p')).filter((x) => x.trigger_ref_id === order.id);
+    const [link] = await q<{ id: string; provider: string; provider_link_id: string; gateway_id: string; test_mode: boolean; url: string }>(
+      `select id, provider::text, provider_link_id, gateway_id, test_mode, url from payment_links where workspace_id = $1 and journey_enrollment_id = $2`,
+      [run!.id],
+    );
+    // Our own short URL goes out at once; the Razorpay link follows.
+    expect(link).toMatchObject({ provider: 'razorpay', gateway_id: g.id, test_mode: true, url: `https://go.nudgely.app/pay/${link!.provider_link_id}` });
+    const page = async () => (await pool.query<{ i: Record<string, unknown> }>('select app.payment_link_page($1) as i', [link!.provider_link_id])).rows[0]!.i;
+    expect(await page()).toMatchObject({ provider: 'razorpay', test: true, redirect: null, status: 'open', shop: 'Chai Co' });
+    expect(await hasGatewayLinksToCreate(pool, ws.workspaceId)).toBe(true);
+    expect(await workspacesWithPaymentWork(pool, 1000)).toContain(ws.workspaceId);
+    // The test page cannot settle a real link.
+    expect((await pool.query<{ r: string }>('select app.pay_test_payment_link($1) as r', [link!.provider_link_id])).rows[0]!.r).toBe('not_found');
+
+    const opts = { linkBase: 'https://go.nudgely.app' };
+    expect(await runPaymentLinkWork(pool, vault, gw, ws.workspaceId, opts)).toMatchObject({ created: 1, paid: 0 });
+    expect(made[0]).toMatchObject({ referenceId: link!.id, amount: 1500, callbackUrl: link!.url, customer: { name: 'Ravi', phone: '+919876543270' } });
+    expect(await page()).toMatchObject({ redirect: 'https://rzp.io/i/t1', status: 'open' });
+    // Not due yet: nothing to do. The customer comes back from Razorpay: checked at once.
+    expect(await runPaymentLinkWork(pool, vault, gw, ws.workspaceId, opts)).toMatchObject({ created: 0, paid: 0, closed: 0, failed: 0 });
+    status = 'paid';
+    expect((await pool.query<{ r: boolean }>('select app.request_payment_link_check($1) as r', [link!.provider_link_id])).rows[0]!.r).toBe(true);
+    sentTemplates.length = 0;
+    expect(await runPaymentLinkWork(pool, vault, gw, ws.workspaceId, opts)).toMatchObject({ paid: 1 });
+    expect(await page()).toMatchObject({ status: 'paid' });
+    await tick();
+    expect(sentTemplates.map((x) => x.templateName)).toEqual(['cod_to_prepaid_paid']);
+    expect((await enrollmentsOf('c2p')).find((x) => x.id === run!.id)).toMatchObject({ status: 'completed', exit_reason: 'converted' });
+    const [paidOrder] = await q<{ cod_status: string; financial_status: string }>(`select cod_status::text, financial_status from orders where workspace_id = $1 and id = $2`, [order.id]);
+    expect(paidOrder).toMatchObject({ cod_status: 'converted_to_prepaid', financial_status: 'paid' });
+    const recent = await recentPaymentLinks(pool, as());
+    expect(recent[0]).toMatchObject({ id: link!.id, provider: 'razorpay', testMode: true, status: 'paid', ready: true });
+
+    // Keys regenerated at Razorpay: the gateway shows the problem until reconnected.
+    status = 'created';
+    await sendTestStoreEvent(pool, as(), { kind: 'cod_order', phone: '9876543270', firstName: 'Ravi', amount: 900 });
+    await tick();
+    await shift(0.3);
+    await tick();
+    await runPaymentLinkWork(pool, vault, gw, ws.workspaceId, opts);
+    await pool.query(`update payment_links set check_requested_at = now() where workspace_id = $1 and provider_ref is not null and status = 'created'`, [ws.workspaceId]);
+    refuse = true;
+    expect(await runPaymentLinkWork(pool, vault, gw, ws.workspaceId, opts)).toMatchObject({ failed: 1 });
+    expect(await getPaymentGateway(pool, as())).toMatchObject({ status: 'error', lastError: expect.stringContaining('Connect Razorpay again') });
+
+    // Disconnected: new links are test links again.
+    expect(await disconnectPaymentGateway(pool, vault, as())).toBe(true);
+    expect(await getPaymentGateway(pool, as())).toBeNull();
+    const [audit] = await q<{ n: number }>(`select count(*)::int as n from audit_logs where workspace_id = $1 and target_type = 'payment_gateways'`);
+    expect(audit!.n).toBe(2);
+    await setJourneyStatus(pool, as(), journeys.c2p!, 'paused');
   });
 
   it('reminds a recognised shopper about a product they viewed, once a week, unless they start buying', async () => {
