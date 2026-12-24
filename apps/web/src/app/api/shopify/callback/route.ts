@@ -25,8 +25,9 @@ export async function GET(req: NextRequest) {
   const q = req.nextUrl.searchParams;
   const state = readState(req.cookies.get(STATE_COOKIE)?.value, q.get('state'));
   const done = (slug: string | null, query: string) => {
+    const page = state?.from === 'setup' ? 'setup?step=store&' : 'settings/store?';
     const res = NextResponse.redirect(
-      slug ? `${appBaseUrl()}/w/${slug}/settings/store?${query}` : `${appBaseUrl()}/workspaces`,
+      slug ? `${appBaseUrl()}/w/${slug}/${page}${query}` : `${appBaseUrl()}/workspaces`,
     );
     res.cookies.delete({ name: STATE_COOKIE, path: '/api/shopify' });
     return res;

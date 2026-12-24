@@ -102,7 +102,7 @@ const STEPS = [
   },
 ];
 
-export function ConnectWhatsAppForm({ action }: { action: FormAction }) {
+export function ConnectWhatsAppForm({ action, from }: { action: FormAction; from?: 'setup' }) {
   const [state, formAction, pending] = useActionState(action, {});
   return (
     <div className="grid gap-6 lg:grid-cols-[1fr_1.1fr]">
@@ -127,6 +127,7 @@ export function ConnectWhatsAppForm({ action }: { action: FormAction }) {
         aria-label="Connect a WhatsApp number"
         className="space-y-4 rounded-lg border border-border bg-bg p-4"
       >
+        {from ? <input type="hidden" name="from" value={from} /> : null}
         <div>
           <label htmlFor="wa-phone-id" className="block text-sm font-medium">
             Phone number ID

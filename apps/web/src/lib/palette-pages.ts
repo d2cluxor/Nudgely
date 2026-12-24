@@ -17,6 +17,12 @@ const PAGES: PalettePage[] = [
   { group: 'Go to', label: 'Home', path: '', keywords: 'dashboard setup checklist' },
   {
     group: 'Go to',
+    label: 'Guided setup',
+    path: '/setup',
+    keywords: 'onboarding wizard getting started connect',
+  },
+  {
+    group: 'Go to',
     label: 'Journeys',
     path: '/journeys',
     keywords: 'automation flows',

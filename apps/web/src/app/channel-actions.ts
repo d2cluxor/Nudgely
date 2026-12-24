@@ -96,7 +96,11 @@ export async function connectWhatsAppAction(
   }
   revalidatePath(`/w/${slug}/settings/channels`);
   revalidatePath(`/w/${slug}`);
-  redirect(`/w/${slug}/settings/channels?connected=1`);
+  redirect(
+    form.get('from') === 'setup'
+      ? `/w/${slug}/setup?step=whatsapp`
+      : `/w/${slug}/settings/channels?connected=1`,
+  );
 }
 
 /** Refresh quality, limit and template statuses from Meta now. */

@@ -558,6 +558,19 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 - A contact's page shows the same chat under Activity (switch to Timeline for the plain list). Template previews show a phone with your brand name.
 - Keyword replies, automatic replies and the reply simulator are at the bottom of the Inbox page.
 
+## Guided setup (first-run wizard)
+
+A new workspace opens at **`/w/<slug>/setup`** (also: Home → _Start guided setup_, or ⌘K → _Guided setup_). Six steps, each done on the page, with live status:
+
+1. **Store:** connect Shopify (the install comes back to this step), or use a test store.
+2. **WhatsApp number:** paste the Meta IDs and token, or use a test number. Shows Meta's quality rating, daily limit and last check.
+3. **Consent notice:** the standard WhatsApp marketing notice with the brand name filled in, editable, published in one click.
+4. **First journey:** COD confirmation, abandoned cart, order confirmation or the welcome series (the only one without a store). One click writes the templates, submits them to Meta, installs the journey and **arms** it (`journeys.auto_activate`).
+5. **Meta approval:** each template's status, refreshed every 10 s. When Meta approves the last one (webhook or the template sync), the journey switches on by itself, writes `journey.activated` to the audit log and notifies owners, admins and marketers.
+6. **First message:** waits for the first delivered message. With a test store it offers a test order. If nobody has agreed to order updates yet, it explains this and offers to count an order as agreement to order updates (publishes an order-updates notice and turns on Settings → Compliance → _derived consent_; still open with legal counsel, doc 07 §8.4).
+
+Steps can be skipped and done in any order; progress is worked out from the data, so nothing extra is stored.
+
 ## Getting WhatsApp subscribers (links, QR codes, website button)
 
 Settings → **Get subscribers** (also linked from Audience).

@@ -36,11 +36,14 @@ export function ShopifyConnectForm({
   configured,
   label = 'Connect Shopify',
   shop = '',
+  from,
 }: {
   slug: string;
   configured: boolean;
   label?: string;
   shop?: string;
+  /** 'setup': come back to the setup wizard after Shopify. */
+  from?: 'setup';
 }) {
   return (
     <form
@@ -49,6 +52,7 @@ export function ShopifyConnectForm({
       className="flex flex-col gap-2 sm:flex-row sm:items-end"
     >
       <input type="hidden" name="slug" value={slug} />
+      {from ? <input type="hidden" name="from" value={from} /> : null}
       <label className="flex-1 text-sm">
         <span className="mb-1 block font-medium">Your Shopify store address</span>
         <span className="flex min-h-11 items-center overflow-hidden rounded-md border border-border-input bg-bg focus-within:ring-2 focus-within:ring-primary">

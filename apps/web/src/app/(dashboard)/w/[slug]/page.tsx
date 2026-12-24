@@ -70,6 +70,13 @@ export default async function HomePage({ params }: { params: Promise<{ slug: str
                 ? 'Your journey sends as soon as Meta approves its templates and a shopper triggers it. We’ll tell you when the first message is delivered.'
                 : 'Guided setup you can finish in one sitting.'}
             </p>
+            <Link
+              href={`${W}/setup`}
+              data-testid="guided-setup"
+              className="mt-3 inline-flex min-h-10 items-center rounded-md bg-primary px-4 text-sm font-semibold text-primary-fg hover:bg-primary-hover"
+            >
+              {doneCount ? 'Continue guided setup' : 'Start guided setup'}
+            </Link>
             <p className="mt-3 text-sm font-medium">
               {doneCount} of {required.length} done
             </p>

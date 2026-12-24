@@ -89,6 +89,15 @@ export function describeNotification(
         tone: type === 'webhook_dead_letter' ? 'warning' : 'danger',
       };
     }
+    case 'journey_live': {
+      const journey = id(payload.journey_id);
+      return {
+        title: `${str(payload.name) ?? 'Your journey'} is live`,
+        body: 'Meta approved its templates, so it switched on. Messages go out as shoppers trigger it.',
+        href: journey ? `/journeys/${journey}` : '/journeys',
+        tone: 'info',
+      };
+    }
     case 'ai_handoff': {
       const contact = id(payload.contact_id);
       const reason = str(payload.reason);

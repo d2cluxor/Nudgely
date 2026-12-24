@@ -36,7 +36,8 @@ export async function createWorkspaceAction(_prev: FormState, form: FormData): P
   let target: string;
   try {
     const ws = await createWorkspace(appPool(), user.id, { name, slug });
-    target = `/w/${ws.slug}`;
+    // A brand-new workspace starts in the guided setup.
+    target = `/w/${ws.slug}/setup`;
   } catch (err) {
     if (err instanceof WorkspaceError) return { error: err.message };
     throw err;

@@ -35,6 +35,7 @@ export * from './conversations';
 export * from './chat-menu';
 export * from './media';
 export * from './entry-points';
+export * from './onboarding';
 export * from './ai';
 export * from './payments';
 export * from './staff';

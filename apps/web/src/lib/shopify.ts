@@ -50,10 +50,20 @@ const sign = (body: string) =>
   createHmac('sha256', key()).update(`shopify-state:${body}`).digest('base64url');
 
 /** A new OAuth state: the nonce goes to Shopify, the signed cookie value stays in the browser. */
-export function newState(slug: string, shop: string): { nonce: string; cookie: string } {
+export function newState(
+  slug: string,
+  shop: string,
+  from: 'setup' | null = null,
+): { nonce: string; cookie: string } {
   const nonce = randomBytes(18).toString('base64url');
   const body = Buffer.from(
-    JSON.stringify({ n: nonce, s: slug, h: shop, t: Math.floor(Date.now() / 1000) }),
+    JSON.stringify({
+      n: nonce,
+      s: slug,
+      h: shop,
+      t: Math.floor(Date.now() / 1000),
+      ...(from ? { f: from } : {}),
+    }),
   ).toString('base64url');
   return { nonce, cookie: `${body}.${sign(body)}` };
 }
@@ -62,7 +72,7 @@ export function newState(slug: string, shop: string): { nonce: string; cookie: s
 export function readState(
   cookie: string | undefined,
   nonce: string | null,
-): { slug: string; shop: string } | null {
+): { slug: string; shop: string; from: 'setup' | null } | null {
   if (!cookie || !nonce) return null;
   const [body, mac] = cookie.split('.');
   if (!body || !mac) return null;
@@ -75,9 +85,10 @@ export function readState(
       s: string;
       h: string;
       t: number;
+      f?: string;
     };
     if (v.n !== nonce || Date.now() / 1000 - v.t > STATE_MAX_AGE_S) return null;
-    return { slug: v.s, shop: v.h };
+    return { slug: v.s, shop: v.h, from: v.f === 'setup' ? 'setup' : null };
   } catch {
     return null;
   }

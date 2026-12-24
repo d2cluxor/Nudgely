@@ -2,6 +2,7 @@ import { assertCan, metaTemplateStatus, parseMetaSlice, type WorkspaceRole } fro
 import type { CredentialVault } from './credentials';
 import { recordMessageStatus } from './campaigns';
 import { ChannelError, type ChannelAccount } from './channels';
+import { activateReadyJourneys } from './journeys';
 import { processInboundMessage, type InboundOptions } from './replies';
 import { MAX_INBOUND_ATTEMPTS } from './shopify-sync';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
@@ -209,6 +210,7 @@ export async function applyTemplateStatuses(
       const id = r.rows[0]?.id;
       if (id && (await setTemplateStatus(db, id, it.externalTemplateId, it.status, it.reason))) n++;
     }
+    if (n) await activateReadyJourneys(db, workspaceId);
     return n;
   });
 }
@@ -303,7 +305,10 @@ export async function processWhatsAppEvents(pool: Pool, workspaceId: string, lim
         } else if (p.kind === 'template_status') {
           await withWorkspace(pool, sys(workspaceId), async (db) => {
             const t = await db.query<{ id: string }>(`select id from templates where external_template_id = $1`, [p.externalTemplateId]);
-            for (const row of t.rows) await setTemplateStatus(db, row.id, p.externalTemplateId, p.status, p.reason);
+            let changed = false;
+            for (const row of t.rows) changed = (await setTemplateStatus(db, row.id, p.externalTemplateId, p.status, p.reason)) || changed;
+            // A journey from the setup wizard switches on once all its templates are approved.
+            if (changed && metaTemplateStatus(p.status) === 'approved') await activateReadyJourneys(db, workspaceId);
             if (!t.rowCount) {
               status = 'ignored';
               note = 'template not found';

@@ -1472,6 +1472,37 @@ export async function setJourneyStatus(pool: Pool, actor: Actor, id: string, sta
   });
 }
 
+/**
+ * Journeys set up with "switch on when Meta approves" (the setup wizard): turn on each draft one
+ * whose checks now all pass. Runs inside the caller's workspace transaction, after a template
+ * status changes. Returns the names of the journeys switched on.
+ */
+export async function activateReadyJourneys(db: Queryable, workspaceId: string): Promise<string[]> {
+  const j = await db.query<{ id: string; name: string; created_by: string | null }>(
+    `select id, name, created_by from journeys where status = 'draft' and auto_activate for update skip locked`,
+  );
+  const on: string[] = [];
+  for (const row of j.rows) {
+    const v = await latestVersion(db, row.id);
+    if (!v || (await journeyProblems(db, v.definition)).length) continue;
+    await db.query(`update journey_versions set published_at = coalesce(published_at, now()), published_by = coalesce(published_by, $2) where id = $1`, [v.id, row.created_by]);
+    await db.query(`update journeys set status = 'active', active_version_id = $2, auto_activate = false, updated_at = now() where id = $1`, [row.id, v.id]);
+    await db.query(
+      `insert into audit_logs (workspace_id, actor_type, actor_label, action, target_type, target_id, after)
+       values ($1, 'system', 'Setup: switched on after Meta approved its templates', 'journey.activated', 'journeys', $2, $3)`,
+      [workspaceId, row.id, { name: row.name, auto: true }],
+    );
+    await db.query(
+      `insert into notifications (workspace_id, user_id, type, payload)
+       select workspace_id, user_id, 'journey_live', $2 from workspace_members
+        where workspace_id = $1 and role::text in ('owner', 'admin', 'marketer')`,
+      [workspaceId, { journey_id: row.id, name: row.name }],
+    );
+    on.push(row.name);
+  }
+  return on;
+}
+
 // ---------------------------------------------------------------------------
 // Dispatch: domain events → goals and enrollments
 // ---------------------------------------------------------------------------
