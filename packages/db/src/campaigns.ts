@@ -955,9 +955,23 @@ const ORDER: Record<string, number> = { queued: 0, sending: 1, sent: 2, delivere
 export async function recordMessageStatus(
   pool: Pool,
   workspaceId: string,
-  ev: { providerMessageId: string; status: 'sent' | 'delivered' | 'read' | 'failed'; occurredAt: Date; errorCode?: string },
+  ev: {
+    providerMessageId: string;
+    status: 'sent' | 'delivered' | 'read' | 'failed';
+    occurredAt: Date;
+    errorCode?: string;
+    pricing?: { category: string; billable: boolean; type?: string };
+  },
 ): Promise<boolean> {
   return withWorkspace(pool, sys(workspaceId), async (db) => {
+    // Meta's own pricing beats our guess, whichever status carries it (sent, delivered or read).
+    if (ev.pricing) {
+      await db.query(
+        `update messages set pricing_category = $2, pricing_type = coalesce($3, pricing_type), billable = $4, updated_at = now()
+          where provider_message_id = $1 and (pricing_category is distinct from $2 or pricing_type is distinct from coalesce($3, pricing_type) or billable is distinct from $4)`,
+        [ev.providerMessageId, ev.pricing.category.slice(0, 32), ev.pricing.type?.slice(0, 48) ?? null, ev.pricing.billable],
+      );
+    }
     // Timestamps stay in SQL: a JS Date would drop the microseconds the partition key needs.
     const m = await db.query<{ id: string; status: string }>(
       `with m as (select id, created_at, status::text as status from messages where provider_message_id = $1 limit 1),

@@ -433,7 +433,8 @@ export default async function InboxPage({
                 </h2>
                 <p className="text-sm text-fg-muted">
                   When a keyword changes someone’s consent, we reply once on WhatsApp so they know
-                  it worked. It is a free reply inside the 24-hour window that their message opened.
+                  it worked. It is a customer-care reply inside the 24-hour window their message
+                  opened: free up to 1,000 a month per number, then charged by Meta.
                 </p>
                 <AutoRepliesForm
                   action={saveAutoRepliesAction.bind(null, slug)}

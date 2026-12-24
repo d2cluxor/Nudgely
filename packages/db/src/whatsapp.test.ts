@@ -175,6 +175,62 @@ describe.skipIf(!url)('Meta WhatsApp numbers against Postgres', () => {
     expect(a).toMatchObject({ status: 'active', lastError: null, qualityRating: 'GREEN' });
   });
 
+  it('follows the 2026 Meta rules: pricing from receipts, BSUID contacts, INR billing', async () => {
+    const t = Math.floor(Date.now() / 1000);
+    // A team reply: Meta's receipt says what it charged; the channel counts this month's service replies.
+    const wamid = `wamid.${run}svc`;
+    await pool.query(
+      `insert into messages (workspace_id, channel, channel_account_id, contact_id, to_address, purpose, idempotency_key, status, pricing_category, provider_message_id, sent_at)
+       values ($1, 'whatsapp', $2, $3, '+919876543299', 'service', $4, 'sent', 'service', $5, now())`,
+      [ws.workspaceId, accountId, contactId, `svc:${run}`, wamid],
+    );
+    await ingest(
+      hook('messages', {
+        messaging_product: 'whatsapp',
+        metadata: { phone_number_id: phoneNumberId },
+        statuses: [{ id: wamid, status: 'delivered', timestamp: String(t), recipient_id: '919876543299', pricing: { billable: false, category: 'service', type: 'free_customer_service' } }],
+      }),
+    );
+    // The customer writes once with phone + BSUID (we learn it), then with the BSUID alone.
+    const bsuid = `IN.${run}user`;
+    await ingest(
+      hook('messages', {
+        messaging_product: 'whatsapp',
+        metadata: { phone_number_id: phoneNumberId },
+        contacts: [{ wa_id: '919876543299', user_id: bsuid }],
+        messages: [{ id: `wamid.${run}b1`, from: '919876543299', timestamp: String(t), type: 'text', text: { body: 'hello' } }],
+      }),
+    );
+    await ingest(
+      hook('messages', {
+        messaging_product: 'whatsapp',
+        metadata: { phone_number_id: phoneNumberId },
+        contacts: [{ user_id: bsuid, profile: { name: 'ravi_shop' } }],
+        messages: [{ id: `wamid.${run}b2`, from_user_id: bsuid, timestamp: String(t + 1), type: 'text', text: { body: 'STOP' } }],
+      }),
+    );
+    const r = await processWhatsAppEvents(pool, ws.workspaceId);
+    expect(r.failed).toBe(0);
+    const [m] = (await pool.query(`select pricing_category, pricing_type, billable from messages where provider_message_id = $1`, [wamid])).rows;
+    expect(m).toEqual({ pricing_category: 'service', pricing_type: 'free_customer_service', billable: false });
+    const [c] = (await pool.query(`select whatsapp_bsuid from contacts where id = $1`, [contactId])).rows;
+    expect(c.whatsapp_bsuid).toBe(bsuid);
+    const [b2] = (await pool.query(`select contact_id, from_address, intent::text from inbound_messages where provider_message_id = $1`, [`wamid.${run}b2`])).rows;
+    expect(b2).toMatchObject({ contact_id: contactId, from_address: `bsuid:${bsuid}` });
+    const consent = await pool.query(`select status::text from consents where contact_id = $1 and channel = 'whatsapp' and purpose = 'marketing'`, [contactId]);
+    expect(consent.rows[0]?.status).toBe('withdrawn');
+
+    let [a] = (await listChannelAccounts(pool, as())).filter((x) => x.id === accountId);
+    expect(a!.serviceRepliesThisMonth).toBeGreaterThanOrEqual(1);
+    expect(a!.billingCurrency).toBeNull();
+    await recordChannelHealth(pool, ws.workspaceId, accountId, { status: 'CONNECTED', billingCurrency: 'USD' });
+    [a] = (await listChannelAccounts(pool, as())).filter((x) => x.id === accountId);
+    expect(a!.billingCurrency).toBe('USD');
+    await recordChannelHealth(pool, ws.workspaceId, accountId, { status: 'CONNECTED' });
+    [a] = (await listChannelAccounts(pool, as())).filter((x) => x.id === accountId);
+    expect(a!.billingCurrency).toBe('USD'); // a check without a currency keeps the last one
+  });
+
   it('disconnects: sending stops and the token is revoked', async () => {
     await disconnectChannel(pool, vault, as(), accountId);
     const [a] = (await listChannelAccounts(pool, as())).filter((x) => x.id === accountId);

@@ -50,8 +50,10 @@ const isUuid = (v: unknown): v is string =>
 export interface InboundMessage {
   channelAccountId: string;
   providerMessageId: string;
-  /** Sender in E.164. */
-  from: string;
+  /** Sender in E.164; null when WhatsApp sent only the customer's business-scoped user id. */
+  from: string | null;
+  /** Business-scoped user id (BSUID), when WhatsApp sends one. */
+  bsuid?: string | null;
   type: string;
   text?: string | null;
   payload?: string | null;
@@ -87,23 +89,38 @@ async function activeRules(db: Queryable): Promise<KeywordRule[]> {
 
 /** Process one inbound message as actor `system`. Idempotent per provider message id. */
 export async function processInboundMessage(pool: Pool, workspaceId: string, msg: InboundMessage): Promise<InboundResult> {
-  if (!isUuid(msg.channelAccountId) || !/^\+[1-9]\d{6,14}$/.test(msg.from) || !msg.providerMessageId)
+  const phoneOk = msg.from !== null && /^\+[1-9]\d{6,14}$/.test(msg.from);
+  const bsuid = msg.bsuid && /^[A-Za-z0-9._:-]{4,128}$/.test(msg.bsuid) ? msg.bsuid : null;
+  if (!isUuid(msg.channelAccountId) || (msg.from !== null && !phoneOk) || (!phoneOk && !bsuid) || !msg.providerMessageId)
     throw new ReplyError('invalid', 'Malformed inbound message.');
   return withWorkspace(pool, { workspaceId, actorType: 'system' }, async (db) => {
     const rules = await activeRules(db);
     const cls = classifyInbound({ type: msg.type, text: msg.text, payload: msg.payload }, rules);
-    const contact = await db.query<{ id: string }>(
-      `select id from contacts where phone_e164 = $1 and deleted_at is null and pseudonymised_at is null order by created_at limit 1`,
-      [msg.from],
+    // Match on the phone first, then on the BSUID (a customer who switched to a WhatsApp
+    // username keeps their contact). A phone match learns the BSUID for next time.
+    const contact = await db.query<{ id: string; phone_e164: string | null; whatsapp_bsuid: string | null }>(
+      `select id, phone_e164, whatsapp_bsuid from contacts
+        where deleted_at is null and pseudonymised_at is null
+          and (phone_e164 = $1 or ($2::text is not null and whatsapp_bsuid = $2))
+        order by (phone_e164 = $1) desc nulls last, created_at limit 1`,
+      [phoneOk ? msg.from : null, bsuid],
     );
     const contactId = contact.rows[0]?.id ?? null;
+    const replyTo = phoneOk ? msg.from : (contact.rows[0]?.phone_e164 ?? null);
+    if (contactId && bsuid && !contact.rows[0]?.whatsapp_bsuid)
+      await db.query(
+        `update contacts set whatsapp_bsuid = $2, updated_at = now()
+          where id = $1 and whatsapp_bsuid is null
+            and not exists (select 1 from contacts o where o.whatsapp_bsuid = $2 and o.deleted_at is null and o.id <> $1)`,
+        [contactId, bsuid],
+      );
     const ins = await db.query<{ id: string }>(
       `insert into inbound_messages (workspace_id, channel_account_id, contact_id, from_address, provider_message_id, message_type,
                                      body, payload, context_provider_message_id, intent, received_at)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        on conflict (workspace_id, channel_account_id, provider_message_id) do nothing
        returning id`,
-      [workspaceId, msg.channelAccountId, contactId, msg.from, msg.providerMessageId, msg.type.slice(0, 32), msg.text?.slice(0, 4096) ?? null,
+      [workspaceId, msg.channelAccountId, contactId, phoneOk ? msg.from : bsuid ? `bsuid:${bsuid}` : null, msg.providerMessageId, msg.type.slice(0, 32), msg.text?.slice(0, 4096) ?? null,
        { ...(msg.payload ? { button_payload: msg.payload.slice(0, 256) } : {}), ...(cls.matched ? { keyword: cls.matched } : {}) },
        msg.contextProviderMessageId ?? null, cls.intent, msg.receivedAt],
     );
@@ -160,7 +177,8 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
     if (contactId && cls.action && consentChanged) {
       if (cls.action !== 'optin_marketing')
         journeysEnded = await exitContactEnrollments(db, contactId, cls.action === 'optout_all' ? 'all' : 'marketing', 'opted_out');
-      confirmationQueued = await queueConfirmation(db, workspaceId, { inboundId: id, contactId, to: msg.from, channelAccountId: msg.channelAccountId, action: cls.action });
+      if (replyTo)
+        confirmationQueued = await queueConfirmation(db, workspaceId, { inboundId: id, contactId, to: replyTo, channelAccountId: msg.channelAccountId, action: cls.action });
     }
     // Doc 08 §11 routing order: opt-out/opt-in keywords first (above), then journey replies.
     let journey: { enrollmentId: string; choice: string } | null = null;
@@ -322,7 +340,7 @@ export async function listReplies(pool: Pool, actor: Actor, opts: { filter?: Rep
       keyword: x.payload?.keyword ?? null,
       contactId: x.contact_id,
       contactName: [x.first_name, x.last_name].filter(Boolean).join(' ') || null,
-      phone: x.from_address ? (masked ? maskPhone(x.from_address) : x.from_address) : null,
+      phone: x.from_address ? (x.from_address.startsWith('bsuid:') ? 'WhatsApp username' : masked ? maskPhone(x.from_address) : x.from_address) : null,
       campaignId: x.campaign_id,
       campaignName: x.campaign_name,
       journeyId: x.journey_id,

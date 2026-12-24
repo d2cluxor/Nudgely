@@ -30,6 +30,8 @@ export interface WhatsAppProvider {
     messagingLimitTier?: string;
     throughputMps?: number;
     status: string;
+    /** The WhatsApp Business Account's billing currency (ISO code), when Meta returns it. */
+    billingCurrency?: string;
   }>;
 
   // templates

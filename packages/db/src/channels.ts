@@ -38,6 +38,10 @@ export interface ChannelAccount {
   lastCheckAt: Date | null;
   /** Last problem seen by a health check (auth_expired, webhook_subscribe_failed ...). */
   lastError: string | null;
+  /** WhatsApp account billing currency as Meta reports it (INR required in India from 2027). */
+  billingCurrency: string | null;
+  /** Service (customer-care) replies sent from this number this calendar month (UTC). */
+  serviceRepliesThisMonth: number;
 }
 
 const SANDBOX_PHONE = '+910000000000';
@@ -55,8 +59,12 @@ type Row = {
   connected_at: Date | null;
   last_health_check_at: Date | null;
   last_error: string | null;
+  billing_currency: string | null;
+  service_month: number;
 };
-const COLS = `id, channel::text as channel, provider, display_name, status, phone_e164, quality_rating, messaging_limit_tier, throughput_mps, connected_at, last_health_check_at, config->>'last_error' as last_error`;
+const COLS = `id, channel::text as channel, provider, display_name, status, phone_e164, quality_rating, messaging_limit_tier, throughput_mps, connected_at, last_health_check_at, config->>'last_error' as last_error, billing_currency,
+  (select count(*)::int from messages m where m.channel_account_id = channel_accounts.id and m.pricing_category = 'service'
+     and m.sent_at is not null and m.created_at >= date_trunc('month', now() at time zone 'UTC') at time zone 'UTC') as service_month`;
 const toAccount = (r: Row): ChannelAccount => ({
   id: r.id,
   channel: r.channel,
@@ -71,6 +79,8 @@ const toAccount = (r: Row): ChannelAccount => ({
   connectedAt: r.connected_at,
   lastCheckAt: r.last_health_check_at,
   lastError: r.last_error,
+  billingCurrency: r.billing_currency,
+  serviceRepliesThisMonth: r.service_month ?? 0,
 });
 
 export async function listChannelAccounts(pool: Pool, actor: Actor): Promise<ChannelAccount[]> {

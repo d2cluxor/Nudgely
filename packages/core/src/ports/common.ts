@@ -58,12 +58,16 @@ export type NormalizedEvent =
       status: 'sent' | 'delivered' | 'read' | 'failed';
       occurredAt: Date;
       errorCode?: string;
-      pricing?: { category: string; billable: boolean };
+      /** What Meta says it charged: category (marketing, utility, service...), type (regular, free_customer_service, free_entry_point...). */
+      pricing?: { category: string; billable: boolean; type?: string };
     }
   | {
       kind: 'inbound_message';
       providerMessageId: string;
-      from: string;
+      /** E.164 phone. Null when the customer uses a WhatsApp username and Meta sends only their BSUID. */
+      from: string | null;
+      /** Business-scoped user id, when Meta sends one. */
+      bsuid?: string;
       occurredAt: Date;
       type: 'text' | 'button' | 'interactive' | 'media' | 'other';
       text?: string;

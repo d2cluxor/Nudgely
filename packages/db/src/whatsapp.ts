@@ -90,6 +90,8 @@ export async function connectMetaWhatsApp(pool: Pool, vault: CredentialVault, ac
       connectedAt: new Date(),
       lastCheckAt: new Date(),
       lastError: null,
+      billingCurrency: null,
+      serviceRepliesThisMonth: 0,
     };
   });
 }
@@ -162,7 +164,9 @@ export async function recordChannelHealth(
   pool: Pool,
   workspaceId: string,
   accountId: string,
-  h: { status: string; qualityRating?: string; messagingLimitTier?: string; throughputMps?: number } | { error: string },
+  h:
+    | { status: string; qualityRating?: string; messagingLimitTier?: string; throughputMps?: number; billingCurrency?: string }
+    | { error: string },
 ): Promise<void> {
   await withWorkspace(pool, sys(workspaceId), async (db) => {
     if ('error' in h) {
@@ -178,9 +182,12 @@ export async function recordChannelHealth(
       `update channel_accounts set quality_rating = coalesce($2, quality_rating), messaging_limit_tier = coalesce($3, messaging_limit_tier),
               throughput_mps = coalesce($4, throughput_mps), last_health_check_at = now(),
               status = case when status = 'disconnected' then status when $5 then 'restricted' else 'active' end,
+              billing_currency = coalesce($6, billing_currency),
+              billing_checked_at = case when $6::text is null then billing_checked_at else now() end,
               config = config - 'last_error'
         where id = $1`,
-      [accountId, h.qualityRating ?? null, h.messagingLimitTier ?? null, h.throughputMps ?? null, restricted],
+      [accountId, h.qualityRating ?? null, h.messagingLimitTier ?? null, h.throughputMps ?? null, restricted,
+       h.billingCurrency && /^[A-Z]{3}$/.test(h.billingCurrency) ? h.billingCurrency : null],
     );
   });
 }
@@ -284,6 +291,7 @@ export async function processWhatsAppEvents(pool: Pool, workspaceId: string, lim
             channelAccountId: acc,
             providerMessageId: p.providerMessageId,
             from: p.from,
+            bsuid: p.bsuid ?? null,
             type: p.type,
             text: p.text ?? null,
             payload: p.buttonPayload ?? null,

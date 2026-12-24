@@ -101,6 +101,12 @@ export function metaPhoneToE164(waId: string | undefined): string | null {
   return /^[1-9]\d{7,14}$/.test(digits) ? `+${digits}` : null;
 }
 
+/** A BSUID as we store it: printable, no spaces, 4–128 characters. */
+export function cleanBsuid(v: string | undefined): string | undefined {
+  const t = v?.trim();
+  return t && /^[A-Za-z0-9._:-]{4,128}$/.test(t) ? t : undefined;
+}
+
 const tsToDate = (v: unknown): Date => {
   const n = Number(v);
   return Number.isFinite(n) && n > 0 ? new Date(n * 1000) : new Date();
@@ -129,6 +135,7 @@ export function parseMetaSlice(slice: unknown): NormalizedEvent[] {
               pricing: {
                 category: str(pricing.category) ?? 'unknown',
                 billable: pricing.billable !== false,
+                ...(str(pricing.type) ? { type: str(pricing.type) } : {}),
               },
             }
           : {}),
@@ -139,13 +146,18 @@ export function parseMetaSlice(slice: unknown): NormalizedEvent[] {
     const m = obj(s.message);
     const id = str(m?.id);
     const from = metaPhoneToE164(str(m?.from));
-    if (!m || !id || !from) return [];
+    // A customer with a WhatsApp username may arrive with only a business-scoped user id.
+    // [EXT-VERIFY field names against Meta's BSUID reference before go-live]
+    const contact = obj(arr(s.contacts)[0]);
+    const bsuid = cleanBsuid(str(m?.from_user_id) ?? str(m?.user_id) ?? str(contact?.user_id));
+    if (!m || !id || (!from && !bsuid)) return [];
     const kind = str(m.type) ?? 'other';
     const context = str(obj(m.context)?.id);
     const base = {
       kind: 'inbound_message' as const,
       providerMessageId: id,
       from,
+      ...(bsuid ? { bsuid } : {}),
       occurredAt: tsToDate(m.timestamp),
       ...(context ? { contextProviderMessageId: context } : {}),
     };

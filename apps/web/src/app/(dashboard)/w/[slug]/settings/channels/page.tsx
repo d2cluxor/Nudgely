@@ -1,7 +1,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { BadgeCheck, Gauge, Mail, MessageCircle, Signal, Webhook } from 'lucide-react';
-import { can } from '@nudgely/core';
+import {
+  billingCurrencyState,
+  can,
+  daysUntilInrDeadline,
+  FREE_SERVICE_MESSAGES_PER_MONTH,
+  serviceUsage,
+} from '@nudgely/core';
 import { listChannelAccounts, type ChannelAccount } from '@nudgely/db';
 import { addSandboxChannelAction } from '@/app/campaign-actions';
 import {
@@ -81,6 +87,9 @@ function NumberCard({
   const st = STATUS[a.status] ?? STATUS.pending!;
   const q = a.qualityRating ? QUALITY[a.qualityRating.toUpperCase()] : undefined;
   const tier = tierLabel(a.messagingLimitTier);
+  const billing = a.provider === 'meta_cloud' ? billingCurrencyState(a.billingCurrency) : 'ok';
+  const days = daysUntilInrDeadline();
+  const usage = serviceUsage(a.serviceRepliesThisMonth);
   return (
     <li className="rounded-lg border border-border bg-bg p-4" data-testid="channel-card">
       <div className="flex flex-wrap items-start gap-3">
@@ -145,6 +154,54 @@ function NumberCard({
             </dd>
           </div>
         </dl>
+      ) : null}
+      {a.status !== 'disconnected' ? (
+        <div className="mt-3 rounded-md bg-surface-2 p-3" data-testid="service-usage">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+            <span className="font-medium">Free customer-care replies this month</span>
+            <span className="tabular-nums text-fg-muted">
+              {usage.free.toLocaleString('en-IN')} /{' '}
+              {FREE_SERVICE_MESSAGES_PER_MONTH.toLocaleString('en-IN')}
+            </span>
+          </div>
+          <div
+            className="mt-2 h-2 overflow-hidden rounded-full bg-border"
+            role="progressbar"
+            aria-label="Free replies used"
+            aria-valuenow={usage.percent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <div
+              className={`h-full ${usage.percent >= 90 ? 'bg-warning' : 'bg-primary'}`}
+              style={{ width: `${usage.percent}%` }}
+            />
+          </div>
+          <p className="mt-2 text-xs text-fg-muted">
+            {usage.charged > 0
+              ? `${usage.charged.toLocaleString('en-IN')} replies over the free 1,000 are charged by Meta at the utility rate.`
+              : 'Team, AI and confirmation replies inside the 24-hour window are free up to 1,000 a month per number; after that Meta charges the utility rate.'}
+          </p>
+        </div>
+      ) : null}
+      {billing !== 'ok' && a.status !== 'disconnected' ? (
+        <div
+          role="alert"
+          data-testid="inr-billing"
+          className={`mt-3 rounded-md p-3 text-sm ${billing === 'not_inr' ? 'bg-danger-bg text-danger' : 'bg-warning-bg text-warning'}`}
+        >
+          <p className="font-semibold">
+            {billing === 'not_inr'
+              ? `This WhatsApp account is billed in ${a.billingCurrency}, not rupees.`
+              : 'We could not read this account’s billing currency yet.'}
+          </p>
+          <p className="mt-1">
+            Meta stops delivering messages from Indian WhatsApp accounts that are not billed in INR
+            from 1 January 2027{days > 0 ? ` (${days} days left)` : ''}. Open Meta Business Settings
+            → WhatsApp accounts → Payment settings, and move the account to INR billing. Then press
+            “Check now”.
+          </p>
+        </div>
       ) : null}
       {a.lastError && ERRORS[a.lastError] && a.status !== 'disconnected' ? (
         <p role="alert" className="mt-3 rounded-md bg-danger-bg p-3 text-sm text-danger">

@@ -36,6 +36,7 @@ export class SandboxWhatsAppProvider implements WhatsAppProvider {
   async getPhoneHealth() {
     return {
       status: 'CONNECTED',
+      billingCurrency: 'INR',
       qualityRating: 'GREEN',
       messagingLimitTier: 'TIER_1K',
       throughputMps: this.throughputMps,

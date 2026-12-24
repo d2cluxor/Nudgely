@@ -182,7 +182,20 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
       `/${this.#phone(ctx)}?fields=quality_rating,messaging_limit_tier,status,throughput`,
     );
     const level = String((r.throughput as Json | undefined)?.level ?? '');
+    // Indian accounts must be billed in INR from 1 Jan 2027, so the check also reads the
+    // account's currency. A failure here must not hide the number's own health.
+    let billingCurrency: string | undefined;
+    if (ctx.account?.wabaId) {
+      try {
+        const w = await this.#call(ctx, 'GET', `/${this.#waba(ctx)}?fields=currency`);
+        if (typeof w.currency === 'string' && /^[A-Z]{3}$/.test(w.currency))
+          billingCurrency = w.currency;
+      } catch {
+        billingCurrency = undefined;
+      }
+    }
     return {
+      ...(billingCurrency ? { billingCurrency } : {}),
       status: typeof r.status === 'string' ? r.status : 'CONNECTED',
       qualityRating: typeof r.quality_rating === 'string' ? r.quality_rating : undefined,
       messagingLimitTier:
