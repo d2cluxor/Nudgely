@@ -2,7 +2,7 @@ import { assertCan, metaTemplateStatus, parseMetaSlice, type WorkspaceRole } fro
 import type { CredentialVault } from './credentials';
 import { recordMessageStatus } from './campaigns';
 import { ChannelError, type ChannelAccount } from './channels';
-import { processInboundMessage } from './replies';
+import { processInboundMessage, type InboundOptions } from './replies';
 import { MAX_INBOUND_ATTEMPTS } from './shopify-sync';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
@@ -263,7 +263,7 @@ const PENDING = `provider = 'meta_whatsapp' and (status = 'received' or (status 
  * (statuses only move forward, inbound messages dedupe on the provider id), so an event that is
  * applied but not marked (worker died) is safely applied again.
  */
-export async function processWhatsAppEvents(pool: Pool, workspaceId: string, limit = 200): Promise<WhatsAppProcessSummary> {
+export async function processWhatsAppEvents(pool: Pool, workspaceId: string, limit = 200, opts: InboundOptions = {}): Promise<WhatsAppProcessSummary> {
   const sum: WhatsAppProcessSummary = { processed: 0, ignored: 0, failed: 0 };
   const events = await withWorkspace(pool, sys(workspaceId), (db) =>
     db.query<{ id: string; topic: string; external_account_id: string; payload: unknown; attempts: number }>(
@@ -292,13 +292,14 @@ export async function processWhatsAppEvents(pool: Pool, workspaceId: string, lim
             providerMessageId: p.providerMessageId,
             from: p.from,
             bsuid: p.bsuid ?? null,
+            profileName: p.profileName ?? null,
             type: p.type,
             text: p.text ?? null,
             payload: p.buttonPayload ?? null,
             contextProviderMessageId: p.contextProviderMessageId ?? null,
             receivedAt: p.occurredAt,
             media: p.media ?? null,
-          });
+          }, opts);
         } else if (p.kind === 'template_status') {
           await withWorkspace(pool, sys(workspaceId), async (db) => {
             const t = await db.query<{ id: string }>(`select id from templates where external_template_id = $1`, [p.externalTemplateId]);

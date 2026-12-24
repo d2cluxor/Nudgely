@@ -14,6 +14,7 @@ import {
   simulateSandboxReply,
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
+import { identityHasher } from '@/lib/keys';
 import { sandboxChannelEnabled } from '@/lib/flags';
 import { requireMembership, verificationBlock } from '@/lib/session';
 import type { FormState } from './actions';
@@ -54,12 +55,17 @@ export async function simulateReplyAction(
       ? { bytes: new Uint8Array(await upload.arrayBuffer()), name: upload.name }
       : null;
   try {
-    const r = await simulateSandboxReply(appPool(), actor, {
-      phone: values.phone,
-      text: values.text,
-      button: values.button === 'on',
-      file,
-    });
+    const r = await simulateSandboxReply(
+      appPool(),
+      actor,
+      {
+        phone: values.phone,
+        text: values.text,
+        button: values.button === 'on',
+        file,
+      },
+      { hasher: identityHasher() },
+    );
     revalidatePath(`/w/${slug}/inbox`);
     const who = r.contactId ? 'The contact' : 'Unknown number:';
     return {
@@ -78,15 +84,25 @@ export async function simulateReplyAction(
                 .filter(Boolean)
                 .join(' ')
             : `Keyword recognised; consent was already in that state.`
-          : file
-            ? 'The customer’s file is in the chat.'
-            : r.menu
-              ? r.menu.kind === 'menu_sent'
-                ? 'The chat menu goes out within a minute.'
-                : 'Menu choice answered. The reply goes out within a minute.'
-              : r.journey
-                ? `Answered a journey (${r.journey.choice.replace('_', ' ')}). It continues within a minute.`
-                : `Stored as ${r.intent.replace('_', ' ')}.`,
+          : r.entryPoint
+            ? [
+                `Came from the link ${r.entryPoint.code}.`,
+                r.entryPoint.created ? 'New contact added.' : '',
+                r.entryPoint.optedIn
+                  ? 'Subscribed to WhatsApp offers; a confirmation goes out within a minute.'
+                  : '',
+              ]
+                .filter(Boolean)
+                .join(' ')
+            : file
+              ? 'The customer’s file is in the chat.'
+              : r.menu
+                ? r.menu.kind === 'menu_sent'
+                  ? 'The chat menu goes out within a minute.'
+                  : 'Menu choice answered. The reply goes out within a minute.'
+                : r.journey
+                  ? `Answered a journey (${r.journey.choice.replace('_', ' ')}). It continues within a minute.`
+                  : `Stored as ${r.intent.replace('_', ' ')}.`,
       },
     };
   } catch (err) {

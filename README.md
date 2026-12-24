@@ -558,6 +558,19 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 - A contact's page shows the same chat under Activity (switch to Timeline for the plain list). Template previews show a phone with your brand name.
 - Keyword replies, automatic replies and the reply simulator are at the bottom of the Inbox page.
 
+## Getting WhatsApp subscribers (links, QR codes, website button)
+
+Settings → **Get subscribers** (also linked from Audience).
+
+- **Links and QR codes:** each one is a `wa.me` link with a message ready to send, ending in a short reference such as `(ref: INSBIO)`. Download the QR code as PNG (1200 px) or SVG (print). Use them in the Instagram bio, ads, order inserts and packaging.
+- **What happens when the customer sends it:** the reference tells Nudgely where the chat came from. A new number becomes a contact (named from their WhatsApp profile, source `whatsapp_entry_point`), and gets the link's tag. If the link **subscribes**, a WhatsApp marketing opt-in is recorded (`consent_events.source = optin_entry_point`). The customer's own message is kept as evidence, and a confirmation reply goes out.
+- **Consent rules:** a subscribing link's message must say what people sign up for ("send me offers and updates"). The opt-in is only recorded if the message the customer actually sends still asks for it (they can edit it before sending), and never if it says "don't" or "stop". Nobody can be subscribed by someone else: the message comes from the customer's own WhatsApp.
+- **Counts:** chats started, new contacts and subscribed, per link.
+- **Codes never change** (they may be printed). Archiving a link stops it from tagging and subscribing, and switches off a website button that uses it.
+- **Website chat button and pop-up:** a corner button that opens the chat, plus an optional pop-up ("Get offers on WhatsApp") shown once per visitor. Paste one line before `</body>` (Shopify: theme.liquid): `<script src="https://go.example.com/widget/<token>.js" async></script>`. The script has no dependencies, sets no cookies, collects nothing on the site, and lives in a shadow root so the site's CSS cannot clash with it. Changes show within about 5 minutes (cached). A switched-off or unknown button returns an empty script, so it never breaks the page. The pop-up needs a link that subscribes.
+- Database: migration 046 (`entry_points`, `website_widgets`, `app.widget_config(token)`, which returns only public settings to the ingress role).
+- Not built yet: custom short links (go.example.com/ig), designed QR posters with the brand logo, and Shopify app-embed installation of the button (today it is a pasted snippet).
+
 ## Photos, PDFs and voice notes in the inbox
 
 - **Received:** when a customer sends a photo, video, voice note, sticker or document, the chat shows it (photos inline, voice notes and videos with a player, documents as a download card). The worker downloads each file right after the webhook (Meta's download links expire within minutes) and retries a failed download up to 5 times. Files over 16 MB are not kept; the chat says so (the customer's phone still has it).

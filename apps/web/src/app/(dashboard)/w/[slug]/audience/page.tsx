@@ -87,6 +87,12 @@ export default async function AudiencePage({
               {showAdd ? 'Close' : 'Add contact'}
             </Link>
           ) : null}
+          <Link
+            href={`/w/${slug}/settings/grow`}
+            className="inline-flex min-h-11 items-center rounded-md border border-border-input px-4 font-medium hover:bg-surface-2"
+          >
+            Get subscribers
+          </Link>
         </div>
 
         {showAdd ? (

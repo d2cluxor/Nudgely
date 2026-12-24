@@ -68,6 +68,8 @@ export type NormalizedEvent =
       from: string | null;
       /** Business-scoped user id, when Meta sends one. */
       bsuid?: string;
+      /** The name on the customer's WhatsApp profile (used only to name a new contact). */
+      profileName?: string;
       occurredAt: Date;
       type: 'text' | 'button' | 'interactive' | 'media' | 'other';
       text?: string;

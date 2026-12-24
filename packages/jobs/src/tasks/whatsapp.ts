@@ -21,11 +21,16 @@ export const whatsappEventsProcess = defineTask<{ workspaceId: string }>({
   concurrencyKey: (p) => `wa:${p.workspaceId}`,
   idempotencyKey: (p) => `whatsapp-events:${p.workspaceId}`,
   parse: uuidPayload('workspaceId'),
-  async run(p, { pool, log, enqueue }) {
+  async run(p, { pool, log, enqueue, services }) {
     const started = Date.now();
     const total = { processed: 0, ignored: 0, failed: 0 };
     while (Date.now() - started < 50_000) {
-      const r = await processWhatsAppEvents(pool, p.workspaceId, 200);
+      const r = await processWhatsAppEvents(
+        pool,
+        p.workspaceId,
+        200,
+        services.hasher ? { hasher: services.hasher } : {},
+      );
       total.processed += r.processed;
       total.ignored += r.ignored;
       total.failed += r.failed;

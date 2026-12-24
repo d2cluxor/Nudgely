@@ -153,11 +153,18 @@ export function parseMetaSlice(slice: unknown): NormalizedEvent[] {
     if (!m || !id || (!from && !bsuid)) return [];
     const kind = str(m.type) ?? 'other';
     const context = str(obj(m.context)?.id);
+    // The profile name is whatever the customer typed: drop control characters, keep it short.
+    const profileName = Array.from(str(obj(contact?.profile)?.name) ?? '')
+      .filter((ch) => ch.charCodeAt(0) > 31 && ch.charCodeAt(0) !== 127)
+      .join('')
+      .trim()
+      .slice(0, 60);
     const base = {
       kind: 'inbound_message' as const,
       providerMessageId: id,
       from,
       ...(bsuid ? { bsuid } : {}),
+      ...(profileName ? { profileName } : {}),
       occurredAt: tsToDate(m.timestamp),
       ...(context ? { contextProviderMessageId: context } : {}),
     };

@@ -22,6 +22,8 @@ import {
 import { queueAiTask } from './ai';
 import { exitContactEnrollments, routeJourneyReply } from './journeys';
 import { attachSimulatedMedia, recordInboundMedia } from './media';
+import { applyEntryPoint, matchEntryPoint, prepareEntryContact, type EntryOutcome } from './entry-points';
+import type { IdentityHasher } from './identity-hasher';
 import { handleMenuInbound, type MenuOutcome } from './chat-menu';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 
@@ -58,6 +60,8 @@ export interface InboundMessage {
   from: string | null;
   /** Business-scoped user id (BSUID), when WhatsApp sends one. */
   bsuid?: string | null;
+  /** The customer's WhatsApp profile name (names a contact created from a link or QR code). */
+  profileName?: string | null;
   type: string;
   text?: string | null;
   payload?: string | null;
@@ -88,6 +92,13 @@ export interface InboundResult {
   menu?: MenuOutcome;
   /** A received file waits for the worker to download it. */
   mediaPending?: boolean;
+  /** The message came from a link, QR code or the website button. */
+  entryPoint?: EntryOutcome | null;
+}
+
+export interface InboundOptions {
+  /** Needed to create a contact for a new customer who wrote via a link or QR code. */
+  hasher?: IdentityHasher;
 }
 
 async function activeRules(db: Queryable): Promise<KeywordRule[]> {
@@ -100,11 +111,13 @@ async function activeRules(db: Queryable): Promise<KeywordRule[]> {
 }
 
 /** Process one inbound message as actor `system`. Idempotent per provider message id. */
-export async function processInboundMessage(pool: Pool, workspaceId: string, msg: InboundMessage): Promise<InboundResult> {
+export async function processInboundMessage(pool: Pool, workspaceId: string, msg: InboundMessage, opts: InboundOptions = {}): Promise<InboundResult> {
   const phoneOk = msg.from !== null && /^\+[1-9]\d{6,14}$/.test(msg.from);
   const bsuid = msg.bsuid && /^[A-Za-z0-9._:-]{4,128}$/.test(msg.bsuid) ? msg.bsuid : null;
   if (!isUuid(msg.channelAccountId) || (msg.from !== null && !phoneOk) || (!phoneOk && !bsuid) || !msg.providerMessageId)
     throw new ReplyError('invalid', 'Malformed inbound message.');
+  // Hashing needs the workspace key, so it happens before the transaction (only for "(ref: …)").
+  const prepared = await prepareEntryContact(opts.hasher, workspaceId, { text: msg.text ?? null, from: phoneOk ? msg.from : null, profileName: msg.profileName ?? null });
   return withWorkspace(pool, { workspaceId, actorType: 'system' }, async (db) => {
     const rules = await activeRules(db);
     const cls = classifyInbound({ type: msg.type, text: msg.text, payload: msg.payload }, rules);
@@ -117,7 +130,7 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
         order by (phone_e164 = $1) desc nulls last, created_at limit 1`,
       [phoneOk ? msg.from : null, bsuid],
     );
-    const contactId = contact.rows[0]?.id ?? null;
+    let contactId = contact.rows[0]?.id ?? null;
     const replyTo = phoneOk ? msg.from : (contact.rows[0]?.phone_e164 ?? null);
     if (contactId && bsuid && !contact.rows[0]?.whatsapp_bsuid)
       await db.query(
@@ -145,6 +158,19 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
     );
     const id = ins.rows[0]?.id;
     if (!id) return { duplicate: true, intent: cls.intent, action: cls.action, contactId, consentChanged: false };
+    // A message from a link, QR code or the website button: create the contact if new, tag
+    // them, and record the opt-in when the entry point subscribes and their words ask for it.
+    let entryPoint: EntryOutcome | null = null;
+    const entry = await matchEntryPoint(db, msg.text, msg.channelAccountId);
+    if (entry && msg.text) {
+      entryPoint = await applyEntryPoint(db, workspaceId, {
+        match: entry, contactId, prepared, inboundId: id, providerMessageId: msg.providerMessageId, text: msg.text, receivedAt: msg.receivedAt,
+      });
+      if (!contactId && entryPoint.contactId) {
+        contactId = entryPoint.contactId;
+        if (mediaFileId) await db.query(`update media_files set contact_id = $2 where id = $1 and contact_id is null`, [mediaFileId, contactId]);
+      }
+    }
     if (msg.simulatedFile)
       await attachSimulatedMedia(db, workspaceId, { inboundId: id, contactId, channelAccountId: msg.channelAccountId, ...msg.simulatedFile });
 
@@ -195,6 +221,10 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
     // change of consent is confirmed to the customer once (FR-INB-003, AC-07-02).
     let confirmationQueued = false;
     let journeysEnded = 0;
+    if (entryPoint?.optedIn && contactId && replyTo) {
+      confirmationQueued = await queueConfirmation(db, workspaceId, { inboundId: id, contactId, to: replyTo, channelAccountId: msg.channelAccountId, action: 'optin_marketing' });
+      consentChanged = true;
+    }
     if (contactId && cls.action && consentChanged) {
       if (cls.action !== 'optin_marketing')
         journeysEnded = await exitContactEnrollments(db, contactId, cls.action === 'optout_all' ? 'all' : 'marketing', 'opted_out');
@@ -223,7 +253,7 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
     }
     // Free text no keyword or journey handled: the AI assistant may answer it (if switched on).
     let aiQueued = false;
-    if (contactId && !cls.action && !journey && !menu && msg.text?.trim() && (cls.intent === 'free_text' || cls.intent === 'other'))
+    if (contactId && !cls.action && !journey && !menu && !entryPoint?.optedIn && msg.text?.trim() && (cls.intent === 'free_text' || cls.intent === 'other'))
       aiQueued = await queueAiTask(db, workspaceId, { inboundId: id, contactId, channelAccountId: msg.channelAccountId, receivedAt: msg.receivedAt });
     // For outbound webhooks ("customer replied"): one event per inbound message.
     const eventType =
@@ -243,7 +273,7 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
     await db.query(`update inbound_messages set processed_at = now() where id = $1`, [id]);
     return {
       duplicate: false, intent: cls.intent, action: cls.action, contactId, consentChanged, journey, confirmationQueued, journeysEnded, aiQueued, menu,
-      mediaPending: mediaFileId !== null,
+      mediaPending: mediaFileId !== null, entryPoint,
     };
   });
 }
@@ -458,7 +488,8 @@ export async function deleteKeywordRule(pool: Pool, actor: Actor, id: string): P
 export async function simulateSandboxReply(
   pool: Pool,
   actor: Actor,
-  input: { phone: string; text: string; button: boolean; file?: { bytes: Uint8Array; name?: string | null } | null },
+  input: { phone: string; text: string; button: boolean; file?: { bytes: Uint8Array; name?: string | null } | null; profileName?: string | null },
+  opts: InboundOptions = {},
 ): Promise<InboundResult> {
   assertCan(actor.role, 'campaigns.send');
   const phone = normalizePhone(input.phone);
@@ -512,5 +543,6 @@ export async function simulateSandboxReply(
     payload: input.button ? (stop ? 'optout:marketing' : (found.payload ?? text.toLowerCase().replace(/\s+/g, '_').slice(0, 64))) : null,
     contextProviderMessageId: found.context,
     receivedAt: new Date(),
-  });
+    profileName: input.profileName ?? null,
+  }, opts);
 }

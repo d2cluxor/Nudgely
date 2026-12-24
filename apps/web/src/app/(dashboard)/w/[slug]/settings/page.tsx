@@ -19,6 +19,12 @@ const SECTIONS = [
     live: true,
   },
   {
+    href: 'grow',
+    label: 'Get subscribers',
+    description: 'WhatsApp links, QR codes for packaging, and a chat button for your website.',
+    live: true,
+  },
+  {
     href: 'chat-menu',
     label: 'Chat menu',
     description: 'Tap-to-choose WhatsApp menu: track order, returns, talk to a person.',
