@@ -20,6 +20,32 @@ export function AuthForm({
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [codeStep, setCodeStep] = useState(false);
+  const [useBackup, setUseBackup] = useState(false);
+
+  async function onCode(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const code = String(form.get('code') ?? '').replace(/\s+/g, '');
+    const trustDevice = form.get('trust') === 'on';
+    setPending(true);
+    setError(null);
+    const { error } = useBackup
+      ? await authClient.twoFactor.verifyBackupCode({ code, trustDevice })
+      : await authClient.twoFactor.verifyTotp({ code, trustDevice });
+    setPending(false);
+    if (error) {
+      setError(
+        error.status === 401 && /cookie|expired/i.test(error.message ?? '')
+          ? 'This sign-in timed out. Enter your email and password again.'
+          : 'That code did not work. Try the newest code in your app.',
+      );
+      if (/cookie|expired|too many/i.test(error.message ?? '')) setCodeStep(false);
+      return;
+    }
+    router.push(next);
+    router.refresh();
+  }
 
   async function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -28,12 +54,16 @@ export function AuthForm({
     const password = String(form.get('password') ?? '');
     setPending(true);
     setError(null);
-    const { error } = isLogin
+    const { data, error } = isLogin
       ? await authClient.signIn.email({ email, password })
       : await authClient.signUp.email({ email, password, name: String(form.get('name') ?? '') });
     setPending(false);
     if (error) {
       setError(error.message ?? 'Something went wrong. Try again.');
+      return;
+    }
+    if (data && 'twoFactorRedirect' in data && data.twoFactorRedirect) {
+      setCodeStep(true);
       return;
     }
     router.push(next);
@@ -44,6 +74,50 @@ export function AuthForm({
     setPending(true);
     await authClient.signIn.social({ provider: 'google', callbackURL: next });
   }
+
+  if (codeStep)
+    return (
+      <>
+        <h1 className="text-h2 font-semibold">Enter your code</h1>
+        <p className="mt-1 text-fg-muted">
+          {useBackup
+            ? 'Type one of the backup codes you saved.'
+            : 'Open your authenticator app and type the 6-digit code for Nudgely.'}
+        </p>
+        <form className="mt-6 space-y-4" onSubmit={onCode} data-testid="login-code">
+          <Field
+            id="code"
+            label={useBackup ? 'Backup code' : '6-digit code'}
+            autoComplete="one-time-code"
+          />
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" name="trust" className="size-4" /> Trust this device for 30 days
+          </label>
+          {error ? (
+            <p role="alert" className="rounded-md bg-danger-bg p-3 text-sm text-danger">
+              {error}
+            </p>
+          ) : null}
+          <button
+            type="submit"
+            disabled={pending}
+            className="min-h-11 w-full rounded-md bg-primary font-semibold text-primary-fg hover:bg-primary-hover disabled:opacity-60"
+          >
+            {pending ? 'Checking…' : 'Continue'}
+          </button>
+        </form>
+        <button
+          type="button"
+          onClick={() => {
+            setUseBackup(!useBackup);
+            setError(null);
+          }}
+          className="mt-4 w-full text-center text-sm font-medium text-primary underline-offset-2 hover:underline"
+        >
+          {useBackup ? 'Use the authenticator app' : 'Lost your phone? Use a backup code'}
+        </button>
+      </>
+    );
 
   const otherHref = `${isLogin ? '/signup' : '/login'}${next !== '/workspaces' ? `?next=${encodeURIComponent(next)}` : ''}`;
 

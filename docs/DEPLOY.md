@@ -87,7 +87,7 @@ Now open each file and fill in the empty settings. At least:
 - `RESEND_API_KEY` and `MAIL_FROM` (web). Without them sign-up cannot send the verification email.
 - `LEGAL_BUSINESS_NAME`, `LEGAL_CONTACT_EMAIL`, `LEGAL_ADDRESS`, `LEGAL_GRIEVANCE_OFFICER` (web):
   shown on `/privacy`, `/terms` and `/refund-policy`. Have a lawyer read those pages before launch.
-- `PLATFORM_OWNER_EMAILS` (web): your own email. After sign-up, open `https://app.example.com/admin`
+- `PLATFORM_OWNER_EMAILS` (web): your own email. Keep an authenticator app on your phone ready: the console asks you to set up two-step sign-in first. After sign-up, open `https://app.example.com/admin`
   and you become the platform owner (only the first time; later owners are added in the console).
 - `ALERT_WEBHOOK_URL` (all three): a Slack or Discord incoming-webhook URL for error alerts.
 - Meta and Shopify keys when you have the apps (see `.env.example` for each one).

@@ -1,8 +1,9 @@
 import 'server-only';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { cache } from 'react';
 import { claimFirstOwner, staffMe, type StaffLevel, type StaffMe } from '@nudgely/db';
 import { appPool } from './db';
+import { mfaState, staffMfaRequired } from './mfa';
 import { requireUser } from './session';
 import { verificationEnforced } from './verification';
 
@@ -32,6 +33,12 @@ export async function requireStaff(levels?: StaffLevel[]) {
   const user = await requireUser('/admin');
   const staff = await currentStaff();
   if (!staff || (levels && !levels.includes(staff.level))) notFound();
+  // The console can open any brand, so it needs two-step sign-in and a fresh code per session.
+  if (staffMfaRequired()) {
+    const mfa = await mfaState();
+    if (!mfa?.enabled) redirect('/account/security?for=console');
+    if (!mfa.sessionFresh) redirect('/account/verify?next=/admin');
+  }
   return { user, staff };
 }
 

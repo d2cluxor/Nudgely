@@ -641,7 +641,7 @@ Nudgely is public: anyone signs up and creates a workspace per brand. The people
 - **Opening a brand** needs a written reason. The staff member joins as an admin marked **Nudgely team** on the brand's Team page, the brand's own audit log records it as a `platform_admin` action, and the console shows a dark banner with a way back.
 - **Suspending** stops every send at once (checked in the worker before each WhatsApp call; running campaigns pause), and the brand sees a notice. Reactivating returns it to paying or trial.
 - **Security**: all console reads and writes go through `SECURITY DEFINER` functions owned by `app_staff`, a NOLOGIN role no login is a member of (migration 041). Each function checks the caller's level and, for sales, the assignment. Every write goes to the append-only `platform_audit_logs`.
-- No second sign-in factor exists yet for staff; add one before you hire beyond a small trusted team.
+- **Two-step sign-in is required for staff.** The first visit to `/admin` sends a staff member to **Two-step sign-in** (`/account/security`) to set up an authenticator app (QR code, 10 backup codes). After that the console asks for a code once per session, at most every 12 hours, however they signed in (password, Google or a trusted device). Five wrong codes sign the session out. Staff cannot turn it off. `PLATFORM_STAFF_2FA=off` skips this for local testing only (ignored in production unless `APP_ENV=test`).
 
 ## Going-live notes
 
@@ -654,6 +654,11 @@ Nudgely is public: anyone signs up and creates a workspace per brand. The people
 
 - Sign-up/login: email + password (12–128 chars, breached-password check, scrypt) and Google when
   `GOOGLE_CLIENT_ID` is set. Better Auth rate-limits auth endpoints.
+- Two-step sign-in (authenticator app codes, RFC 6238) for every user: **Two-step sign-in** in
+  the sidebar or on the workspaces page. Sign-in then asks for a code (or a backup code), with
+  "trust this device for 30 days". Secrets and backup codes are encrypted by Better Auth
+  (`auth_two_factors`, migration 043). Google sign-ins skip the code at login; the console asks
+  for one anyway.
 - System email (verification, password reset, invitations) goes through Resend when
   `RESEND_API_KEY` and `MAIL_FROM` are set (SES vs Resend is still OD-18; the mailer is one file).
   Without them, development prints emails to the server log and production refuses to send.

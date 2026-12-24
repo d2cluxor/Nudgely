@@ -51,6 +51,12 @@ export default async function AdminLayout({ children }: { children: React.ReactN
           >
             My own workspaces
           </Link>
+          <Link
+            href="/account/security"
+            className="mt-1 block text-slate-300 underline-offset-2 hover:text-white hover:underline"
+          >
+            Two-step sign-in
+          </Link>
           <div className="mt-2 [&_button]:text-slate-300">
             <SignOutButton />
           </div>

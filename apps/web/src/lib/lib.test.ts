@@ -4,6 +4,7 @@ import { LogMailer, ResendMailer } from './mailer';
 import { isoToIstLocal, istLocalToIso } from './ist';
 import { safeNext } from './redirect';
 import { trialDaysLeft } from './trial';
+import { staffMfaRequired } from './mfa-policy';
 
 describe('safeNext (no open redirects)', () => {
   it.each([
@@ -89,5 +90,16 @@ describe('IST datetime-local', () => {
     expect(isoToIstLocal(new Date('2026-12-20T05:00:00Z'))).toBe('2026-12-20T10:30');
     expect(istLocalToIso('tomorrow')).toBeNull();
     expect(isoToIstLocal(null)).toBe('');
+  });
+});
+
+describe('staffMfaRequired', () => {
+  it('is on unless switched off outside production', () => {
+    expect(staffMfaRequired({})).toBe(true);
+    expect(staffMfaRequired({ PLATFORM_STAFF_2FA: 'off', NODE_ENV: 'development' })).toBe(false);
+    expect(staffMfaRequired({ PLATFORM_STAFF_2FA: 'off', NODE_ENV: 'production' })).toBe(true);
+    expect(
+      staffMfaRequired({ PLATFORM_STAFF_2FA: 'off', NODE_ENV: 'production', APP_ENV: 'test' }),
+    ).toBe(false);
   });
 });

@@ -1,7 +1,9 @@
 import 'server-only';
 import { betterAuth } from 'better-auth';
 import { nextCookies } from 'better-auth/next-js';
+import { createAuthMiddleware } from 'better-auth/api';
 import { haveIBeenPwned } from 'better-auth/plugins/haveibeenpwned';
+import { twoFactor } from 'better-auth/plugins/two-factor';
 import { authPool } from './db';
 import { resetPasswordEmail, verifyEmail } from './emails';
 import { mailer } from './mailer';
@@ -22,6 +24,13 @@ const google =
         },
       }
     : {};
+
+/** Paths where a session is created only after a correct authenticator or backup code. */
+const MFA_PATHS = new Set([
+  '/two-factor/verify-totp',
+  '/two-factor/verify-backup-code',
+  '/two-factor/verify-otp',
+]);
 
 function createAuth() {
   return betterAuth({
@@ -96,9 +105,40 @@ function createAuth() {
       cookiePrefix: 'nudgely',
     },
     telemetry: { enabled: false },
+    hooks: {
+      // A session born from a code (sign-in step or turning two-step on) counts as verified for
+      // the platform console, so staff are not asked twice (see lib/mfa.ts).
+      after: createAuthMiddleware(async (ctx) => {
+        if (!MFA_PATHS.has(ctx.path ?? '')) return;
+        const token = ctx.context.newSession?.session.token;
+        if (token)
+          await authPool().query(
+            `update auth_sessions set mfa_verified_at = now() where token = $1`,
+            [token],
+          );
+      }),
+    },
     plugins: [
       // Breached-password check (k-anonymity range API). Off only where outbound calls are impossible.
       ...(process.env.AUTH_DISABLE_PWNED_CHECK === '1' ? [] : [haveIBeenPwned()]),
+      // Authenticator-app codes (RFC 6238) with backup codes. Secrets are encrypted by Better Auth.
+      twoFactor({
+        issuer: 'Nudgely',
+        trustDeviceMaxAge: 30 * 24 * 60 * 60,
+        allowPasswordless: true, // Google-only users can turn it on too
+        schema: {
+          user: { fields: { twoFactorEnabled: 'two_factor_enabled' } },
+          twoFactor: {
+            modelName: 'auth_two_factors',
+            fields: {
+              backupCodes: 'backup_codes',
+              userId: 'user_id',
+              failedVerificationCount: 'failed_verification_count',
+              lockedUntil: 'locked_until',
+            },
+          },
+        },
+      }),
       nextCookies(), // must stay last
     ],
   });

@@ -63,6 +63,13 @@ export default async function WorkspacesPage() {
       </section>
       <div className="mt-6 border-t border-border pt-4">
         <p className="mb-2 text-sm text-fg-subtle">Signed in as {user.email}</p>
+        <Link
+          href="/account/security"
+          data-testid="security-link"
+          className="mb-1 flex min-h-10 items-center rounded-md px-3 text-sm text-fg-muted hover:bg-surface-2 hover:text-fg"
+        >
+          Two-step sign-in
+        </Link>
         <SignOutButton />
       </div>
     </>
