@@ -1,4 +1,4 @@
-import { assertCan, can, type WorkspaceRole } from '@nudgely/core';
+import { assertCan, can, parseInteractive, type WorkspaceRole } from '@nudgely/core';
 import { exitLabel, skipLabel } from './journeys';
 import { withWorkspace, type Pool } from './with-workspace';
 
@@ -148,6 +148,9 @@ export async function contactTimeline(
     const items: TimelineItem[] = [
       ...sent.rows.map((m): TimelineItem => {
         const auto = m.idempotency_key?.startsWith('auto:') ?? false;
+        // Buttons, lists and link buttons show as their text with the choices under it.
+        const im = parseInteractive(m.rendered.interactive);
+        const imButtons = !im ? null : im.kind === 'buttons' ? im.buttons.map((b) => b.title) : im.kind === 'list' ? [`☰ ${im.button}`] : [im.displayText];
         const session = !m.template;
         const problem =
           m.status === 'failed'
@@ -164,15 +167,17 @@ export async function contactTimeline(
           channel: m.channel,
           status: m.status,
           template: m.template,
-          text: session ? ((m.rendered.text as string | undefined) ?? null) : renderedBody(m.components, m.rendered),
-          buttons: Array.isArray(m.rendered.buttons) ? (m.rendered.buttons as Array<{ text?: string }>).map((b) => String(b.text ?? '')).filter(Boolean) : [],
+          text: im ? im.body : session ? ((m.rendered.text as string | undefined) ?? null) : renderedBody(m.components, m.rendered),
+          buttons:
+            imButtons ??
+            (Array.isArray(m.rendered.buttons) ? (m.rendered.buttons as Array<{ text?: string }>).map((b) => String(b.text ?? '')).filter(Boolean) : []),
           source: m.campaign_id
             ? { type: 'campaign', id: m.campaign_id, name: m.campaign }
             : m.journey_id
               ? { type: 'journey', id: m.journey_id, name: m.journey }
               : m.rendered.kind === 'ai_reply'
                 ? { type: 'ai', id: null, name: (m.rendered.assistant as string | undefined) ?? 'AI assistant', handoff: m.rendered.handoff === true }
-                : m.rendered.kind === 'agent_reply'
+                : m.rendered.kind === 'agent_reply' || m.idempotency_key?.startsWith('auto:agent:')
                   ? { type: 'agent', id: null, name: null }
                   : auto
                     ? { type: 'auto_reply', id: null, name: null }

@@ -3,6 +3,7 @@ import Link from 'next/link';
 import {
   ArrowLeft,
   CircleSlash,
+  List,
   MessageCircleMore,
   MousePointerClick,
   Search,
@@ -33,6 +34,7 @@ import {
   sendReplyAction,
   simulateReplyAction,
 } from '@/app/reply-actions';
+import { sendChatMenuAction } from '@/app/chat-menu-actions';
 import { addMemoryAction, deleteMemoryAction, setChatAiAction } from '@/app/ai-actions';
 import { MemoryPanel, RunButton } from '@/components/ai-forms';
 import { ActionButton } from '@/components/forms';
@@ -294,6 +296,16 @@ export default async function InboxPage({
                               ? ': resume AI replies in this chat'
                               : ': pause AI replies in this chat'}
                           </span>
+                        </RunButton>
+                      ) : null}
+                      {canReply && window?.open ? (
+                        <RunButton
+                          action={sendChatMenuAction.bind(null, slug, selected)}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-sm hover:bg-white/25"
+                        >
+                          <List aria-hidden className="size-4" />
+                          <span className="hidden sm:inline">Send menu</span>
+                          <span className="sr-only sm:hidden">Send the chat menu</span>
                         </RunButton>
                       ) : null}
                       <Link

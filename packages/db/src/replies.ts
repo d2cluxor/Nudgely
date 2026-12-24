@@ -16,9 +16,11 @@ import {
   type KeywordMatch,
   type KeywordRule,
   type WorkspaceRole,
+  parseInteractive,
 } from '@nudgely/core';
 import { queueAiTask } from './ai';
 import { exitContactEnrollments, routeJourneyReply } from './journeys';
+import { handleMenuInbound, type MenuOutcome } from './chat-menu';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -76,6 +78,8 @@ export interface InboundResult {
   journeysEnded?: number;
   /** The AI assistant will consider answering this message. */
   aiQueued?: boolean;
+  /** The chat menu opened, or answered a menu choice. */
+  menu?: MenuOutcome;
 }
 
 async function activeRules(db: Queryable): Promise<KeywordRule[]> {
@@ -180,9 +184,19 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
       if (replyTo)
         confirmationQueued = await queueConfirmation(db, workspaceId, { inboundId: id, contactId, to: replyTo, channelAccountId: msg.channelAccountId, action: cls.action });
     }
-    // Doc 08 §11 routing order: opt-out/opt-in keywords first (above), then journey replies.
+    // Doc 08 §11 routing order: opt-out/opt-in keywords first (above), then the chat menu
+    // (its own list choices, and "hi"/"menu"), then journey replies, then the AI assistant.
+    let menu: MenuOutcome = null;
+    if (contactId && !cls.action && replyTo)
+      menu = await handleMenuInbound(db, workspaceId, {
+        inboundId: id, contactId, to: replyTo, channelAccountId: msg.channelAccountId, text: msg.text ?? null, payload: msg.payload ?? null,
+      });
+    if (menu)
+      await db.query(`update inbound_messages set payload = payload || jsonb_build_object('chat_menu', $2::text) where id = $1`, [
+        id, menu.kind === 'answered' ? menu.action : 'opened',
+      ]);
     let journey: { enrollmentId: string; choice: string } | null = null;
-    if (contactId && !cls.action) {
+    if (contactId && !cls.action && !menu) {
       journey = await routeJourneyReply(db, contactId, { payload: msg.payload, text: msg.text, intent: cls.intent });
       if (journey)
         await db.query(
@@ -192,7 +206,7 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
     }
     // Free text no keyword or journey handled: the AI assistant may answer it (if switched on).
     let aiQueued = false;
-    if (contactId && !cls.action && !journey && msg.text?.trim() && (cls.intent === 'free_text' || cls.intent === 'other'))
+    if (contactId && !cls.action && !journey && !menu && msg.text?.trim() && (cls.intent === 'free_text' || cls.intent === 'other'))
       aiQueued = await queueAiTask(db, workspaceId, { inboundId: id, contactId, channelAccountId: msg.channelAccountId, receivedAt: msg.receivedAt });
     // For outbound webhooks ("customer replied"): one event per inbound message.
     const eventType =
@@ -210,7 +224,7 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
         [workspaceId, eventType, id, contactId, { intent: cls.intent, journey_enrollment_id: journey?.enrollmentId ?? null }],
       );
     await db.query(`update inbound_messages set processed_at = now() where id = $1`, [id]);
-    return { duplicate: false, intent: cls.intent, action: cls.action, contactId, consentChanged, journey, confirmationQueued, journeysEnded, aiQueued };
+    return { duplicate: false, intent: cls.intent, action: cls.action, contactId, consentChanged, journey, confirmationQueued, journeysEnded, aiQueued, menu };
   });
 }
 
@@ -443,7 +457,24 @@ export async function simulateSandboxReply(
       : null;
     // A tap on one of the message's own quick replies carries that button's payload.
     const tapped = m?.rows[0]?.buttons?.find((b) => b.payload && b.text?.trim().toLowerCase() === text.toLowerCase());
-    return { accountId: a.rows[0]?.id, context: m?.rows[0]?.provider_message_id ?? null, payload: tapped?.payload ?? null };
+    // Or a choice from the latest buttons/list message (the chat menu).
+    let interactiveId: string | null = null;
+    if (input.button && !tapped) {
+      const im = await db.query<{ interactive: unknown }>(
+        `select rendered->'interactive' as interactive from messages
+          where to_address = $1 and rendered ? 'interactive' order by created_at desc limit 1`,
+        [phone.e164],
+      );
+      const msg = parseInteractive(im.rows[0]?.interactive);
+      const options = !msg ? [] : msg.kind === 'buttons' ? msg.buttons : msg.kind === 'list' ? msg.sections.flatMap((s) => s.rows) : [];
+      interactiveId = options.find((o) => o.title.trim().toLowerCase() === text.toLowerCase())?.id ?? null;
+    }
+    return {
+      accountId: a.rows[0]?.id,
+      context: m?.rows[0]?.provider_message_id ?? null,
+      payload: tapped?.payload ?? interactiveId,
+      interactive: !!interactiveId,
+    };
   });
   if (!found.accountId) throw new ReplyError('not_found', 'Add a test number in Settings → Channels first.');
   const stop = /^stop promotions$/i.test(text);
@@ -451,7 +482,7 @@ export async function simulateSandboxReply(
     channelAccountId: found.accountId,
     providerMessageId: `sbx.in.${crypto.randomUUID()}`,
     from: phone.e164,
-    type: input.button ? 'button' : 'text',
+    type: found.interactive ? 'interactive' : input.button ? 'button' : 'text',
     text,
     payload: input.button ? (stop ? 'optout:marketing' : (found.payload ?? text.toLowerCase().replace(/\s+/g, '_').slice(0, 64))) : null,
     contextProviderMessageId: found.context,

@@ -352,7 +352,9 @@ export async function refreshSegmentAsSystem(pool: Pool, workspaceId: string, se
       [segmentId],
     );
     const s = r.rows[0];
-    return s ? recompute(db, workspaceId, segmentId, s.definition) : null;
+    // A definition with no rule list (hand-edited or legacy row) is skipped, not retried forever.
+    if (!s || !Array.isArray((s.definition as { rules?: unknown } | null)?.rules)) return null;
+    return recompute(db, workspaceId, segmentId, s.definition);
   });
 }
 

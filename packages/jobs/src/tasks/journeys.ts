@@ -1,4 +1,5 @@
 import { isSandbox, SandboxWhatsAppProvider, whatsAppProviderFor } from '@nudgely/adapters';
+import { parseInteractive, toMetaInteractive } from '@nudgely/core';
 import {
   advanceDueEnrollments,
   dispatchDomainEvents,
@@ -23,9 +24,12 @@ export function journeySender(workspaceId: string, deps?: SendDeps): JourneySend
     async session(provider, req) {
       try {
         const ctx = await ctxFor(provider, req.messageId);
+        const interactive = parseInteractive(req.interactive);
         const r = await whatsAppProviderFor(provider).sendSessionMessage(ctx, {
           to: req.to,
-          body: { type: 'text', payload: { body: req.text } },
+          body: interactive
+            ? { type: 'interactive', payload: toMetaInteractive(interactive) }
+            : { type: 'text', payload: { body: req.text } },
           clientReference: req.messageId,
         });
         return { ok: true, providerMessageId: r.providerMessageId, pricingCategory: 'service' };

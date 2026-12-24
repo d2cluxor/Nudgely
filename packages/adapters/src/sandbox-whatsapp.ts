@@ -80,7 +80,14 @@ export class SandboxWhatsAppProvider implements WhatsAppProvider {
     msg: { to: string; body: { type: string; payload: unknown }; clientReference: string },
   ): Promise<SendResult> {
     if (ctx.signal?.aborted) throw new ProviderError('provider_unavailable', true, 'aborted');
-    if (msg.body.type !== 'text') throw unsupported('session_message');
+    // Text and interactive (buttons, list, link button) like the Cloud API; media is not simulated.
+    if (msg.body.type !== 'text' && msg.body.type !== 'interactive')
+      throw unsupported('session_message');
+    if (msg.body.type === 'interactive') {
+      const t = (msg.body.payload as { type?: unknown } | null)?.type;
+      if (t !== 'button' && t !== 'list' && t !== 'cta_url')
+        throw new ProviderError('bad_request', false, 'interactive_type');
+    }
     if (!/^\+[1-9]\d{7,14}$/.test(msg.to) || msg.to.endsWith('0000'))
       throw new ProviderError('invalid_recipient', false, '131026');
     return {

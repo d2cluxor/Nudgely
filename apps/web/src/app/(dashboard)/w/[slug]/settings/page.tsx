@@ -19,6 +19,12 @@ const SECTIONS = [
     live: true,
   },
   {
+    href: 'chat-menu',
+    label: 'Chat menu',
+    description: 'Tap-to-choose WhatsApp menu: track order, returns, talk to a person.',
+    live: true,
+  },
+  {
     href: 'payments',
     label: 'Payments',
     description: 'Razorpay for COD-to-prepaid payment links.',

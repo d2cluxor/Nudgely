@@ -69,9 +69,13 @@ export async function simulateReplyAction(
                 .filter(Boolean)
                 .join(' ')
             : `Keyword recognised; consent was already in that state.`
-          : r.journey
-            ? `Answered a journey (${r.journey.choice.replace('_', ' ')}). It continues within a minute.`
-            : `Stored as ${r.intent.replace('_', ' ')}.`,
+          : r.menu
+            ? r.menu.kind === 'menu_sent'
+              ? 'The chat menu goes out within a minute.'
+              : 'Menu choice answered. The reply goes out within a minute.'
+            : r.journey
+              ? `Answered a journey (${r.journey.choice.replace('_', ' ')}). It continues within a minute.`
+              : `Stored as ${r.intent.replace('_', ' ')}.`,
       },
     };
   } catch (err) {

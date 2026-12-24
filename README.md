@@ -558,6 +558,18 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 - A contact's page shows the same chat under Activity (switch to Timeline for the plain list). Template previews show a phone with your brand name.
 - Keyword replies, automatic replies and the reply simulator are at the bottom of the Inbox page.
 
+## Chat menu and interactive messages
+
+- **Settings → Chat menu**: a WhatsApp list the customer opens by sending one of your trigger words (default `hi`, `hello`, `hey`, `menu`, `help`, `hii`, `namaste`; the whole message must match, and STOP/START are never triggers). Up to 10 options, each with a title, small text and what happens when chosen:
+  - **Track my order**: their latest order's status and tracking link from your store (or a "no order found" text).
+  - **Returns**: your returns text.
+  - **Talk to a person**: a short reply, the AI assistant pauses in that chat, the chat moves to "Needs a person" and owners, admins and support get a notification.
+  - **Fixed reply**: any text you write (a link to bestsellers, store timings, ...).
+- The page has a live preview of what the customer sees. The inbox has **Send menu** for an open chat. The test-number simulator understands menu choices when "tapped a button" is ticked.
+- Order of handling for a customer message: STOP/START keywords, then the chat menu, then journeys waiting for a reply, then the AI assistant.
+- Menu messages and answers are customer-care replies inside the 24-hour window (free up to 1,000 a month per number).
+- Under the hood: `@nudgely/core` `interactive.ts` builds reply-button, list and link-button messages with WhatsApp's length limits; a queued service message with `rendered.interactive` is sent as an interactive message by the worker. Journeys and the AI assistant still send plain text; buttons there come later.
+
 ## Repeat-purchase and feedback journey notes
 
 - Five more playbooks (P2), each one wait and one template from the template library:

@@ -49,7 +49,7 @@ describe('sandbox WhatsApp', () => {
     expect(err).toMatchObject({ kind: 'invalid_recipient', retryable: false });
   });
 
-  it('sends text session messages only', async () => {
+  it('sends text and interactive session messages, not media', async () => {
     const p = new SandboxWhatsAppProvider();
     const r = await p.sendSessionMessage(ctx, {
       to: '+919876543210',
@@ -57,6 +57,26 @@ describe('sandbox WhatsApp', () => {
       clientReference: 'm2',
     });
     expect(r.providerMessageId).toMatch(/^sbx\./);
+    const list = await p.sendSessionMessage(ctx, {
+      to: '+919876543210',
+      body: {
+        type: 'interactive',
+        payload: {
+          type: 'list',
+          body: { text: 'Pick' },
+          action: { button: 'Options', sections: [] },
+        },
+      },
+      clientReference: 'm4',
+    });
+    expect(list.providerMessageId).toMatch(/^sbx\./);
+    await expect(
+      p.sendSessionMessage(ctx, {
+        to: '+919876543210',
+        body: { type: 'interactive', payload: { type: 'flow' } },
+        clientReference: 'm5',
+      }),
+    ).rejects.toBeInstanceOf(ProviderError);
     await expect(
       p.sendSessionMessage(ctx, {
         to: '+919876543210',
