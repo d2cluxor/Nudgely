@@ -1786,8 +1786,14 @@ export async function dispatchDomainEvents(
 // ---------------------------------------------------------------------------
 export interface JourneySender {
   template(provider: string, req: SendRequest): Promise<SendOutcome>;
-  /** Free-form reply; `interactive` (stored InteractiveMessage) sends buttons or a list instead of plain text. */
-  session(provider: string, req: { messageId: string; to: string; text: string; interactive?: unknown }): Promise<SendOutcome>;
+  /**
+   * Free-form reply; `interactive` (stored InteractiveMessage) sends buttons or a list instead of
+   * plain text; `media` (a stored file: id, kind, filename) sends a photo or document with `caption`.
+   */
+  session(
+    provider: string,
+    req: { messageId: string; to: string; text: string; interactive?: unknown; media?: unknown; caption?: string },
+  ): Promise<SendOutcome>;
 }
 
 interface PendingSend {
@@ -2507,7 +2513,7 @@ async function sendAutoReplies(pool: Pool, workspaceId: string, sender: JourneyS
        select $2, now(), id, created_at, 'failed', error_code from u`,
       [STALE_SEND_MINUTES, workspaceId],
     );
-    const r = await db.query<{ id: string; to_address: string | null; text: string | null; interactive: unknown; provider: string }>(
+    const r = await db.query<{ id: string; to_address: string | null; text: string | null; interactive: unknown; media: unknown; caption: string | null; provider: string }>(
       `with c as (
          select m.id from messages m
           where m.status = 'queued' and m.idempotency_key like 'auto:%' and m.created_at > now() - interval '1 day'
@@ -2515,7 +2521,8 @@ async function sendAutoReplies(pool: Pool, workspaceId: string, sender: JourneyS
        update messages m set status = 'sending', updated_at = now()
          from c, channel_accounts a
         where m.id = c.id and a.id = m.channel_account_id
-       returning m.id, m.to_address, m.rendered->>'text' as text, m.rendered->'interactive' as interactive, a.provider`,
+       returning m.id, m.to_address, m.rendered->>'text' as text, m.rendered->'interactive' as interactive,
+                 m.rendered->'media' as media, m.rendered->>'caption' as caption, a.provider`,
     );
     return r.rows;
   });
@@ -2527,6 +2534,7 @@ async function sendAutoReplies(pool: Pool, workspaceId: string, sender: JourneyS
       try {
         out = await sender.session(m.provider, {
           messageId: m.id, to: m.to_address, text: m.text, ...(m.interactive ? { interactive: m.interactive } : {}),
+          ...(m.media ? { media: m.media, caption: m.caption ?? '' } : {}),
         });
       } catch (err) {
         out = { ok: false, errorKind: 'unknown', errorCode: String((err as Error)?.message ?? err).slice(0, 60), retryable: false };

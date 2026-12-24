@@ -330,6 +330,64 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
     });
   }
 
+  async downloadMedia(
+    ctx: AdapterContext,
+    mediaId: string,
+    opts: { maxBytes: number },
+  ): Promise<{ bytes: Uint8Array; mime: string | null }> {
+    if (!/^[A-Za-z0-9_.-]{1,200}$/.test(mediaId))
+      throw new ProviderError('bad_request', false, 'media_id');
+    const info = await this.#call(ctx, 'GET', `/${encodeURIComponent(mediaId)}`);
+    const url = typeof info.url === 'string' ? info.url : null;
+    const size = Number(info.file_size);
+    if (!url) throw new ProviderError('bad_request', false, 'media_url');
+    if (Number.isFinite(size) && size > opts.maxBytes)
+      throw new ProviderError('bad_request', false, 'too_large');
+    // Only Meta's https download host (or the configured Graph host, for tests) gets our token.
+    const target = new URL(url);
+    if (target.protocol !== 'https:' && target.origin !== new URL(this.#base).origin)
+      throw new ProviderError('bad_request', false, 'media_url');
+    return ctx.credentials.use(async (secret) => {
+      let res: Response;
+      try {
+        res = await this.#fetch(target, {
+          headers: { authorization: `Bearer ${secret.toString('utf8')}` },
+          redirect: 'error',
+          signal: AbortSignal.timeout(this.#timeout * 4),
+        });
+      } catch {
+        throw new ProviderError('provider_unavailable', true, 'network');
+      }
+      if (!res.ok || !res.body) {
+        const { kind, retryable } = metaErrorKind(undefined, res.status);
+        throw new ProviderError(kind, retryable, `http_${res.status}`);
+      }
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      const reader = res.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > opts.maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new ProviderError('bad_request', false, 'too_large');
+        }
+        chunks.push(value);
+      }
+      const bytes = new Uint8Array(total);
+      let at = 0;
+      for (const c of chunks) {
+        bytes.set(c, at);
+        at += c.byteLength;
+      }
+      const mime =
+        (typeof info.mime_type === 'string' ? info.mime_type : res.headers.get('content-type')) ??
+        null;
+      return { bytes, mime };
+    });
+  }
+
   async markRead(ctx: AdapterContext, providerMessageId: string): Promise<void> {
     await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/messages`, {
       messaging_product: 'whatsapp',

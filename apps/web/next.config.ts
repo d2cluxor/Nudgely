@@ -3,8 +3,8 @@ import type { NextConfig } from 'next';
 const nextConfig: NextConfig = {
   transpilePackages: ['@nudgely/core', '@nudgely/adapters'],
   poweredByHeader: false,
-  // Contact CSV imports post the file to a server action (≤ 25,000 rows in P1).
-  experimental: { serverActions: { bodySizeLimit: '10mb' } },
+  // Contact CSV imports and inbox attachments (PDFs up to 16 MB) post files to server actions.
+  experimental: { serverActions: { bodySizeLimit: '17mb' } },
   async headers() {
     return [
       {

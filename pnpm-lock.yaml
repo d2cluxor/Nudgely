@@ -217,6 +217,9 @@ importers:
         specifier: workspace:*
         version: link:../db
     devDependencies:
+      '@nudgely/crypto':
+        specifier: workspace:*
+        version: link:../crypto
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(vite@8.4.4(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))

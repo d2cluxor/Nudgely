@@ -50,13 +50,24 @@ export function SimulateReplyForm({ action }: { action: Action }) {
           <input
             id="sim-text"
             name="text"
-            required
             maxLength={1024}
             placeholder="STOP"
             defaultValue={state.values?.text}
             className={inputCls}
           />
         </div>
+      </div>
+      <div>
+        <label htmlFor="sim-file" className="block text-sm font-medium">
+          Photo or PDF from the customer (optional)
+        </label>
+        <input
+          id="sim-file"
+          name="file"
+          type="file"
+          accept="image/jpeg,image/png,application/pdf"
+          className="mt-1 block w-full text-sm file:mr-3 file:min-h-10 file:rounded-md file:border file:border-border-input file:bg-bg file:px-3 file:text-sm"
+        />
       </div>
       <label className="flex items-center gap-2 text-sm">
         <input type="checkbox" name="button" defaultChecked={state.values?.button === 'on'} />

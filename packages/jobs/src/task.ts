@@ -1,4 +1,4 @@
-import type { AiResponder, PaymentGatewayProvider } from '@nudgely/core/ports';
+import type { AdapterContext, AiResponder, PaymentGatewayProvider } from '@nudgely/core/ports';
 import type { CredentialVault, IdentityHasher, Pool, WebhookTransport } from '@nudgely/db';
 
 /**
@@ -36,6 +36,13 @@ export interface TaskServices {
   ai?: AiResponder;
   /** Tests swap in a fake; the worker uses Razorpay. */
   paymentGateway?: PaymentGatewayProvider;
+  /** Tests swap in a fake media download; the worker uses the provider's adapter. */
+  mediaDownloader?: (
+    provider: string,
+    ctx: AdapterContext,
+    mediaId: string,
+    opts: { maxBytes: number },
+  ) => Promise<{ bytes: Uint8Array; mime: string | null }>;
 }
 
 export interface TaskContext {

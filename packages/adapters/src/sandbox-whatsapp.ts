@@ -80,9 +80,14 @@ export class SandboxWhatsAppProvider implements WhatsAppProvider {
     msg: { to: string; body: { type: string; payload: unknown }; clientReference: string },
   ): Promise<SendResult> {
     if (ctx.signal?.aborted) throw new ProviderError('provider_unavailable', true, 'aborted');
-    // Text and interactive (buttons, list, link button) like the Cloud API; media is not simulated.
-    if (msg.body.type !== 'text' && msg.body.type !== 'interactive')
+    // Text, interactive (buttons, list, link button) and photos/documents sent by media id.
+    if (!['text', 'interactive', 'image', 'document'].includes(msg.body.type))
       throw unsupported('session_message');
+    if (msg.body.type === 'image' || msg.body.type === 'document') {
+      const id = (msg.body.payload as { id?: unknown } | null)?.id;
+      if (typeof id !== 'string' || !id.startsWith('sbx-media.'))
+        throw new ProviderError('bad_request', false, 'media_id');
+    }
     if (msg.body.type === 'interactive') {
       const t = (msg.body.payload as { type?: unknown } | null)?.type;
       if (t !== 'button' && t !== 'list' && t !== 'cta_url')
@@ -96,8 +101,16 @@ export class SandboxWhatsAppProvider implements WhatsAppProvider {
       pricingHint: { category: 'service', billable: false },
     };
   }
-  async uploadMedia(): Promise<never> {
-    throw unsupported('media');
+  async uploadMedia(
+    _ctx: AdapterContext,
+    file: { bytes: Uint8Array; mime: string },
+  ): Promise<{ mediaId: string }> {
+    if (!file.bytes.length || file.bytes.length > 16 * 1024 * 1024)
+      throw new ProviderError('bad_request', false, 'media_size');
+    return { mediaId: `sbx-media.${randomUUID()}` };
+  }
+  async downloadMedia(): Promise<never> {
+    throw unsupported('media_download'); // the simulator stores its files directly
   }
   async markRead(): Promise<void> {}
 

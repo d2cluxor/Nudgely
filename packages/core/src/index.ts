@@ -18,5 +18,6 @@ export * from './meta-whatsapp';
 export * from './meta-rules';
 export * from './interactive';
 export * from './chat-menu';
+export * from './media';
 export * from './shopify-app';
 export * from './ai';

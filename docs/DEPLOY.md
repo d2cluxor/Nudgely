@@ -174,6 +174,10 @@ Backups stay 14 days on the server. **Copy them off the server too**: install
 [rclone](https://rclone.org), connect it to Backblaze B2, Google Drive or S3 (`rclone config`), and
 add `RCLONE_REMOTE=yourremote:nudgely-backups` to `~/.nudgely-backup.env`.
 
+Photos, voice notes and PDFs from WhatsApp chats are stored in the database (up to 16 MB each,
+cleared after 180 days by default), so backups grow with chat volume. Keep an eye on disk space
+(`df -h`) and the backup size in the first weeks.
+
 Once a month, prove a backup restores (it restores into a throwaway database and counts rows):
 
 ```bash

@@ -78,6 +78,15 @@ export interface WhatsAppProvider {
     ctx: AdapterContext,
     file: { bytes: Uint8Array; mime: string },
   ): Promise<{ mediaId: string }>;
+  /**
+   * Fetch a file a customer sent (Meta's links expire within minutes, so the worker stores it).
+   * Throws ProviderError('bad_request', false, 'too_large') when it is over maxBytes.
+   */
+  downloadMedia(
+    ctx: AdapterContext,
+    mediaId: string,
+    opts: { maxBytes: number },
+  ): Promise<{ bytes: Uint8Array; mime: string | null }>;
   markRead(ctx: AdapterContext, providerMessageId: string): Promise<void>;
 
   // webhooks

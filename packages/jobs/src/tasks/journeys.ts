@@ -4,6 +4,8 @@ import {
   advanceDueEnrollments,
   dispatchDomainEvents,
   hasGatewayLinksToCreate,
+  mediaForSend,
+  mediaRefFrom,
   recordMessageStatus,
   workspacesWithJourneyWork,
   type JourneySender,
@@ -24,8 +26,35 @@ export function journeySender(workspaceId: string, deps?: SendDeps): JourneySend
     async session(provider, req) {
       try {
         const ctx = await ctxFor(provider, req.messageId);
+        const p = whatsAppProviderFor(provider);
+        const ref = mediaRefFrom(req.media);
+        if (ref) {
+          // A photo or PDF from the inbox: upload the stored file, then send it by media id.
+          const file = deps?.pool ? await mediaForSend(deps.pool, workspaceId, ref.id) : null;
+          if (!file)
+            return {
+              ok: false,
+              errorKind: 'bad_request',
+              errorCode: 'media_missing',
+              retryable: false,
+            };
+          const { mediaId } = await p.uploadMedia(ctx, { bytes: file.bytes, mime: file.mime });
+          const caption = req.caption?.trim() ? { caption: req.caption.trim() } : {};
+          const r = await p.sendSessionMessage(ctx, {
+            to: req.to,
+            body:
+              file.kind === 'image'
+                ? { type: 'image', payload: { id: mediaId, ...caption } }
+                : {
+                    type: 'document',
+                    payload: { id: mediaId, filename: file.filename ?? 'document.pdf', ...caption },
+                  },
+            clientReference: req.messageId,
+          });
+          return { ok: true, providerMessageId: r.providerMessageId, pricingCategory: 'service' };
+        }
         const interactive = parseInteractive(req.interactive);
-        const r = await whatsAppProviderFor(provider).sendSessionMessage(ctx, {
+        const r = await p.sendSessionMessage(ctx, {
           to: req.to,
           body: interactive
             ? { type: 'interactive', payload: toMetaInteractive(interactive) }

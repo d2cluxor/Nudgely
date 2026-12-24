@@ -185,9 +185,40 @@ export function parseMetaSlice(slice: unknown): NormalizedEvent[] {
         },
       ];
     }
-    if (['image', 'video', 'audio', 'document', 'sticker'].includes(kind)) {
-      const caption = str(obj(m[kind])?.caption);
-      return [{ ...base, type: 'media', ...(caption ? { text: caption } : {}) }];
+    if (
+      kind === 'image' ||
+      kind === 'video' ||
+      kind === 'audio' ||
+      kind === 'document' ||
+      kind === 'sticker'
+    ) {
+      const f = obj(m[kind]);
+      const caption = str(f?.caption);
+      const mediaId = str(f?.id);
+      const mime = str(f?.mime_type);
+      const filename = str(f?.filename);
+      const rawSha = str(f?.sha256);
+      const sha256 = rawSha ? toHex(rawSha) : undefined;
+      return [
+        {
+          ...base,
+          type: 'media',
+          ...(caption ? { text: caption } : {}),
+          ...(mediaId && mediaId.length <= 200
+            ? {
+                media: {
+                  kind,
+                  id: mediaId,
+                  ...(mime ? { mime } : {}),
+                  ...(filename ? { filename } : {}),
+                  // Meta sends it base64-encoded [EXT-VERIFY]; we keep hex.
+                  ...(sha256 ? { sha256 } : {}),
+                  ...(f?.voice === true ? { voice: true } : {}),
+                },
+              }
+            : {}),
+        },
+      ];
     }
     return [{ ...base, type: 'other' }];
   }
@@ -298,4 +329,16 @@ export function metaErrorKind(
   if (httpStatus >= 500) return { kind: 'provider_unavailable', retryable: true };
   if (httpStatus === 401) return { kind: 'auth_expired', retryable: false };
   return { kind: 'unknown', retryable: false };
+}
+
+/** Meta's base64 sha256 as hex; anything else (or already hex) passes through checked. */
+function toHex(v: string): string | undefined {
+  if (/^[0-9a-f]{64}$/.test(v)) return v;
+  try {
+    const bin = atob(v);
+    if (bin.length !== 32) return undefined;
+    return Array.from(bin, (c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
+  } catch {
+    return undefined;
+  }
 }

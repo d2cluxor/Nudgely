@@ -33,6 +33,7 @@ import {
   saveAutoRepliesAction,
   sendReplyAction,
   simulateReplyAction,
+  sendMediaAction,
 } from '@/app/reply-actions';
 import { sendChatMenuAction } from '@/app/chat-menu-actions';
 import { addMemoryAction, deleteMemoryAction, setChatAiAction } from '@/app/ai-actions';
@@ -339,6 +340,7 @@ export default async function InboxPage({
                 ) : null}
                 <div className="wa-wall flex-1 overflow-y-auto">
                   <WaConversation
+                    mediaBase={`/w/${slug}/media`}
                     items={timeline.items}
                     empty={<WaNote>No messages with this customer yet.</WaNote>}
                   />
@@ -346,6 +348,7 @@ export default async function InboxPage({
                 </div>
                 <WaComposer
                   action={sendReplyAction.bind(null, slug, selected)}
+                  attachAction={sendMediaAction.bind(null, slug, selected)}
                   locked={locked}
                   windowNote={
                     window?.open

@@ -73,6 +73,15 @@ export type NormalizedEvent =
       text?: string;
       buttonPayload?: string;
       contextProviderMessageId?: string;
+      /** A photo, video, voice note, sticker or document: Meta's media id, to download later. */
+      media?: {
+        kind: 'image' | 'video' | 'audio' | 'document' | 'sticker';
+        id: string;
+        mime?: string;
+        filename?: string;
+        sha256?: string;
+        voice?: boolean;
+      };
     }
   | { kind: 'template_status'; externalTemplateId: string; status: string; reason?: string }
   | {

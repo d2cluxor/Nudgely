@@ -33,6 +33,7 @@ export * from './whatsapp';
 export * from './shopify-app';
 export * from './conversations';
 export * from './chat-menu';
+export * from './media';
 export * from './ai';
 export * from './payments';
 export * from './staff';

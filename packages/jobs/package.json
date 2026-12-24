@@ -16,6 +16,7 @@
     "@nudgely/adapters": "workspace:*"
   },
   "devDependencies": {
+    "@nudgely/crypto": "workspace:*",
     "vitest": "^5.1.2"
   }
 }

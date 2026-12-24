@@ -309,6 +309,7 @@ export default async function ContactPage({
               />
               <div className="wa-wall max-h-[560px] overflow-y-auto">
                 <WaConversation
+                  mediaBase={`/w/${slug}/media`}
                   items={timeline.items}
                   empty={<WaNote>No messages with this customer yet.</WaNote>}
                 />

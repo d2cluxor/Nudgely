@@ -164,4 +164,70 @@ describe('Meta Cloud API adapter', () => {
       providerCode: 'missing_phone_number_id',
     });
   });
+
+  it('downloads a customer’s file with the token, within the size limit', async () => {
+    const calls: Array<{ url: string; auth: string | undefined; redirect?: string }> = [];
+    const bytes = new Uint8Array([0xff, 0xd8, 0xff, 1, 2, 3]);
+    const fn = (async (url: string | URL, init: RequestInit) => {
+      calls.push({
+        url: String(url),
+        auth: (init.headers as Record<string, string>).authorization,
+        redirect: init.redirect,
+      });
+      if (String(url).endsWith('/media-1'))
+        return new Response(
+          JSON.stringify({
+            url: 'https://lookaside.fbsbx.com/whatsapp/m1',
+            mime_type: 'image/jpeg',
+            file_size: 6,
+          }),
+        );
+      return new Response(bytes, { headers: { 'content-type': 'image/jpeg' } });
+    }) as unknown as typeof fetch;
+    const meta = new MetaCloudWhatsAppProvider({ fetch: fn, graphVersion: 'v23.0' });
+    const r = await meta.downloadMedia(ctx, 'media-1', { maxBytes: 100 });
+    expect(Array.from(r.bytes)).toEqual(Array.from(bytes));
+    expect(r.mime).toBe('image/jpeg');
+    expect(calls).toEqual([
+      {
+        url: 'https://graph.facebook.com/v23.0/media-1',
+        auth: 'Bearer EAAG-test-token',
+        redirect: undefined,
+      },
+      {
+        url: 'https://lookaside.fbsbx.com/whatsapp/m1',
+        auth: 'Bearer EAAG-test-token',
+        redirect: 'error',
+      },
+    ]);
+    // Too big by Meta's own size, or while reading: refused without keeping the bytes.
+    await expect(meta.downloadMedia(ctx, 'media-1', { maxBytes: 5 })).rejects.toMatchObject({
+      providerCode: 'too_large',
+    });
+    const liar = (async (url: string | URL) =>
+      String(url).endsWith('/media-2')
+        ? new Response(JSON.stringify({ url: 'https://lookaside.fbsbx.com/m2', file_size: 1 }))
+        : new Response(new Uint8Array(50))) as unknown as typeof fetch;
+    await expect(
+      new MetaCloudWhatsAppProvider({ fetch: liar }).downloadMedia(ctx, 'media-2', {
+        maxBytes: 10,
+      }),
+    ).rejects.toMatchObject({ providerCode: 'too_large' });
+  });
+
+  it('never sends the token to a plain-http download link, or for a bad media id', async () => {
+    const seen: string[] = [];
+    const fn = (async (url: string | URL) => {
+      seen.push(String(url));
+      return new Response(JSON.stringify({ url: 'http://evil.example/steal' }));
+    }) as unknown as typeof fetch;
+    const meta = new MetaCloudWhatsAppProvider({ fetch: fn });
+    await expect(meta.downloadMedia(ctx, 'media-3', { maxBytes: 10 })).rejects.toBeInstanceOf(
+      ProviderError,
+    );
+    await expect(meta.downloadMedia(ctx, '../me', { maxBytes: 10 })).rejects.toMatchObject({
+      providerCode: 'media_id',
+    });
+    expect(seen).toHaveLength(1);
+  });
 });

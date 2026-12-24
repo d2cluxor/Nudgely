@@ -16,10 +16,12 @@ import {
   type KeywordMatch,
   type KeywordRule,
   type WorkspaceRole,
+  checkOutgoingMedia,
   parseInteractive,
 } from '@nudgely/core';
 import { queueAiTask } from './ai';
 import { exitContactEnrollments, routeJourneyReply } from './journeys';
+import { attachSimulatedMedia, recordInboundMedia } from './media';
 import { handleMenuInbound, type MenuOutcome } from './chat-menu';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 
@@ -62,6 +64,10 @@ export interface InboundMessage {
   /** Provider id of the outbound message this replies to (button replies carry it). */
   contextProviderMessageId?: string | null;
   receivedAt: Date;
+  /** A photo, video, voice note, sticker or document, to download later by its media id. */
+  media?: { kind: string; id: string; mime?: string | null; filename?: string | null; sha256?: string | null; voice?: boolean } | null;
+  /** The test number only: a file the simulated customer sent, stored directly. */
+  simulatedFile?: { bytes: Uint8Array; name?: string | null } | null;
 }
 
 export interface InboundResult {
@@ -80,6 +86,8 @@ export interface InboundResult {
   aiQueued?: boolean;
   /** The chat menu opened, or answered a menu choice. */
   menu?: MenuOutcome;
+  /** A received file waits for the worker to download it. */
+  mediaPending?: boolean;
 }
 
 async function activeRules(db: Queryable): Promise<KeywordRule[]> {
@@ -118,18 +126,27 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
             and not exists (select 1 from contacts o where o.whatsapp_bsuid = $2 and o.deleted_at is null and o.id <> $1)`,
         [contactId, bsuid],
       );
+    // A duplicate webhook must not add a second file row: check before recording the media.
+    const seen = await db.query(`select 1 from inbound_messages where channel_account_id = $1 and provider_message_id = $2`, [
+      msg.channelAccountId,
+      msg.providerMessageId,
+    ]);
+    if (seen.rowCount) return { duplicate: true, intent: cls.intent, action: cls.action, contactId, consentChanged: false };
+    const mediaFileId = msg.media ? await recordInboundMedia(db, workspaceId, { contactId, channelAccountId: msg.channelAccountId, media: msg.media }) : null;
     const ins = await db.query<{ id: string }>(
       `insert into inbound_messages (workspace_id, channel_account_id, contact_id, from_address, provider_message_id, message_type,
-                                     body, payload, context_provider_message_id, intent, received_at)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                                     body, payload, context_provider_message_id, intent, received_at, media_file_id)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
        on conflict (workspace_id, channel_account_id, provider_message_id) do nothing
        returning id`,
       [workspaceId, msg.channelAccountId, contactId, phoneOk ? msg.from : bsuid ? `bsuid:${bsuid}` : null, msg.providerMessageId, msg.type.slice(0, 32), msg.text?.slice(0, 4096) ?? null,
        { ...(msg.payload ? { button_payload: msg.payload.slice(0, 256) } : {}), ...(cls.matched ? { keyword: cls.matched } : {}) },
-       msg.contextProviderMessageId ?? null, cls.intent, msg.receivedAt],
+       msg.contextProviderMessageId ?? null, cls.intent, msg.receivedAt, mediaFileId],
     );
     const id = ins.rows[0]?.id;
     if (!id) return { duplicate: true, intent: cls.intent, action: cls.action, contactId, consentChanged: false };
+    if (msg.simulatedFile)
+      await attachSimulatedMedia(db, workspaceId, { inboundId: id, contactId, channelAccountId: msg.channelAccountId, ...msg.simulatedFile });
 
     // A reply to one of our messages is a touch (reporting only; attribution uses clicks).
     if (contactId && msg.contextProviderMessageId) {
@@ -224,7 +241,10 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
         [workspaceId, eventType, id, contactId, { intent: cls.intent, journey_enrollment_id: journey?.enrollmentId ?? null }],
       );
     await db.query(`update inbound_messages set processed_at = now() where id = $1`, [id]);
-    return { duplicate: false, intent: cls.intent, action: cls.action, contactId, consentChanged, journey, confirmationQueued, journeysEnded, aiQueued, menu };
+    return {
+      duplicate: false, intent: cls.intent, action: cls.action, contactId, consentChanged, journey, confirmationQueued, journeysEnded, aiQueued, menu,
+      mediaPending: mediaFileId !== null,
+    };
   });
 }
 
@@ -438,13 +458,17 @@ export async function deleteKeywordRule(pool: Pool, actor: Actor, id: string): P
 export async function simulateSandboxReply(
   pool: Pool,
   actor: Actor,
-  input: { phone: string; text: string; button: boolean },
+  input: { phone: string; text: string; button: boolean; file?: { bytes: Uint8Array; name?: string | null } | null },
 ): Promise<InboundResult> {
   assertCan(actor.role, 'campaigns.send');
   const phone = normalizePhone(input.phone);
   if (!phone.ok) throw new ReplyError('invalid', 'Enter a valid phone number.');
   const text = input.text.trim().slice(0, 1024);
-  if (!text) throw new ReplyError('invalid', 'Write the reply text.');
+  const file = input.file?.bytes.length ? input.file : null;
+  if (file) {
+    const check = checkOutgoingMedia(file);
+    if (!check.ok) throw new ReplyError('invalid', check.error);
+  } else if (!text) throw new ReplyError('invalid', 'Write the reply text.');
   const found = await withWorkspace(pool, ctx(actor), async (db) => {
     const a = await db.query<{ id: string }>(`select id from channel_accounts where provider = 'sandbox' and status = 'active' limit 1`);
     const m = input.button
@@ -482,8 +506,9 @@ export async function simulateSandboxReply(
     channelAccountId: found.accountId,
     providerMessageId: `sbx.in.${crypto.randomUUID()}`,
     from: phone.e164,
-    type: found.interactive ? 'interactive' : input.button ? 'button' : 'text',
-    text,
+    type: file ? 'media' : found.interactive ? 'interactive' : input.button ? 'button' : 'text',
+    text: text || null,
+    simulatedFile: file,
     payload: input.button ? (stop ? 'optout:marketing' : (found.payload ?? text.toLowerCase().replace(/\s+/g, '_').slice(0, 64))) : null,
     contextProviderMessageId: found.context,
     receivedAt: new Date(),

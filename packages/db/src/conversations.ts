@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { assertCan, can, maskPhone, type InboundIntent, type WorkspaceRole } from '@nudgely/core';
+import { assertCan, can, maskPhone, mediaLabel, type InboundIntent, type WorkspaceRole } from '@nudgely/core';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -67,9 +67,10 @@ export async function listConversations(
       contact_id: string; first_name: string | null; last_name: string | null; phone_e164: string | null;
       in_at: Date | null; in_body: string | null; in_intent: InboundIntent | null; in_payload: Record<string, unknown> | null;
       out_at: Date | null; out_text: string | null; out_status: string | null; unread: number; needs_human: boolean;
+      in_media_kind: string | null; in_media_voice: boolean | null; in_media_filename: string | null;
     }>(
       `with li as (
-         select distinct on (contact_id) contact_id, received_at, body, intent, payload
+         select distinct on (contact_id) contact_id, received_at, body, intent, payload, media_file_id
            from inbound_messages where contact_id is not null
           order by contact_id, received_at desc),
        lo as (
@@ -87,11 +88,13 @@ export async function listConversations(
        select c.id as contact_id, c.first_name, c.last_name, c.phone_e164,
               li.received_at as in_at, li.body as in_body, li.intent as in_intent, li.payload as in_payload,
               lo.at as out_at, lo.text as out_text, lo.status as out_status,
+              lf.kind as in_media_kind, lf.voice as in_media_voice, lf.filename as in_media_filename,
               (select count(*) from inbound_messages i where i.contact_id = c.id
                  and i.received_at > coalesce(lo.at, '-infinity'))::int as unread,
               (hh.contact_id is not null) as needs_human
          from ids join contacts c on c.id = ids.contact_id and c.deleted_at is null
          left join li on li.contact_id = c.id
+         left join media_files lf on lf.id = li.media_file_id
          left join lo on lo.contact_id = c.id
          left join hh on hh.contact_id = c.id
         where ($1 = 'all'
@@ -111,7 +114,16 @@ export async function listConversations(
       const outAt = x.out_at?.getTime() ?? -Infinity;
       const fromUs = outAt >= inAt;
       const typed = x.in_intent === 'free_text' || x.in_intent === 'other';
-      const inText = typed && !pii ? 'Message' : (x.in_body ?? (x.in_payload?.button_payload as string | undefined) ?? null);
+      const media = x.in_media_kind
+        ? mediaLabel(x.in_media_kind, { voice: x.in_media_voice ?? false, filename: pii ? x.in_media_filename : null })
+        : null;
+      const inText = media
+        ? pii && x.in_body
+          ? `${media.split(' ')[0]} ${x.in_body}`
+          : media
+        : typed && !pii
+          ? 'Message'
+          : (x.in_body ?? (x.in_payload?.button_payload as string | undefined) ?? null);
       const windowEnd = x.in_at ? x.in_at.getTime() + SERVICE_WINDOW_MS : 0;
       return {
         contactId: x.contact_id,

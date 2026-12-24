@@ -1,5 +1,6 @@
 import { assertCan, can, parseInteractive, type WorkspaceRole } from '@nudgely/core';
 import { exitLabel, skipLabel } from './journeys';
+import { MEDIA_JSON, mediaRefFrom, type MediaRef } from './media';
 import { withWorkspace, type Pool } from './with-workspace';
 
 /**
@@ -28,6 +29,8 @@ export type TimelineItem =
       readAt: Date | null;
       clickedAt: Date | null;
       problem: string | null;
+      /** A photo or document a team member sent. */
+      media: MediaRef | null;
     }
   | {
       kind: 'received';
@@ -40,6 +43,8 @@ export type TimelineItem =
       button: string | null;
       keyword: string | null;
       journey: { id: string; name: string; choice: string } | null;
+      /** A photo, video, voice note, sticker or document they sent (shown only with contacts.read_pii). */
+      media: MediaRef | null;
     }
   | { kind: 'journey_started'; id: string; at: Date; journeyId: string; journey: string }
   | { kind: 'journey_ended'; id: string; at: Date; journeyId: string; journey: string; status: string; reason: string }
@@ -92,12 +97,14 @@ export async function contactTimeline(
         id: string; at: Date; channel: string; status: string; rendered: Record<string, unknown>; components: unknown;
         template: string | null; campaign_id: string | null; campaign: string | null; journey_id: string | null; journey: string | null;
         idempotency_key: string | null; delivered_at: Date | null; read_at: Date | null; first_clicked_at: Date | null;
-        skip_reason: string | null; error_message: string | null;
+        skip_reason: string | null; error_message: string | null; media: unknown;
       }>(
         `select m.id, coalesce(m.sent_at, m.created_at) as at, m.channel::text, m.status::text, m.rendered,
                 v.components, t.name as template, m.campaign_id, c.name as campaign, m.journey_id, j.name as journey,
-                m.idempotency_key, m.delivered_at, m.read_at, m.first_clicked_at, m.skip_reason, m.error_message
+                m.idempotency_key, m.delivered_at, m.read_at, m.first_clicked_at, m.skip_reason, m.error_message,
+                case when f.id is not null then ${MEDIA_JSON} end as media
            from messages m
+           left join media_files f on f.id = case when m.rendered->'media'->>'id' ~ '^[0-9a-f-]{36}$' then (m.rendered->'media'->>'id')::uuid end
            left join template_versions v on v.id = m.template_version_id
            left join templates t on t.id = m.template_id
            left join campaigns c on c.id = m.campaign_id
@@ -106,9 +113,11 @@ export async function contactTimeline(
           order by 2 desc limit $3`,
         args,
       ),
-      db.query<{ id: string; at: Date; intent: string; message_type: string; body: string | null; payload: Record<string, unknown>; journey: string | null }>(
-        `select i.id, i.received_at as at, i.intent, i.message_type, i.body, i.payload, j.name as journey
+      db.query<{ id: string; at: Date; intent: string; message_type: string; body: string | null; payload: Record<string, unknown>; journey: string | null; media: unknown }>(
+        `select i.id, i.received_at as at, i.intent, i.message_type, i.body, i.payload, j.name as journey,
+                case when f.id is not null then ${MEDIA_JSON} end as media
            from inbound_messages i
+           left join media_files f on f.id = i.media_file_id
            left join journey_enrollments e on e.id = nullif(i.payload->>'journey_enrollment_id', '')::uuid
            left join journeys j on j.id = e.journey_id
           where i.contact_id = $1 and i.received_at < $2
@@ -167,7 +176,7 @@ export async function contactTimeline(
           channel: m.channel,
           status: m.status,
           template: m.template,
-          text: im ? im.body : session ? ((m.rendered.text as string | undefined) ?? null) : renderedBody(m.components, m.rendered),
+          text: im ? im.body : m.media ? ((m.rendered.caption as string | undefined) || null) : session ? ((m.rendered.text as string | undefined) ?? null) : renderedBody(m.components, m.rendered),
           buttons:
             imButtons ??
             (Array.isArray(m.rendered.buttons) ? (m.rendered.buttons as Array<{ text?: string }>).map((b) => String(b.text ?? '')).filter(Boolean) : []),
@@ -186,6 +195,7 @@ export async function contactTimeline(
           readAt: m.read_at,
           clickedAt: m.first_clicked_at,
           problem,
+          media: mediaRefFrom(m.media),
         };
       }),
       ...received.rows.map((r): TimelineItem => {
@@ -199,7 +209,8 @@ export async function contactTimeline(
           at: r.at,
           intent: r.intent,
           text: typed ? (pii ? r.body : null) : (r.body ?? button),
-          hidden: typed && !pii && Boolean(r.body),
+          hidden: typed && !pii && (Boolean(r.body) || r.media != null),
+          media: pii ? mediaRefFrom(r.media) : null,
           button: isButton ? (r.body ?? button) : null,
           keyword,
           journey: r.payload.journey_enrollment_id

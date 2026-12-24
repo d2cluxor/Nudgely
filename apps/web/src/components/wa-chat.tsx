@@ -1,6 +1,9 @@
 import {
   Bot,
   CircleAlert,
+  Download,
+  Loader2,
+  Mic,
   Clock3,
   Copy,
   ExternalLink,
@@ -25,7 +28,8 @@ import {
   type TemplateDraft,
   type TextToken,
 } from '@nudgely/core/templates';
-import type { TimelineItem } from '@nudgely/db';
+import { formatBytes, mediaLabel } from '@nudgely/core';
+import type { MediaRef, TimelineItem } from '@nudgely/db';
 
 /**
  * Chat building blocks with the familiar WhatsApp look: wallpaper, bubbles with tails, delivery
@@ -461,12 +465,127 @@ function sourceLabel(m: Extract<TimelineItem, { kind: 'sent' }>): React.ReactNod
 }
 
 /** Renders timeline items (any order) as a chat, oldest at the top. */
+const MEDIA_NOUN: Record<string, string> = {
+  image: 'Photo',
+  video: 'Video',
+  audio: 'Audio',
+  sticker: 'Sticker',
+  document: 'Document',
+};
+
+/** A photo, video, voice note, sticker or document inside a bubble. `base` is the media route. */
+export function WaMedia({ media, base }: { media: MediaRef; base: string }) {
+  const noun =
+    media.kind === 'audio' && media.voice ? 'Voice message' : (MEDIA_NOUN[media.kind] ?? 'File');
+  const href = `${base}/${media.id}`;
+  if (media.status !== 'stored') {
+    const note =
+      media.status === 'pending'
+        ? `${noun} loading…`
+        : media.status === 'too_large'
+          ? `${noun} too big to keep here (over 16 MB). It is still in the chat on the phone.`
+          : media.status === 'purged'
+            ? `${noun} removed after the storage period`
+            : `${noun} could not be downloaded`;
+    return (
+      <div
+        className="flex min-h-14 items-center gap-2 rounded-md bg-black/5 px-3 py-2 text-sm text-wa-meta dark:bg-white/10"
+        data-testid="wa-media"
+        data-status={media.status}
+      >
+        {media.status === 'pending' ? (
+          <Loader2 aria-hidden className="size-4 shrink-0 animate-spin" />
+        ) : (
+          <ImageIcon aria-hidden className="size-4 shrink-0" />
+        )}
+        {note}
+      </div>
+    );
+  }
+  if (media.kind === 'image' || media.kind === 'sticker')
+    return (
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener"
+        className="block"
+        data-testid="wa-media"
+        data-status="stored"
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element -- private, per-user file route */}
+        <img
+          src={href}
+          alt={media.kind === 'sticker' ? 'Sticker' : 'Photo'}
+          loading="lazy"
+          className={
+            media.kind === 'sticker'
+              ? 'size-32 object-contain'
+              : 'max-h-80 w-full min-w-48 rounded-md bg-black/5 object-cover'
+          }
+        />
+      </a>
+    );
+  if (media.kind === 'audio')
+    return (
+      <div
+        className="flex items-center gap-2 px-1 pt-1"
+        data-testid="wa-media"
+        data-status="stored"
+      >
+        <span className="grid size-9 shrink-0 place-items-center rounded-full bg-wa-accent text-white">
+          <Mic aria-hidden className="size-4" />
+        </span>
+        <audio controls preload="none" src={href} className="h-9 min-w-52 flex-1">
+          <a href={href}>Download the {noun.toLowerCase()}</a>
+        </audio>
+      </div>
+    );
+  if (media.kind === 'video')
+    return (
+      <video
+        controls
+        preload="metadata"
+        src={href}
+        className="max-h-80 w-full min-w-48 rounded-md bg-black"
+        data-testid="wa-media"
+        data-status="stored"
+      />
+    );
+  return (
+    <a
+      href={href}
+      className="flex min-w-56 items-center gap-3 rounded-md bg-black/5 px-3 py-2.5 hover:bg-black/10 dark:bg-white/10"
+      data-testid="wa-media"
+      data-status="stored"
+    >
+      <span className="grid size-10 shrink-0 place-items-center rounded-md bg-danger text-white">
+        <FileText aria-hidden className="size-5" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium">{media.filename ?? 'Document'}</span>
+        <span className="block text-xs text-wa-meta">
+          {[media.mime === 'application/pdf' ? 'PDF' : null, formatBytes(media.sizeBytes)]
+            .filter(Boolean)
+            .join(' · ')}
+        </span>
+      </span>
+      <Download aria-hidden className="size-4 shrink-0 text-wa-meta" />
+      <span className="sr-only">
+        Download {mediaLabel(media.kind, { filename: media.filename })}
+      </span>
+    </a>
+  );
+}
+
 export function WaConversation({
   items,
   empty,
+  mediaBase,
 }: {
   items: TimelineItem[];
   empty?: React.ReactNode;
+  /** Where files are served from, e.g. /w/acme/media. */
+  mediaBase?: string;
 }) {
   const sorted = [...items].sort(
     (a, b) => a.at.getTime() - b.at.getTime() || a.id.localeCompare(b.id),
@@ -490,6 +609,7 @@ export function WaConversation({
           time={chatTime(it.at)}
           status={it.status}
           label={sourceLabel(it)}
+          media={it.media && mediaBase ? <WaMedia media={it.media} base={mediaBase} /> : undefined}
           buttons={it.buttons.map((t) => ({ text: t }))}
           footer={
             it.clickedAt ? (
@@ -503,7 +623,7 @@ export function WaConversation({
         >
           {it.text ? (
             <WaText text={it.text} />
-          ) : (
+          ) : it.media ? null : (
             <span className="italic text-wa-meta">
               {it.template ? `Template “${it.template}”` : 'Message'}
             </span>
@@ -539,9 +659,10 @@ export function WaConversation({
           side="in"
           tail={lastSide !== 'in'}
           time={chatTime(it.at)}
+          media={it.media && mediaBase ? <WaMedia media={it.media} base={mediaBase} /> : undefined}
           footer={it.keyword ? `Keyword “${it.keyword}”` : undefined}
         >
-          {content}
+          {it.media && !it.text ? null : content}
         </WaBubble>,
       );
       lastSide = 'in';

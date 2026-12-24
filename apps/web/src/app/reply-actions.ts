@@ -4,7 +4,9 @@ import { revalidatePath } from 'next/cache';
 import { AUTO_REPLY_ACTIONS, type KeywordAction, type KeywordMatch } from '@nudgely/core';
 import {
   InboxError,
+  MediaError,
   ReplyError,
+  sendAgentMedia,
   sendAgentReply,
   addKeywordRule,
   deleteKeywordRule,
@@ -22,7 +24,8 @@ async function actorFor(slug: string) {
 }
 
 function friendly(err: unknown): string | null {
-  if (err instanceof ReplyError || err instanceof InboxError) return err.message;
+  if (err instanceof ReplyError || err instanceof InboxError || err instanceof MediaError)
+    return err.message;
   if (err instanceof Error && err.name === 'ForbiddenError') return 'Your role cannot do this.';
   return null;
 }
@@ -45,11 +48,17 @@ export async function simulateReplyAction(
     text: String(form.get('text') ?? ''),
     button: form.get('button') === 'on' ? 'on' : '',
   };
+  const upload = form.get('file');
+  const file =
+    upload instanceof File && upload.size
+      ? { bytes: new Uint8Array(await upload.arrayBuffer()), name: upload.name }
+      : null;
   try {
     const r = await simulateSandboxReply(appPool(), actor, {
       phone: values.phone,
       text: values.text,
       button: values.button === 'on',
+      file,
     });
     revalidatePath(`/w/${slug}/inbox`);
     const who = r.contactId ? 'The contact' : 'Unknown number:';
@@ -69,13 +78,15 @@ export async function simulateReplyAction(
                 .filter(Boolean)
                 .join(' ')
             : `Keyword recognised; consent was already in that state.`
-          : r.menu
-            ? r.menu.kind === 'menu_sent'
-              ? 'The chat menu goes out within a minute.'
-              : 'Menu choice answered. The reply goes out within a minute.'
-            : r.journey
-              ? `Answered a journey (${r.journey.choice.replace('_', ' ')}). It continues within a minute.`
-              : `Stored as ${r.intent.replace('_', ' ')}.`,
+          : file
+            ? 'The customer’s file is in the chat.'
+            : r.menu
+              ? r.menu.kind === 'menu_sent'
+                ? 'The chat menu goes out within a minute.'
+                : 'Menu choice answered. The reply goes out within a minute.'
+              : r.journey
+                ? `Answered a journey (${r.journey.choice.replace('_', ' ')}). It continues within a minute.`
+                : `Stored as ${r.intent.replace('_', ' ')}.`,
       },
     };
   } catch (err) {
@@ -169,6 +180,32 @@ export async function sendReplyAction(
   } catch (err) {
     const msg = friendly(err);
     if (msg) return { error: msg, values: { text: String(form.get('text') ?? '') } };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/inbox`);
+  return { ok: true };
+}
+
+/** Shared inbox: a photo or PDF (with an optional caption) inside the 24-hour window. */
+export async function sendMediaAction(
+  slug: string,
+  contactId: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const blocked = await verificationBlock(slug);
+  if (blocked) return { error: blocked };
+  const file = form.get('file');
+  if (!(file instanceof File) || !file.size) return { error: 'Choose a photo or PDF to send.' };
+  try {
+    await sendAgentMedia(appPool(), await actorFor(slug), contactId, {
+      bytes: new Uint8Array(await file.arrayBuffer()),
+      name: file.name,
+      caption: String(form.get('text') ?? ''),
+    });
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg };
     throw err;
   }
   revalidatePath(`/w/${slug}/inbox`);

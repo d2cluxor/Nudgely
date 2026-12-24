@@ -297,6 +297,7 @@ export async function processWhatsAppEvents(pool: Pool, workspaceId: string, lim
             payload: p.buttonPayload ?? null,
             contextProviderMessageId: p.contextProviderMessageId ?? null,
             receivedAt: p.occurredAt,
+            media: p.media ?? null,
           });
         } else if (p.kind === 'template_status') {
           await withWorkspace(pool, sys(workspaceId), async (db) => {

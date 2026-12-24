@@ -558,6 +558,15 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 - A contact's page shows the same chat under Activity (switch to Timeline for the plain list). Template previews show a phone with your brand name.
 - Keyword replies, automatic replies and the reply simulator are at the bottom of the Inbox page.
 
+## Photos, PDFs and voice notes in the inbox
+
+- **Received:** when a customer sends a photo, video, voice note, sticker or document, the chat shows it (photos inline, voice notes and videos with a player, documents as a download card). The worker downloads each file right after the webhook (Meta's download links expire within minutes) and retries a failed download up to 5 times. Files over 16 MB are not kept; the chat says so (the customer's phone still has it).
+- **Sent:** the paperclip in the reply box sends a JPG/PNG photo (up to 5 MB) or a PDF (up to 16 MB), with an optional caption, inside the 24-hour window. The type is checked from the file's bytes, not its name. The worker uploads it to Meta and sends it. Each send is in the audit log (`inbox.media_sent`).
+- **Who can see files:** only workspace members who may see customer details (owner, admin, marketer, support). Analysts see "hidden". Files are served from `/w/<brand>/media/<id>` with a strict sandbox CSP; only images, audio and video open in the browser, everything else downloads.
+- **Storage and privacy:** files are stored in Postgres under the brand's row-level security (migration 045). Bytes are cleared after 180 days by default (`messaging_policies.media_retention_days`); the chat keeps a "removed" note. Erasing a customer deletes their files. Every file counts towards database size and backups.
+- **Test number:** the "Try it with the test number" box can attach a photo or PDF as if the customer sent it.
+- Not built yet: sending voice notes, videos or stickers from the inbox, and media in journeys or the AI assistant.
+
 ## Chat menu and interactive messages
 
 - **Settings → Chat menu**: a WhatsApp list the customer opens by sending one of your trigger words (default `hi`, `hello`, `hey`, `menu`, `help`, `hii`, `namaste`; the whole message must match, and STOP/START are never triggers). Up to 10 options, each with a title, small text and what happens when chosen:
