@@ -47,6 +47,7 @@ import {
 import { approvedTemplate, messagingPolicies, type SendOutcome, type SendRequest } from './campaigns';
 import { libraryDraft } from '@nudgely/core/template-library';
 import { createTemplate, saveTemplate } from './templates';
+import { activeEmailSender, emailGate, emailTemplateRow, prepareEmail, senderHeaders, type EmailSendRequest } from './email';
 import { activeGatewayFor } from './payments';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
@@ -1228,6 +1229,8 @@ function stepSummary(n: JourneyNode, templateNames: Map<string, string>): string
         return `Reply in the chat: “${t.slice(0, 80)}${t.length > 80 ? '…' : ''}”`;
       }
       return `Template ${templateNames.get(String(c.template_id)) ?? '(not chosen)'}`;
+    case 'send_email':
+      return `Email ${templateNames.get(String(c.email_template_id)) ?? '(not chosen)'}`;
     case 'wait_delay':
       return c.relative_to === 'enrollment_start' ? `Until ${describeDuration(c.duration)} after the journey started` : `For ${describeDuration(c.duration)}`;
     case 'wait_until_event': {
@@ -1825,13 +1828,16 @@ export interface JourneySender {
     provider: string,
     req: { messageId: string; to: string; text: string; interactive?: unknown; media?: unknown; caption?: string },
   ): Promise<SendOutcome>;
+  /** Email steps (absent: the step is skipped as not available). */
+  email?(req: EmailSendRequest): Promise<SendOutcome>;
 }
 
 interface PendingSend {
   messageId: string;
   provider: string;
   to: string;
-  kind: 'template' | 'session';
+  kind: 'template' | 'session' | 'email';
+  email?: EmailSendRequest;
   templateName?: string;
   language?: string;
   components?: unknown[];
@@ -2219,6 +2225,105 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
   return { kind: 'send', send: pending };
 }
 
+/**
+ * An email step: the email gate (consent for the email's purpose, suppression, caps), the
+ * active sender, then the rendered email with tracked links and, for marketing, an unsubscribe
+ * link. A retry after a provider back-off re-renders the same message (same links, same token).
+ */
+async function runSendEmail(db: Queryable, workspaceId: string, e: EnrollmentRowFull, node: JourneyNode, run: StepRun, linkBase: string): Promise<StepResult> {
+  const skip = async (reason: string) => {
+    await finishStep(db, run.id, 'skipped', `skipped_${reason}`);
+    return moveOn(db, e, node);
+  };
+  let msgId: string | null = null;
+  if (run.message_id) {
+    const m = await db.query<{ status: string; stale: boolean; error_code: string | null }>(
+      `select status::text, updated_at < now() - make_interval(mins => $2) as stale, error_code from messages where id = $1`,
+      [run.message_id, STALE_SEND_MINUTES],
+    );
+    const msg = m.rows[0];
+    if (!msg) return skip('missing_variable');
+    if (['sent', 'delivered', 'read'].includes(msg.status)) {
+      await finishStep(db, run.id, 'succeeded', 'sent');
+      return moveOn(db, e, node);
+    }
+    if (msg.status === 'failed') {
+      await finishStep(db, run.id, 'failed', `failed_${msg.error_code ?? 'unknown'}`);
+      return moveOn(db, e, node);
+    }
+    if (msg.status === 'sending' && msg.stale) {
+      await db.query(`update messages set status = 'failed', error_code = 'outcome_unknown', failed_at = now(), updated_at = now() where id = $1 and status = 'sending'`, [run.message_id]);
+      await finishStep(db, run.id, 'failed', 'failed_outcome_unknown');
+      return moveOn(db, e, node);
+    }
+    if (msg.status !== 'queued') {
+      await db.query(`update journey_enrollments set next_run_at = now() + make_interval(mins => $2) where id = $1`, [e.id, STALE_SEND_MINUTES]);
+      return { kind: 'idle' };
+    }
+    msgId = run.message_id;
+  }
+  const tpl = isUuid(node.config.email_template_id) ? await emailTemplateRow(db, node.config.email_template_id) : null;
+  if (!tpl) return skip('template_missing');
+  const settings = e.definition.settings ?? {};
+  const pol = await messagingPolicies(db);
+  const caps = tpl.purpose === 'marketing' && settings.respect_frequency_caps !== false ? { cap: pol.cap, weeklyCap: pol.weeklyCap } : {};
+  const gate = await emailGate(db, e.contact_id, tpl.purpose, { ...caps, ...(msgId ? { excludeMessageId: msgId } : {}) });
+  if (gate.reason) {
+    if (msgId) await db.query(`update messages set status = 'skipped', skip_reason = $2, updated_at = now() where id = $1`, [msgId, gate.reason]);
+    return skip(gate.reason);
+  }
+  if (tpl.purpose === 'marketing' && settings.respect_quiet_hours !== false && inQuietHours(new Date(), pol.quiet)) {
+    await waitUntil(db, e, run.id, nextSendableTime(new Date(), pol.quiet), 'deferred');
+    return { kind: 'idle' };
+  }
+  const sender = await activeEmailSender(db);
+  if (!sender) return skip('channel_paused');
+  if (!msgId) {
+    const ins = await db.query<{ id: string }>(
+      `insert into messages (workspace_id, channel, channel_account_id, contact_id, to_address, purpose, email_template_id,
+                             journey_id, journey_enrollment_id, idempotency_key, status)
+       values ($1, 'email', $2, $3, $4, $5, $6, $7, $8, $9, 'sending') returning id`,
+      [workspaceId, sender.id, e.contact_id, gate.email, tpl.purpose, tpl.id, e.journey_id, e.id, `jsr:${run.id}`],
+    );
+    msgId = ins.rows[0]!.id;
+    await db.query(
+      `update journey_step_runs s set message_id = m.id, message_created_at = m.created_at from messages m where s.id = $1 and m.id = $2`,
+      [run.id, msgId],
+    );
+  } else {
+    await db.query(`update messages set status = 'sending', updated_at = now() where id = $1`, [msgId]);
+  }
+  const order = (e.context.order ?? {}) as Record<string, unknown>;
+  const checkout = (e.context.checkout ?? {}) as Record<string, unknown>;
+  const rendered = await prepareEmail(
+    db,
+    workspaceId,
+    { id: msgId, contactId: e.contact_id, to: gate.email! },
+    tpl,
+    {
+      first_name: gate.firstName,
+      order_name: (order.name as string | null) ?? null,
+      order_total: formatInr(order.total),
+      checkout_url: (checkout.recovery_url as string | null) ?? null,
+    },
+    { linkBase, utm: { medium: 'nudgely_journey', campaign: utmSlug(e.journey_name), id: e.journey_id.slice(-12) }, source: { type: 'journey', id: e.journey_id, nodeId: node.id } },
+  );
+  await db.query(`update journey_enrollments set next_run_at = now() + make_interval(mins => $2) where id = $1`, [e.id, STALE_SEND_MINUTES]);
+  return {
+    kind: 'send',
+    send: {
+      messageId: msgId,
+      provider: sender.provider,
+      to: gate.email!,
+      kind: 'email',
+      email: {
+        messageId: msgId, accountId: sender.id, provider: sender.provider, ...senderHeaders(sender), to: gate.email!,
+        subject: rendered.subject, html: rendered.html, text: rendered.text, headers: rendered.headers,
+      },
+    },
+  };
+}
+
 /** Quick replies to a send are answered at the reply wait that follows it. */
 function replyNodeFor(def: JourneyDefinition, send: JourneyNode): string {
   const next = nodeById(def, nextNodeId(def, send.id));
@@ -2344,6 +2449,9 @@ async function runNode(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
     case 'send_whatsapp':
       return runSend(db, workspaceId, e, node, run);
 
+    case 'send_email':
+      return runSendEmail(db, workspaceId, e, node, run, linkBase);
+
     case 'wait_delay': {
       const base = c.relative_to === 'enrollment_start' ? e.entered_at : run.started_at;
       const at = new Date(base.getTime() + (parseDuration(c.duration) ?? 0));
@@ -2444,7 +2552,7 @@ async function runNode(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
       return moveOn(db, e, node);
 
     default:
-      // send_email / send_sms (and anything unknown): passed over, recorded.
+      // send_sms (and anything unknown): passed over, recorded.
       await finishStep(db, run.id, 'skipped', 'skipped_not_available');
       return moveOn(db, e, node);
   }
@@ -2582,6 +2690,8 @@ export interface AdvanceResult {
   sent: Array<{ provider: string; providerMessageId: string; sentAt: Date }>;
   /** Keyword confirmation replies picked up this run. */
   autoReplies: number;
+  /** Emails sent this run (the worker records test-sender receipts for these). */
+  emailSent?: Array<{ provider: string; messageId: string; to: string; providerMessageId: string; sentAt: Date }>;
 }
 
 /** Advance every due enrollment of one workspace (worker task `journeys-advance`). */
@@ -2615,7 +2725,11 @@ export async function advanceDueEnrollments(
         let out: SendOutcome;
         try {
           out =
-            r.send.kind === 'session'
+            r.send.kind === 'email'
+              ? sender.email
+                ? await sender.email(r.send.email!)
+                : { ok: false, errorKind: 'bad_request', errorCode: 'email_not_available', retryable: false }
+              : r.send.kind === 'session'
               ? await sender.session(r.send.provider, { messageId: r.send.messageId, to: r.send.to, text: r.send.text ?? '' })
               : await sender.template(r.send.provider, {
                   messageId: r.send.messageId,
@@ -2628,7 +2742,8 @@ export async function advanceDueEnrollments(
           out = { ok: false, errorKind: 'unknown', errorCode: String((err as Error)?.message ?? err).slice(0, 60), retryable: false };
         }
         const sent = await recordSend(pool, workspaceId, r.send, out);
-        if (sent) result.sent.push({ provider: r.send.provider, ...sent });
+        if (sent && r.send.kind === 'email') (result.emailSent ??= []).push({ provider: r.send.provider, messageId: r.send.messageId, to: r.send.to, ...sent });
+        else if (sent) result.sent.push({ provider: r.send.provider, ...sent });
         if (!out.ok && out.retryable) break;
       }
     }

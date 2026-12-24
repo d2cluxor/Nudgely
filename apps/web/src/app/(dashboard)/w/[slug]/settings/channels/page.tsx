@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { BadgeCheck, Gauge, Mail, MessageCircle, Signal, Webhook } from 'lucide-react';
+import { BadgeCheck, Gauge, MessageCircle, Signal, Webhook } from 'lucide-react';
 import {
   billingCurrencyState,
   can,
@@ -8,7 +8,13 @@ import {
   FREE_SERVICE_MESSAGES_PER_MONTH,
   serviceUsage,
 } from '@nudgely/core';
-import { listChannelAccounts, type ChannelAccount } from '@nudgely/db';
+import { resendConfigured } from '@nudgely/adapters';
+import {
+  getEmailSettings,
+  listChannelAccounts,
+  listEmailSenders,
+  type ChannelAccount,
+} from '@nudgely/db';
 import { addSandboxChannelAction } from '@/app/campaign-actions';
 import {
   checkChannelAction,
@@ -16,6 +22,7 @@ import {
   disconnectChannelAction,
 } from '@/app/channel-actions';
 import { CheckChannelButton, ConnectWhatsAppForm, CopyField } from '@/components/channel-forms';
+import { EmailChannelSection } from '@/components/email-channel';
 import { ActionButton } from '@/components/forms';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
@@ -249,6 +256,10 @@ export default async function ChannelsPage({
     );
   const accounts = await listChannelAccounts(appPool(), actor);
   const canManage = can(membership.role, 'channels.manage');
+  const [emailSenders, emailSettings] = await Promise.all([
+    listEmailSenders(appPool(), actor),
+    getEmailSettings(appPool(), actor),
+  ]);
   const whatsapp = accounts.filter((a) => a.channel === 'whatsapp');
   const live = whatsapp.filter((a) => a.status !== 'disconnected');
   const realLive = live.filter((a) => !a.sandbox);
@@ -379,23 +390,14 @@ export default async function ChannelsPage({
           </section>
         ) : null}
 
-        <section
-          aria-labelledby="email-title"
-          className="rounded-xl border border-border bg-surface p-5 shadow-sm"
-        >
-          <div className="flex items-center gap-2">
-            <Mail aria-hidden className="size-5 text-primary" />
-            <h2 id="email-title" className="text-h3 font-semibold">
-              Email
-            </h2>
-            <span className="rounded-full bg-info-bg px-2 py-0.5 text-xs font-medium text-info">
-              Coming next
-            </span>
-          </div>
-          <p className="mt-2 text-sm text-fg-muted">
-            Send campaigns and journeys from your own domain. This arrives with the email channel.
-          </p>
-        </section>
+        <EmailChannelSection
+          slug={slug}
+          senders={emailSenders}
+          settings={emailSettings}
+          canManage={canManage}
+          configured={resendConfigured()}
+          sandboxEnabled={sandboxChannelEnabled()}
+        />
       </main>
     </>
   );

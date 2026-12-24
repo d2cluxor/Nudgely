@@ -501,7 +501,7 @@ export async function simulateSandboxReply(
     if (!check.ok) throw new ReplyError('invalid', check.error);
   } else if (!text) throw new ReplyError('invalid', 'Write the reply text.');
   const found = await withWorkspace(pool, ctx(actor), async (db) => {
-    const a = await db.query<{ id: string }>(`select id from channel_accounts where provider = 'sandbox' and status = 'active' limit 1`);
+    const a = await db.query<{ id: string }>(`select id from channel_accounts where provider = 'sandbox' and channel = 'whatsapp' and status = 'active' limit 1`);
     const m = input.button
       ? await db.query<{ provider_message_id: string; buttons: Array<{ text?: string; payload?: string | null }> | null }>(
           `select provider_message_id, rendered->'buttons' as buttons from messages

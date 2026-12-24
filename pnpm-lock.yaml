@@ -41,6 +41,9 @@ importers:
 
   apps/ingress:
     dependencies:
+      '@nudgely/adapters':
+        specifier: workspace:*
+        version: link:../../packages/adapters
       '@nudgely/core':
         specifier: workspace:*
         version: link:../../packages/core

@@ -57,7 +57,11 @@ export async function createCampaignAction(
   const segmentId = String(form.get('segmentId') ?? '') || null;
   let id: string;
   try {
-    id = await createCampaign(appPool(), actor, { name, segmentId });
+    id = await createCampaign(appPool(), actor, {
+      name,
+      segmentId,
+      channel: form.get('channel') === 'email' ? 'email' : 'whatsapp',
+    });
   } catch (err) {
     const msg = friendly(err);
     if (msg) return { error: msg, values: { name } };
@@ -82,6 +86,7 @@ export async function saveCampaignAction(
     scheduledAt: String(form.get('scheduledAt') ?? ''),
     quietHoursOverride: form.get('quietHoursOverride') === 'on' ? 'on' : '',
     linkUrl: String(form.get('linkUrl') ?? '').trim(),
+    emailTemplateId: String(form.get('emailTemplateId') ?? ''),
   };
   const scheduledAt = values.sendAt === 'later' ? istLocalToIso(values.scheduledAt) : null;
   if (values.sendAt === 'later' && !scheduledAt)
@@ -95,6 +100,7 @@ export async function saveCampaignAction(
       scheduledAt,
       quietHoursOverride: values.quietHoursOverride === 'on',
       linkUrl: values.linkUrl || null,
+      emailTemplateId: values.emailTemplateId || null,
     });
   } catch (err) {
     const msg = friendly(err);

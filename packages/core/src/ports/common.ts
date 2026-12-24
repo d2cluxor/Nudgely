@@ -94,7 +94,18 @@ export type NormalizedEvent =
   | {
       kind: 'email_event';
       providerMessageId: string;
-      type: 'delivered' | 'bounced' | 'complained' | 'opened' | 'clicked';
+      type:
+        | 'sent'
+        | 'delivered'
+        | 'delayed'
+        | 'bounced'
+        | 'complained'
+        | 'opened'
+        | 'clicked'
+        | 'failed';
       occurredAt: Date;
       bounceType?: 'hard' | 'soft';
+      /** Our message id, from the tags sent with the email. */
+      messageId?: string;
+      detail?: string;
     };

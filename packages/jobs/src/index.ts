@@ -15,6 +15,7 @@ export * from './tasks/shopify-app';
 export * from './tasks/ai';
 export * from './tasks/payments';
 export * from './tasks/media';
+export * from './tasks/email';
 
 import type { AnyTask, ScheduleDef } from './task';
 import {
@@ -45,6 +46,12 @@ import { shopifyStoreSync, shopifyStoresSweep } from './tasks/shopify-app';
 import { aiReplies, aiRepliesSweep } from './tasks/ai';
 import { paymentLinksSweep, paymentLinksWork } from './tasks/payments';
 import { mediaDownload, mediaSweep } from './tasks/media';
+import {
+  emailDomainCheck,
+  emailDomainsSweep,
+  emailEventsProcess,
+  emailEventsSweep,
+} from './tasks/email';
 
 export const ALL_TASKS: AnyTask[] = [
   segmentRefresh,
@@ -64,6 +71,8 @@ export const ALL_TASKS: AnyTask[] = [
   aiReplies,
   paymentLinksWork,
   mediaDownload,
+  emailEventsProcess,
+  emailDomainCheck,
 ];
 export const ALL_SCHEDULES: ScheduleDef[] = [
   segmentsDueSweep,
@@ -78,6 +87,8 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   erasuresSweep,
   whatsappEventsSweep,
   whatsappAccountsSweep,
+  emailEventsSweep,
+  emailDomainsSweep,
   shopifyStoresSweep,
   aiRepliesSweep,
   paymentLinksSweep,

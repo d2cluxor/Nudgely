@@ -23,3 +23,4 @@ export * from './entry-points';
 export * from './onboarding';
 export * from './shopify-app';
 export * from './ai';
+export * from './email';

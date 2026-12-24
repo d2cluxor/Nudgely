@@ -80,6 +80,7 @@ export interface JourneyDefinition {
 /** Node types the runner executes. */
 export const RUNNABLE_NODE_TYPES = [
   'send_whatsapp',
+  'send_email',
   'wait_delay',
   'wait_until_event',
   'condition',
@@ -91,7 +92,7 @@ export const RUNNABLE_NODE_TYPES = [
  * Node types the runner passes over (recorded as skipped, then the next step runs): their
  * channel or integration is not built yet. A journey that uses one says so on its page.
  */
-export const PASS_THROUGH_NODE_TYPES = ['send_email', 'send_sms', 'webhook_call'] as const;
+export const PASS_THROUGH_NODE_TYPES = ['send_sms', 'webhook_call'] as const;
 
 export const NODE_TYPE_LABELS: Record<string, string> = {
   send_whatsapp: 'Send WhatsApp',
@@ -378,6 +379,8 @@ export function validateDefinition(def: JourneyDefinition): DefinitionProblem[] 
         nodeId: n.id,
         message: `${NODE_TYPE_LABELS[n.type] ?? n.type} steps are not supported yet.`,
       });
+    if (n.type === 'send_email' && typeof n.config.email_template_id !== 'string')
+      p.push({ nodeId: n.id, message: 'Choose the email this step sends.' });
     if (n.type === 'wait_delay' && parseDuration(n.config.duration) == null)
       p.push({ nodeId: n.id, message: 'The wait has no valid duration.' });
     if (n.type === 'wait_until_event') {

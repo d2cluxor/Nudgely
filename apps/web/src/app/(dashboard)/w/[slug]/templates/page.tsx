@@ -7,6 +7,7 @@ import { listTemplates } from '@nudgely/db';
 import { createTemplateAction } from '@/app/template-actions';
 import { NewTemplateForm, StarterButton } from '@/components/template-forms';
 import { TemplateStatusBadge } from '@/components/template-status';
+import { TemplateTabs } from '@/components/template-tabs';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
@@ -32,6 +33,7 @@ export default async function TemplatesPage({ params }: { params: Promise<{ slug
     <>
       <TopBar title="Templates" />
       <main className="max-w-6xl space-y-8 p-4 lg:p-6">
+        <TemplateTabs slug={slug} current="whatsapp" />
         <p className="max-w-3xl text-sm text-fg-muted">
           WhatsApp only sends business-started messages from templates Meta has approved. Write them
           here; you can submit them once WhatsApp is connected.

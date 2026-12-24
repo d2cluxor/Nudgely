@@ -1,3 +1,4 @@
+import { emailSend, sandboxEmailReceipts } from './email';
 import { isSandbox, SandboxWhatsAppProvider, whatsAppProviderFor } from '@nudgely/adapters';
 import { parseInteractive, toMetaInteractive } from '@nudgely/core';
 import {
@@ -23,6 +24,7 @@ export function journeySender(workspaceId: string, deps?: SendDeps): JourneySend
   const ctxFor = contextFor(workspaceId, deps);
   return {
     template: providerSend(workspaceId, deps),
+    email: emailSend(workspaceId, deps?.pool),
     async session(provider, req) {
       try {
         const ctx = await ctxFor(provider, req.messageId);
@@ -117,7 +119,9 @@ export const journeysAdvance = defineTask<{ workspaceId: string }>({
       a.steps += next.steps;
       a.sent.push(...next.sent);
       a.autoReplies += next.autoReplies;
+      if (next.emailSent) (a.emailSent ??= []).push(...next.emailSent);
     }
+    if (a.emailSent?.length) await sandboxEmailReceipts(pool, p.workspaceId, a.emailSent);
     for (const s of a.sent)
       if (isSandbox(s.provider))
         for (const ev of sandbox.receiptsFor(s.providerMessageId, s.sentAt))

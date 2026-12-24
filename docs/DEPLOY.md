@@ -85,6 +85,7 @@ pnpm setup:local -- postgres://postgres:CHOOSE-A-LONG-PASSWORD@localhost:5432/po
 Now open each file and fill in the empty settings. At least:
 
 - `RESEND_API_KEY` and `MAIL_FROM` (web). Without them sign-up cannot send the verification email.
+- Brand email (campaigns and journeys): the same `RESEND_API_KEY` in **web and worker**, and `RESEND_WEBHOOK_SECRET` in **ingress** (from the Resend webhook below). Each brand adds and verifies its own sending domain in Settings → Channels → Email.
 - `LEGAL_BUSINESS_NAME`, `LEGAL_CONTACT_EMAIL`, `LEGAL_ADDRESS`, `LEGAL_GRIEVANCE_OFFICER` (web):
   shown on `/privacy`, `/terms` and `/refund-policy`. Have a lawyer read those pages before launch.
 - `PLATFORM_OWNER_EMAILS` (web): your own email. Keep an authenticator app on your phone ready: the console asks you to set up two-step sign-in first. After sign-up, open `https://app.example.com/admin`
@@ -145,12 +146,13 @@ the verification email arrives.
 
 ## 5. Connect the outside services
 
-| Where                         | Set                                                                                                |
-| ----------------------------- | -------------------------------------------------------------------------------------------------- |
-| Meta app → WhatsApp → Webhook | Callback `https://go.example.com/webhooks/whatsapp`, verify token = `META_WEBHOOK_VERIFY_TOKEN`    |
-| Shopify Partner app           | App URL `https://app.example.com/shopify`, redirect `https://app.example.com/api/shopify/callback` |
-| Razorpay                      | Nothing on the server: each store pastes its keys in Settings → Payments                           |
-| Meta, Shopify, Razorpay forms | Privacy `https://app.example.com/privacy`, terms `/terms`, refunds `/refund-policy`                |
+| Where                         | Set                                                                                                                                           |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Meta app → WhatsApp → Webhook | Callback `https://go.example.com/webhooks/whatsapp`, verify token = `META_WEBHOOK_VERIFY_TOKEN`                                               |
+| Shopify Partner app           | App URL `https://app.example.com/shopify`, redirect `https://app.example.com/api/shopify/callback`                                            |
+| Razorpay                      | Nothing on the server: each store pastes its keys in Settings → Payments                                                                      |
+| Resend → Webhooks             | Endpoint `https://go.example.com/webhooks/email/resend`, all `email.*` events; copy the signing secret into `RESEND_WEBHOOK_SECRET` (ingress) |
+| Meta, Shopify, Razorpay forms | Privacy `https://app.example.com/privacy`, terms `/terms`, refunds `/refund-policy`                                                           |
 
 ## 6. Backups (do not skip)
 

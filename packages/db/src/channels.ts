@@ -86,7 +86,7 @@ const toAccount = (r: Row): ChannelAccount => ({
 export async function listChannelAccounts(pool: Pool, actor: Actor): Promise<ChannelAccount[]> {
   assertCan(actor.role, 'channels.read');
   return withWorkspace(pool, { workspaceId: actor.workspaceId, userId: actor.userId, actorType: 'user' }, async (db) => {
-    const r = await db.query<Row>(`select ${COLS} from channel_accounts order by created_at`);
+    const r = await db.query<Row>(`select ${COLS} from channel_accounts where channel = 'whatsapp' order by created_at`);
     return r.rows.map(toAccount);
   });
 }
@@ -100,7 +100,7 @@ export async function activeWhatsAppAccounts(db: Queryable): Promise<ChannelAcco
 export async function addSandboxWhatsApp(pool: Pool, actor: Actor): Promise<ChannelAccount> {
   assertCan(actor.role, 'channels.manage');
   return withWorkspace(pool, { workspaceId: actor.workspaceId, userId: actor.userId, actorType: 'user' }, async (db) => {
-    const existing = await db.query(`select 1 from channel_accounts where provider = 'sandbox'`);
+    const existing = await db.query(`select 1 from channel_accounts where provider = 'sandbox' and channel = 'whatsapp'`);
     if (existing.rowCount) throw new ChannelError('exists', 'This workspace already has a sandbox number.');
     const r = await db.query<Row>(
       `insert into channel_accounts (workspace_id, channel, provider, display_name, status, whatsapp_billing_mode,

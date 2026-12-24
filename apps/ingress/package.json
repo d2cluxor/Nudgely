@@ -11,6 +11,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@nudgely/adapters": "workspace:*",
     "@nudgely/core": "workspace:*",
     "@nudgely/crypto": "workspace:*",
     "@nudgely/db": "workspace:*",

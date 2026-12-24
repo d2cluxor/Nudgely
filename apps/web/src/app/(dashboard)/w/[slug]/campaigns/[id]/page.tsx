@@ -112,9 +112,13 @@ export default async function CampaignPage({
                   scheduledAt: isoToIstLocal(c.scheduledAt),
                   quietHoursOverride: c.quietHoursOverride,
                   linkUrl: c.linkUrl ?? '',
+                  channel: c.channel,
+                  emailTemplateId: c.emailTemplateId ?? '',
                 }}
                 segments={options.segments}
                 templates={options.templates}
+                emailTemplates={options.emailTemplates}
+                emailTemplatesHref={`/w/${slug}/templates/email`}
                 canOverride={membership.role === 'owner' || membership.role === 'admin'}
                 editable
                 quietHours={review ? `${review.quietHours.start}–${review.quietHours.end}` : ''}
@@ -174,7 +178,7 @@ export default async function CampaignPage({
           </section>
         )}
 
-        {c.run ? <Progress run={c.run} /> : null}
+        {c.run ? <Progress run={c.run} email={c.channel === 'email'} /> : null}
         {c.run && results ? (
           <Results results={results} sent={c.run.sent} linkUrl={c.linkUrl} />
         ) : null}
@@ -259,9 +263,13 @@ function ReviewPanel({ review, children }: { review: CampaignReview; children: R
       <dl className="grid grid-cols-[1fr_auto] gap-y-1 text-sm">
         <dt>In the segment</dt>
         <dd className="text-right tabular-nums">{num(review.audience)}</dd>
-        <dt className="pl-3 text-fg-muted">No phone number</dt>
+        <dt className="pl-3 text-fg-muted">
+          {review.channel === 'email' ? 'No email address' : 'No phone number'}
+        </dt>
         <dd className="text-right tabular-nums text-fg-muted">−{num(ex.noPhone)}</dd>
-        <dt className="pl-3 text-fg-muted">No WhatsApp consent</dt>
+        <dt className="pl-3 text-fg-muted">
+          {review.channel === 'email' ? 'No email consent' : 'No WhatsApp consent'}
+        </dt>
         <dd className="text-right tabular-nums text-fg-muted">−{num(ex.noConsent)}</dd>
         <dt className="pl-3 text-fg-muted">Opted out or blocked</dt>
         <dd className="text-right tabular-nums text-fg-muted">−{num(ex.suppressed)}</dd>
@@ -307,13 +315,13 @@ function ReviewPanel({ review, children }: { review: CampaignReview; children: R
   );
 }
 
-function Progress({ run }: { run: RunProgress }) {
+function Progress({ run, email = false }: { run: RunProgress; email?: boolean }) {
   const skipped = Object.values(run.skipped).reduce((a, b) => a + b, 0);
   const pending = run.queued + run.sending;
   const tiles = [
     { label: 'Sent', value: run.sent },
     { label: 'Delivered', value: run.delivered },
-    { label: 'Read', value: run.read },
+    { label: email ? 'Opened' : 'Read', value: run.read },
     { label: 'Failed', value: run.failed },
     { label: 'Skipped', value: skipped },
     { label: run.cancelled ? 'Cancelled' : 'Waiting', value: run.cancelled || pending },

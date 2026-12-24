@@ -13,6 +13,7 @@
     "./rfm": "./src/rfm.ts",
     "./campaigns": "./src/campaigns.ts",
     "./links": "./src/links.ts",
+    "./email": "./src/email.ts",
     "./replies": "./src/replies.ts",
     "./shopify": "./src/shopify.ts",
     "./journeys": "./src/journeys.ts",

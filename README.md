@@ -571,6 +571,18 @@ A new workspace opens at **`/w/<slug>/setup`** (also: Home → _Start guided set
 
 Steps can be skipped and done in any order; progress is worked out from the data, so nothing extra is stored.
 
+## Email (campaigns and journeys)
+
+Brands send email from their own domain through Resend (one platform key; each brand verifies its domain).
+
+- **Settings → Channels → Email:** add a domain (a subdomain like `mail.brand.in` is suggested; Gmail/Yahoo addresses are refused). The page lists the DKIM and SPF records Resend asks for, plus a DMARC record (`p=none` to start), each with copy buttons and a found/not-found mark. The worker checks pending domains every 15 minutes (active ones daily; _Check now_ any time). A domain is **ready** once DKIM and SPF are verified and a DMARC record exists; if a record later disappears it becomes _needs attention_ and owners/admins are notified. Sender name, address and reply-to are editable. The **footer** takes the business address and privacy link shown in every email. With `ENABLE_SANDBOX_CHANNEL=1`, a **test sender** delivers nothing and simulates receipts: addresses whose local part ends in `bounce`, `softbounce` or `complaint` produce those events.
+- **Templates → Email:** a block editor (heading, text, button, image, line, space) with a live desktop/phone preview of exactly what is sent, placeholders such as `{{first_name}}`, `{{shop_name}}`, `{{order_name}}`, four starters (welcome, new launch, cart reminder, order confirmation) and a test send.
+- **Campaigns:** choose _Email_ when creating one. Review counts people without an email address, without email marketing consent, and suppressed; the email gate runs again for every message at send time. Every button and linked image becomes a tracked short link with UTM tags. Marketing email carries a footer unsubscribe link and `List-Unsubscribe` / `List-Unsubscribe-Post` headers (one-click, RFC 8058), as Gmail and Yahoo require.
+- **Journeys:** a `send_email` step (`config.email_template_id`) sends marketing or order email with the same gate (consent by the email's purpose, suppression, caps, quiet hours for marketing) and order details filled in.
+- **Protection:** a new domain **warms up**: 500 marketing emails on the first day, doubling daily for two weeks; the rest of a campaign waits for the next day (India time). If more than 0.2% of the last 7 days' delivered emails were marked as spam (from 500 delivered), marketing email pauses.
+- **Events:** `POST https://<link domain>/webhooks/email/resend` (Svix signature, `RESEND_WEBHOOK_SECRET`). Delivered, opened (shown as _Opened_, unreliable), clicked, failed; a hard bounce suppresses the address, three soft bounces in 30 days suppress it for 30 days, a spam complaint suppresses it and withdraws email marketing consent.
+- **Unsubscribe:** `https://<link domain>/u/<token>` shows a page with one button (link scanners only fetch it, so they never unsubscribe anyone); a `POST` with `List-Unsubscribe=One-Click` from a mail app unsubscribes at once. It takes effect immediately for sending and is written as a consent withdrawal (`source = email_unsubscribe`) within a minute.
+
 ## Getting WhatsApp subscribers (links, QR codes, website button)
 
 Settings → **Get subscribers** (also linked from Audience).

@@ -23,6 +23,18 @@ import {
   type VariableSpec,
   type WorkspaceRole,
 } from '@nudgely/core';
+import {
+  activeEmailSender,
+  campaignTemplateProblems,
+  classifiedEmail,
+  emailGate,
+  emailSendingHealth,
+  emailTemplateRow,
+  nextIstMidnight,
+  prepareEmail,
+  senderHeaders,
+  type EmailSendRequest,
+} from './email';
 import { LIVE_CONTACT, segmentAudienceWhere } from './segments';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 
@@ -34,7 +46,7 @@ import { withWorkspace, type Pool, type Queryable } from './with-workspace';
  * Every message passes the send-time gate (SBR-1) again right before the provider call:
  * consent, suppression, contact still live, channel active, template approved, quiet hours and
  * the frequency cap. Messages that fail it are `skipped` with a reason and never sent.
- * WhatsApp only in P1 of this module; email campaigns arrive with the email channel (F-06).
+ * Email campaigns (F-06) share the snapshot and run model, with their own gate and sender.
  */
 export class CampaignError extends Error {
   constructor(
@@ -146,10 +158,10 @@ function classified(where: string): string {
 }
 
 /** True when the contact already had the most marketing messages allowed in 24 hours or 7 days. */
-const capSql = (contactExpr: string, dayParam: string, weekParam: string, excludeExpr = 'null') =>
+const capSql = (contactExpr: string, dayParam: string, weekParam: string, excludeExpr = 'null', channel: 'whatsapp' | 'email' = 'whatsapp') =>
   `coalesce((select (${dayParam}::int > 0 and count(*) filter (where g.created_at > now() - interval '24 hours') >= ${dayParam}::int)
                  or (${weekParam}::int > 0 and count(*) >= ${weekParam}::int)
-      from messages g where g.contact_id = ${contactExpr} and g.channel = 'whatsapp'
+      from messages g where g.contact_id = ${contactExpr} and g.channel = '${channel}'
       and g.purpose = 'marketing' and g.status in ('sending', 'sent', 'delivered', 'read')
       and g.created_at > now() - interval '7 days' and g.id is distinct from ${excludeExpr}), false)`;
 
@@ -166,6 +178,8 @@ export interface CampaignInput {
   quietHoursOverride: boolean;
   /** Page a tracked-link button opens (https). Empty when the template has no tracked link. */
   linkUrl?: string | null;
+  /** Email campaigns: the email to send. */
+  emailTemplateId?: string | null;
 }
 
 function cleanName(name: string): string {
@@ -182,18 +196,18 @@ async function audit(db: Queryable, actor: Actor, action: string, id: string, af
   );
 }
 
-export async function createCampaign(pool: Pool, actor: Actor, input: { name: string; segmentId?: string | null }): Promise<string> {
+export async function createCampaign(pool: Pool, actor: Actor, input: { name: string; segmentId?: string | null; channel?: 'whatsapp' | 'email' }): Promise<string> {
   assertCan(actor.role, 'campaigns.write');
   const name = cleanName(input.name);
   return withWorkspace(pool, ctx(actor), async (db) => {
     const segmentId = isUuid(input.segmentId) ? input.segmentId : null;
     const r = await db.query<{ id: string }>(
       `insert into campaigns (workspace_id, name, channel, segment_id, created_by)
-       values ($1, $2, 'whatsapp', (select id from segments where id = $3 and archived_at is null), $4) returning id`,
-      [actor.workspaceId, name, segmentId, actor.userId],
+       values ($1, $2, $5::channel_type, (select id from segments where id = $3 and archived_at is null), $4) returning id`,
+      [actor.workspaceId, name, segmentId, actor.userId, input.channel === 'email' ? 'email' : 'whatsapp'],
     );
     const id = r.rows[0]!.id;
-    await audit(db, actor, 'campaign.created', id, { name });
+    await audit(db, actor, 'campaign.created', id, { name, channel: input.channel ?? 'whatsapp' });
     return id;
   });
 }
@@ -220,6 +234,7 @@ export async function updateCampaign(pool: Pool, actor: Actor, id: string, input
     if (c.status !== 'draft') throw new CampaignError('locked', 'Only drafts can be edited. Unschedule it first.');
     const segmentId = isUuid(input.segmentId) ? input.segmentId : null;
     const templateId = isUuid(input.templateId) ? input.templateId : null;
+    const emailTemplateId = isUuid(input.emailTemplateId) ? input.emailTemplateId : null;
     // A marketer may keep an override an admin set, but not add one.
     const override = input.quietHoursOverride && (c.quiet_hours_override || canOverrideQuietHours(actor.role));
     await db.query(
@@ -228,9 +243,10 @@ export async function updateCampaign(pool: Pool, actor: Actor, id: string, input
               template_id = (select id from templates where id = $4 and channel = 'whatsapp'),
               scheduled_at = $5, quiet_hours_override = $6,
               override_confirmed_by = case when $6 then coalesce(override_confirmed_by, $7) end,
-              link_url = $8, updated_at = now()
+              link_url = $8, email_template_id = (select id from email_templates where id = $9 and archived_at is null and campaigns.channel = 'email'),
+              updated_at = now()
         where id = $1`,
-      [id, name, segmentId, templateId, scheduledAt, override, override && canOverrideQuietHours(actor.role) ? actor.userId : null, linkUrl],
+      [id, name, segmentId, templateId, scheduledAt, override, override && canOverrideQuietHours(actor.role) ? actor.userId : null, linkUrl, emailTemplateId],
     );
   });
 }
@@ -240,8 +256,8 @@ export async function duplicateCampaign(pool: Pool, actor: Actor, id: string): P
   if (!isUuid(id)) throw new CampaignError('not_found', 'Campaign not found.');
   return withWorkspace(pool, ctx(actor), async (db) => {
     const r = await db.query<{ id: string; name: string }>(
-      `insert into campaigns (workspace_id, name, channel, segment_id, template_id, link_url, created_by)
-       select workspace_id, left('Copy of ' || name, 100), channel, segment_id, template_id, link_url, $2 from campaigns where id = $1
+      `insert into campaigns (workspace_id, name, channel, segment_id, template_id, link_url, email_template_id, created_by)
+       select workspace_id, left('Copy of ' || name, 100), channel, segment_id, template_id, link_url, email_template_id, $2 from campaigns where id = $1
        returning id, name`,
       [id, actor.userId],
     );
@@ -271,6 +287,9 @@ export async function deleteCampaign(pool: Pool, actor: Actor, id: string): Prom
 // Review (FR-CMP-002) and scheduling
 // ---------------------------------------------------------------------------
 export interface CampaignReview {
+  channel: 'whatsapp' | 'email';
+  /** Email: the email being sent. */
+  emailTemplate?: { id: string; name: string; subject: string } | null;
   audience: number;
   sendable: number;
   excluded: { noPhone: number; noConsent: number; suppressed: number; frequencyCap: number };
@@ -297,13 +316,17 @@ interface CampaignRow {
   quiet_hours_override: boolean;
   channel_account_id: string | null;
   link_url: string | null;
+  channel: 'whatsapp' | 'email';
+  email_template_id: string | null;
 }
 
 async function reviewIn(db: Queryable, c: CampaignRow, now: Date): Promise<CampaignReview & { approved: ApprovedTemplate | null }> {
   const pol = await messagingPolicies(db);
   const problems: string[] = [];
   const warnings: string[] = [];
+  if (c.channel === 'email') return { ...(await reviewEmailIn(db, c, now)), approved: null };
   const out: CampaignReview & { approved: ApprovedTemplate | null } = {
+    channel: 'whatsapp',
     audience: 0,
     sendable: 0,
     excluded: { noPhone: 0, noConsent: 0, suppressed: 0, frequencyCap: 0 },
@@ -400,7 +423,88 @@ async function reviewIn(db: Queryable, c: CampaignRow, now: Date): Promise<Campa
   return out;
 }
 
-const CAMPAIGN_COLS = `id, name, status, segment_id, template_id, scheduled_at, quiet_hours_override, channel_account_id, link_url`;
+/** Review of an email campaign: sender, email, footer, sending health, audience counts. */
+async function reviewEmailIn(db: Queryable, c: CampaignRow, now: Date): Promise<CampaignReview> {
+  const pol = await messagingPolicies(db);
+  const problems: string[] = [];
+  const warnings: string[] = [];
+  const out: CampaignReview = {
+    channel: 'email', emailTemplate: null, audience: 0, sendable: 0,
+    excluded: { noPhone: 0, noConsent: 0, suppressed: 0, frequencyCap: 0 },
+    estimatedCost: null, category: 'marketing', sendAt: null, deferredTo: null, quietHours: pol.quiet,
+    frequencyCap: pol.cap, weeklyCap: pol.weeklyCap, largeSend: false, account: null, problems, warnings,
+  };
+  const sender = await activeEmailSender(db);
+  if (!sender) problems.push('Add a sending domain first (Settings → Channels → Email), or use the test sender.');
+  else out.account = { id: sender.id, name: sender.fromAddress, sandbox: sender.sandbox };
+  if (!c.email_template_id) problems.push('Choose an email.');
+  else {
+    const t = await emailTemplateRow(db, c.email_template_id);
+    if (!t) problems.push('The email was deleted. Choose another.');
+    else {
+      out.emailTemplate = { id: t.id, name: t.name, subject: t.subject };
+      problems.push(...campaignTemplateProblems(t));
+    }
+  }
+  const footer = await db.query<{ address: string | null }>(`select email_footer_address as address from workspace_settings limit 1`);
+  if (!footer.rows[0]?.address?.trim()) {
+    const msg = 'Add your business address for the email footer (Settings → Channels → Email). Inbox providers and Indian e-commerce rules expect it.';
+    if (sender && !sender.sandbox) problems.push(msg);
+    else warnings.push(msg);
+  }
+  let allowance: number | null = null;
+  if (sender) {
+    const h = await emailSendingHealth(db, sender);
+    allowance = h.allowanceToday;
+    if (h.complaints === 'pause') problems.push('Too many people marked your emails as spam this week (over 0.2%). Marketing email is paused: review where this list came from.');
+    else if (h.complaints === 'warn') warnings.push('More people than usual marked your emails as spam this week. Send only to people who recently agreed.');
+  }
+  if (!c.segment_id) problems.push('Choose an audience segment.');
+  else {
+    const params: unknown[] = [];
+    const aud = await segmentAudienceWhere(db, c.segment_id, params);
+    if (!aud) problems.push('The segment was deleted. Choose another.');
+    else {
+      params.push(pol.cap, pol.weeklyCap);
+      const capP = `$${params.length - 1}`;
+      const weekP = `$${params.length}`;
+      const r = await db.query<Record<string, string>>(
+        `${classifiedEmail(aud.where, LIVE_CONTACT)}
+         select count(*) as total,
+                count(*) filter (where skip = 'invalid_recipient') as no_email,
+                count(*) filter (where skip = 'suppressed') as suppressed,
+                count(*) filter (where skip = 'no_consent') as no_consent,
+                count(*) filter (where skip is null and ${capSql('x.id', capP, weekP, 'null', 'email')}) as capped
+           from x`,
+        params,
+      );
+      const n = (k: string) => Number(r.rows[0]?.[k] ?? 0);
+      out.audience = n('total');
+      out.excluded = { noPhone: n('no_email'), noConsent: n('no_consent'), suppressed: n('suppressed'), frequencyCap: n('capped') };
+      out.sendable = out.audience - out.excluded.noPhone - out.excluded.noConsent - out.excluded.suppressed - out.excluded.frequencyCap;
+      if (out.audience === 0) problems.push('The segment is empty.');
+      else if (out.sendable === 0) problems.push('Nobody in this segment can be emailed right now (no email address or no email consent).');
+    }
+  }
+  out.sendAt = c.scheduled_at ?? null;
+  const when = c.scheduled_at ?? now;
+  if (c.scheduled_at && c.scheduled_at.getTime() < now.getTime() - 60_000) problems.push('The send time is in the past. Pick a new time or send now.');
+  if (inQuietHours(when, pol.quiet)) {
+    if (c.quiet_hours_override) warnings.push(`Sends during quiet hours (${pol.quiet.start}–${pol.quiet.end}) — an admin allowed it.`);
+    else {
+      out.deferredTo = nextSendableTime(when, pol.quiet);
+      warnings.push(`That is inside quiet hours (${pol.quiet.start}–${pol.quiet.end}), so sending starts when they end.`);
+    }
+  }
+  if (allowance != null && out.sendable > allowance)
+    warnings.push(
+      `Your sending domain is new, so it warms up: ${allowance.toLocaleString('en-IN')} more marketing emails today, doubling each day. The rest of this send continues automatically over the next days.`,
+    );
+  out.largeSend = out.sendable > CAMPAIGN_LIMITS.largeSend;
+  return out;
+}
+
+const CAMPAIGN_COLS = `id, name, status, segment_id, template_id, scheduled_at, quiet_hours_override, channel_account_id, link_url, channel::text as channel, email_template_id`;
 
 export async function reviewCampaign(pool: Pool, actor: Actor, id: string): Promise<CampaignReview> {
   assertCan(actor.role, 'campaigns.read');
@@ -494,6 +598,7 @@ export async function changeCampaignState(pool: Pool, actor: Actor, id: string, 
 // ---------------------------------------------------------------------------
 export interface CampaignListItem {
   id: string;
+  channel: 'whatsapp' | 'email';
   name: string;
   status: CampaignStatus;
   segmentName: string | null;
@@ -509,18 +614,19 @@ export async function listCampaigns(pool: Pool, actor: Actor): Promise<CampaignL
   return withWorkspace(pool, ctx(actor), async (db) => {
     const r = await db.query<{
       id: string; name: string; status: CampaignStatus; segment_name: string | null; template_name: string | null;
-      scheduled_at: Date | null; sent: number | null; audience: number | null; updated_at: Date;
+      scheduled_at: Date | null; sent: number | null; audience: number | null; updated_at: Date; channel: 'whatsapp' | 'email';
     }>(
-      `select c.id, c.name, c.status, s.name as segment_name, t.name as template_name, c.scheduled_at, c.updated_at,
+      `select c.id, c.name, c.status, c.channel::text as channel, s.name as segment_name, coalesce(t.name, et.name) as template_name, c.scheduled_at, c.updated_at,
               coalesce(r.audience_count, c.estimated_audience) as audience, r.sent_count as sent
          from campaigns c
          left join segments s on s.id = c.segment_id
          left join templates t on t.id = c.template_id
+         left join email_templates et on et.id = c.email_template_id
          left join lateral (select audience_count, sent_count from campaign_runs where campaign_id = c.id order by run_number desc limit 1) r on true
         order by c.updated_at desc limit 200`,
     );
     return r.rows.map((x) => ({
-      id: x.id, name: x.name, status: x.status, segmentName: x.segment_name, templateName: x.template_name,
+      id: x.id, name: x.name, status: x.status, channel: x.channel, segmentName: x.segment_name, templateName: x.template_name,
       scheduledAt: x.scheduled_at, sent: x.sent ?? 0, audience: x.audience, updatedAt: x.updated_at,
     }));
   });
@@ -545,6 +651,8 @@ export interface RunProgress {
 
 export interface CampaignDetail {
   id: string;
+  channel: 'whatsapp' | 'email';
+  emailTemplateId: string | null;
   name: string;
   status: CampaignStatus;
   statusReason: string | null;
@@ -570,12 +678,15 @@ export async function getCampaign(pool: Pool, actor: Actor, id: string): Promise
       id: string; name: string; status: CampaignStatus; status_reason: string | null; segment_id: string | null; segment_name: string | null;
       template_id: string | null; template_name: string | null; scheduled_at: Date | null; quiet_hours_override: boolean; link_url: string | null;
       estimated_audience: number | null; estimated_cost: string | null; created_by: string | null; created_at: Date;
+      channel: 'whatsapp' | 'email'; email_template_id: string | null;
     }>(
-      `select c.id, c.name, c.status, c.status_reason, c.segment_id, s.name as segment_name, c.template_id, t.name as template_name,
+      `select c.id, c.name, c.status, c.status_reason, c.segment_id, s.name as segment_name, c.template_id, coalesce(t.name, et.name) as template_name,
+              c.channel::text as channel, c.email_template_id,
               c.scheduled_at, c.quiet_hours_override, c.link_url, c.estimated_audience, c.estimated_cost, u.email::text as created_by, c.created_at
          from campaigns c
          left join segments s on s.id = c.segment_id
          left join templates t on t.id = c.template_id
+         left join email_templates et on et.id = c.email_template_id
          left join users u on u.id = c.created_by
         where c.id = $1`,
       [id],
@@ -613,7 +724,7 @@ export async function getCampaign(pool: Pool, actor: Actor, id: string): Promise
       }
     }
     return {
-      id: c.id, name: c.name, status: c.status, statusReason: c.status_reason, segmentId: c.segment_id, segmentName: c.segment_name,
+      id: c.id, channel: c.channel, emailTemplateId: c.email_template_id, name: c.name, status: c.status, statusReason: c.status_reason, segmentId: c.segment_id, segmentName: c.segment_name,
       templateId: c.template_id, templateName: c.template_name, scheduledAt: c.scheduled_at, quietHoursOverride: c.quiet_hours_override, linkUrl: c.link_url,
       estimatedAudience: c.estimated_audience, estimatedCost: c.estimated_cost === null ? null : Number(c.estimated_cost),
       createdBy: c.created_by, createdAt: c.created_at, run: progress,
@@ -625,6 +736,7 @@ export async function getCampaign(pool: Pool, actor: Actor, id: string): Promise
 export async function campaignOptions(pool: Pool, actor: Actor): Promise<{
   templates: Array<{ id: string; name: string; language: string; category: string; status: string; sendable: boolean }>;
   segments: Array<{ id: string; name: string; memberCount: number; kind: string }>;
+  emailTemplates: Array<{ id: string; name: string; subject: string; purpose: string }>;
 }> {
   assertCan(actor.role, 'campaigns.read');
   return withWorkspace(pool, ctx(actor), async (db) => {
@@ -636,7 +748,10 @@ export async function campaignOptions(pool: Pool, actor: Actor): Promise<{
     const s = await db.query<{ id: string; name: string; member_count: number; kind: string }>(
       `select id, name, member_count, kind::text as kind from segments where archived_at is null order by name`,
     );
-    return { templates: t.rows, segments: s.rows.map((x) => ({ id: x.id, name: x.name, memberCount: x.member_count, kind: x.kind })) };
+    const e = await db.query<{ id: string; name: string; subject: string; purpose: string }>(
+      `select id, name, subject, purpose::text as purpose from email_templates where archived_at is null order by (purpose = 'marketing') desc, name`,
+    );
+    return { templates: t.rows, segments: s.rows.map((x) => ({ id: x.id, name: x.name, memberCount: x.member_count, kind: x.kind })), emailTemplates: e.rows };
   });
 }
 
@@ -672,6 +787,7 @@ export async function startCampaign(pool: Pool, workspaceId: string, campaignId:
       await db.query(`update campaigns set scheduled_at = $2, updated_at = now() where id = $1`, [campaignId, review.deferredTo]);
       return null;
     }
+    if (c.channel === 'email') return startEmailRun(db, workspaceId, c, review);
     const approved = review.approved!;
     const run = await db.query<{ id: string }>(
       `insert into campaign_runs (workspace_id, campaign_id, run_number, status, started_at)
@@ -712,6 +828,48 @@ export async function startCampaign(pool: Pool, workspaceId: string, campaignId:
     else await finishCampaign(db, campaignId, 'completed', queued + skipped ? 'Nobody in the audience could be messaged at send time.' : 'The segment was empty at send time.');
     return queued ? runId : null;
   });
+}
+
+/** The email campaign snapshot: one message per contact, classified by the email gate. */
+async function startEmailRun(db: Queryable, workspaceId: string, c: CampaignRow, review: CampaignReview): Promise<string | null> {
+  const run = await db.query<{ id: string }>(
+    `insert into campaign_runs (workspace_id, campaign_id, run_number, status, started_at)
+     values ($1, $2, coalesce((select max(run_number) from campaign_runs where campaign_id = $2), 0) + 1, 'snapshotting', now())
+     returning id`,
+    [workspaceId, c.id],
+  );
+  const runId = run.rows[0]!.id;
+  const params: unknown[] = [];
+  const aud = (await segmentAudienceWhere(db, c.segment_id!, params))!;
+  params.push(workspaceId, review.account!.id, c.email_template_id, c.id, runId);
+  const p = (k: number) => `$${params.length - 5 + k}`;
+  const ins = await db.query<{ queued: number; skipped: number }>(
+    `${classifiedEmail(aud.where, LIVE_CONTACT)},
+     ins as (
+       insert into messages (workspace_id, channel, channel_account_id, contact_id, to_address, purpose, email_template_id,
+                             campaign_id, campaign_run_id, idempotency_key, status, skip_reason)
+       select ${p(1)}::uuid, 'email', ${p(2)}::uuid, x.id, x.email, 'marketing', ${p(3)}::uuid, ${p(4)}::uuid, ${p(5)}::uuid,
+              'campaign:' || ${p(5)}::uuid::text || ':' || x.id::text,
+              case when x.skip is null then 'queued' else 'skipped' end::message_status, x.skip
+         from x
+       returning status, id, created_at, skip_reason
+     ),
+     ev as (
+       insert into message_events (workspace_id, occurred_at, message_id, message_created_at, event_type, skip_reason)
+       select ${p(1)}::uuid, now(), id, created_at, case when status = 'skipped' then 'skipped' else 'queued' end::message_event_type, skip_reason from ins
+     )
+     select count(*) filter (where status = 'queued')::int as queued, count(*) filter (where status = 'skipped')::int as skipped from ins`,
+    params,
+  );
+  const { queued, skipped } = ins.rows[0]!;
+  await db.query(
+    `update campaign_runs set status = $2, audience_count = $3, queued_count = $4, suppressed_count = $5,
+            finished_at = case when $2 = 'completed' then now() end where id = $1`,
+    [runId, queued ? 'sending' : 'completed', queued + skipped, queued, skipped],
+  );
+  if (queued) await finishCampaign(db, c.id, 'running', null);
+  else await finishCampaign(db, c.id, 'completed', queued + skipped ? 'Nobody in the audience could be emailed at send time.' : 'The segment was empty at send time.');
+  return queued ? runId : null;
 }
 
 export interface SendRequest {
@@ -891,6 +1049,17 @@ export async function sendRunBatch(
     }
   }
 
+  return recordBatch(pool, workspaceId, runId, outcomes, { skipped: claim.skipped, provider: claim.provider, campaignId: claim.campaignId });
+}
+
+/** Records a batch's provider outcomes (sent, failed, back to the queue to retry) and closes the run when done. */
+async function recordBatch(
+  pool: Pool,
+  workspaceId: string,
+  runId: string,
+  outcomes: Array<{ id: string; out: SendOutcome }>,
+  claim: { skipped: number; provider: string; campaignId: string },
+): Promise<BatchResult> {
   return withWorkspace(pool, sys(workspaceId), async (db) => {
     let sent = 0;
     let failed = 0;
@@ -944,6 +1113,133 @@ export async function sendRunBatch(
     if (retryAfter) return { state: 'deferred', ...base, deferUntil: new Date(Date.now() + retryAfter) };
     return { state: 'continue', ...base };
   });
+}
+
+/** Which channel a run sends on (the worker picks the sender). */
+export async function campaignRunChannel(pool: Pool, workspaceId: string, runId: string): Promise<'whatsapp' | 'email' | null> {
+  if (!isUuid(runId)) return null;
+  return withWorkspace(pool, sys(workspaceId), async (db) => {
+    const r = await db.query<{ channel: 'whatsapp' | 'email' }>(
+      `select c.channel::text as channel from campaign_runs r join campaigns c on c.id = r.campaign_id where r.id = $1`,
+      [runId],
+    );
+    return r.rows[0]?.channel ?? null;
+  });
+}
+
+export interface EmailBatchResult extends BatchResult {
+  /** Sent through the test sender: the worker records simulated receipts for these. */
+  sandboxSent?: Array<{ providerMessageId: string; messageId: string; to: string; sentAt: Date }>;
+}
+
+/**
+ * One batch of an email run: like sendRunBatch, plus the warm-up allowance of a new domain
+ * (the rest waits for tomorrow) and the complaint-rate pause (doc 07 §5.6).
+ */
+export async function sendEmailRunBatch(
+  pool: Pool,
+  workspaceId: string,
+  runId: string,
+  send: (req: EmailSendRequest) => Promise<SendOutcome>,
+  opts: { limit?: number; linkBase?: string } = {},
+): Promise<EmailBatchResult> {
+  const linkBase = (opts.linkBase ?? process.env.LINK_BASE_URL ?? 'https://go.nudgely.app').replace(/\/+$/, '');
+  let limit = Math.min(Math.max(opts.limit ?? 50, 1), 500);
+  const empty = { sent: 0, failed: 0, skipped: 0, remaining: 0 };
+  if (!isUuid(runId)) return { state: 'stopped', ...empty };
+
+  const claim = await withWorkspace(pool, sys(workspaceId), async (db) => {
+    const r = await db.query<{ campaign_id: string; run_status: string; status: CampaignStatus; quiet_hours_override: boolean; email_template_id: string | null; name: string }>(
+      `select r.campaign_id, r.status as run_status, c.status, c.quiet_hours_override, c.email_template_id, c.name
+         from campaign_runs r join campaigns c on c.id = r.campaign_id where r.id = $1 for update of r`,
+      [runId],
+    );
+    const run = r.rows[0];
+    if (!run || run.run_status !== 'sending' || run.status !== 'running') return { stop: true as const };
+    await db.query(
+      `update messages set status = 'failed', error_code = 'outcome_unknown', failed_at = now(), updated_at = now()
+        where campaign_run_id = $1 and status = 'sending' and updated_at < now() - make_interval(mins => $2)`,
+      [runId, STALE_SENDING_MINUTES],
+    );
+    const ws = await db.query<{ status: string }>(`select status::text from workspaces where id = $1`, [workspaceId]);
+    if (ws.rows[0]?.status === 'suspended' || ws.rows[0]?.status === 'closed') {
+      await finishCampaign(db, run.campaign_id, 'paused', 'This account is suspended, so nothing is sent. Contact Nudgely support.');
+      return { stop: true as const };
+    }
+    const sender = await activeEmailSender(db);
+    if (!sender) {
+      await finishCampaign(db, run.campaign_id, 'paused', 'The sending domain is not verified any more. Fix its DNS records (Settings → Channels → Email), then resume.');
+      return { stop: true as const };
+    }
+    const tpl = run.email_template_id ? await emailTemplateRow(db, run.email_template_id) : null;
+    if (!tpl) {
+      await finishCampaign(db, run.campaign_id, 'failed', 'The email was deleted during the send; the rest was not sent.');
+      return { stop: true as const };
+    }
+    const health = await emailSendingHealth(db, sender);
+    if (health.complaints === 'pause') {
+      await finishCampaign(db, run.campaign_id, 'paused', 'Paused: too many people marked your emails as spam this week (over 0.2%). Review where this list came from before resuming.');
+      return { stop: true as const };
+    }
+    const pol = await messagingPolicies(db);
+    const now = new Date();
+    if (!run.quiet_hours_override && inQuietHours(now, pol.quiet)) return { defer: nextSendableTime(now, pol.quiet), campaignId: run.campaign_id };
+    if (health.allowanceToday === 0) return { defer: nextIstMidnight(now), campaignId: run.campaign_id };
+    if (health.allowanceToday != null) limit = Math.min(limit, health.allowanceToday);
+    const claimed = await db.query<{ id: string; contact_id: string | null; to_address: string | null }>(
+      `with c as (
+         select workspace_id, id, created_at from messages where campaign_run_id = $1 and status = 'queued'
+          order by id limit $2 for update skip locked)
+       update messages m set status = 'sending', updated_at = now()
+         from c where m.workspace_id = c.workspace_id and m.id = c.id and m.created_at = c.created_at
+       returning m.id, m.contact_id, m.to_address`,
+      [runId, limit],
+    );
+    let skipped = 0;
+    const todo: EmailSendRequest[] = [];
+    for (const m of claimed.rows) {
+      const g = m.contact_id ? await emailGate(db, m.contact_id, 'marketing', { cap: pol.cap, weeklyCap: pol.weeklyCap, excludeMessageId: m.id }) : null;
+      const reason = !g ? 'invalid_recipient' : g.reason ?? (g.email?.toLowerCase() !== m.to_address?.toLowerCase() ? 'invalid_recipient' : null);
+      if (reason) {
+        await db.query(
+          `with u as (update messages set status = 'skipped', skip_reason = $2, updated_at = now() where id = $1 returning id, created_at)
+           insert into message_events (workspace_id, occurred_at, message_id, message_created_at, event_type, skip_reason)
+           select $3, now(), id, created_at, 'skipped', $2 from u`,
+          [m.id, reason, workspaceId],
+        );
+        skipped++;
+        continue;
+      }
+      const rendered = await prepareEmail(db, workspaceId, { id: m.id, contactId: m.contact_id!, to: m.to_address! }, tpl, { first_name: g!.firstName }, {
+        linkBase,
+        utm: { medium: 'nudgely_campaign', campaign: utmSlug(run.name), id: runId.slice(-12) },
+      });
+      todo.push({
+        messageId: m.id, accountId: sender.id, provider: sender.provider, ...senderHeaders(sender), to: m.to_address!,
+        subject: rendered.subject, html: rendered.html, text: rendered.text, headers: rendered.headers,
+      });
+    }
+    return { todo, skipped, provider: sender.provider, campaignId: run.campaign_id };
+  });
+
+  if ('stop' in claim) return { state: 'stopped', ...empty };
+  if ('defer' in claim) return { state: 'deferred', ...empty, deferUntil: claim.defer, campaignId: claim.campaignId };
+
+  const outcomes: Array<{ id: string; out: SendOutcome }> = [];
+  for (const req of claim.todo) {
+    try {
+      outcomes.push({ id: req.messageId, out: await send(req) });
+    } catch (err) {
+      outcomes.push({ id: req.messageId, out: { ok: false, errorKind: 'unknown', errorCode: String((err as Error)?.message ?? err).slice(0, 60) } });
+    }
+  }
+  const res: EmailBatchResult = await recordBatch(pool, workspaceId, runId, outcomes, { skipped: claim.skipped, provider: claim.provider, campaignId: claim.campaignId });
+  if (claim.provider === 'sandbox' && res.sentIds?.length) {
+    const byProvider = new Map(outcomes.filter((o) => o.out.ok).map((o) => [o.out.providerMessageId!, o.id]));
+    const to = new Map(claim.todo.map((t) => [t.messageId, t.to]));
+    res.sandboxSent = res.sentIds.map((x) => ({ ...x, messageId: byProvider.get(x.providerMessageId) ?? '', to: to.get(byProvider.get(x.providerMessageId) ?? '') ?? '' }));
+  }
+  return res;
 }
 
 const ORDER: Record<string, number> = { queued: 0, sending: 1, sent: 2, delivered: 3, read: 4 };

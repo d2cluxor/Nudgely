@@ -84,6 +84,34 @@ export function NewCampaignForm({
   const [state, formAction, pending] = useActionState(action, {});
   return (
     <form action={formAction} className="grid gap-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+      <fieldset className="sm:col-span-3">
+        <legend className="text-sm font-medium">Channel</legend>
+        <div className="mt-1 flex flex-wrap gap-2">
+          {(
+            [
+              ['whatsapp', 'WhatsApp', 'Approved template, highest open rates'],
+              ['email', 'Email', 'Your own design, no per-message fee'],
+            ] as const
+          ).map(([value, label, hint], i) => (
+            <label
+              key={value}
+              className="flex min-h-11 cursor-pointer items-center gap-2 rounded-md border border-border bg-bg px-3 py-2 text-sm has-[:checked]:border-primary has-[:checked]:bg-surface-2"
+            >
+              <input
+                type="radio"
+                name="channel"
+                value={value}
+                defaultChecked={i === 0}
+                data-testid={`channel-${value}`}
+              />
+              <span>
+                <span className="font-medium">{label}</span>
+                <span className="block text-xs text-fg-muted">{hint}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
       <div>
         <label htmlFor="name" className="block text-sm font-medium">
           Campaign name
@@ -115,6 +143,15 @@ export interface EditorInitial {
   scheduledAt: string;
   quietHoursOverride: boolean;
   linkUrl: string;
+  channel?: 'whatsapp' | 'email';
+  emailTemplateId?: string;
+}
+
+export interface EmailTemplateOption {
+  id: string;
+  name: string;
+  subject: string;
+  purpose: string;
 }
 
 export function CampaignEditor({
@@ -125,11 +162,15 @@ export function CampaignEditor({
   canOverride,
   editable,
   quietHours,
+  emailTemplates = [],
+  emailTemplatesHref,
 }: {
   action: Action;
   initial: EditorInitial;
   segments: SegmentOption[];
   templates: TemplateOption[];
+  emailTemplates?: EmailTemplateOption[];
+  emailTemplatesHref?: string;
   canOverride: boolean;
   editable: boolean;
   quietHours: string;
@@ -137,6 +178,7 @@ export function CampaignEditor({
   const [state, formAction, pending] = useActionState(action, {});
   const v = state.values;
   const [sendAt, setSendAt] = useState<'now' | 'later'>(initial.sendAt);
+  const isEmail = initial.channel === 'email';
   const sendable = templates.filter((t) => t.sendable);
   const waiting = templates.filter((t) => !t.sendable);
   return (
@@ -161,60 +203,97 @@ export function CampaignEditor({
           defaultValue={v?.segmentId ?? initial.segmentId}
           disabled={!editable}
         />
-        <div>
-          <label htmlFor="templateId" className="block text-sm font-medium">
-            WhatsApp template
-          </label>
-          <select
-            id="templateId"
-            name="templateId"
-            disabled={!editable}
-            defaultValue={v?.templateId ?? initial.templateId}
-            aria-describedby="templateId-hint"
-            className={inputCls}
-          >
-            <option value="">Choose a template…</option>
-            {sendable.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name} ({t.language}, {t.category})
-              </option>
-            ))}
-            {waiting.length ? (
-              <optgroup label="Not approved yet">
-                {waiting.map((t) => (
-                  <option key={t.id} value={t.id} disabled>
-                    {t.name} ({t.language})
+        {isEmail ? (
+          <div>
+            <label htmlFor="emailTemplateId" className="block text-sm font-medium">
+              Email
+            </label>
+            <select
+              id="emailTemplateId"
+              name="emailTemplateId"
+              disabled={!editable}
+              defaultValue={v?.emailTemplateId ?? initial.emailTemplateId ?? ''}
+              aria-describedby="emailTemplateId-hint"
+              className={inputCls}
+            >
+              <option value="">Choose an email…</option>
+              {emailTemplates
+                .filter((t) => t.purpose === 'marketing')
+                .map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} — {t.subject}
                   </option>
                 ))}
-              </optgroup>
-            ) : null}
-          </select>
-          <p id="templateId-hint" className="mt-1 text-xs text-fg-muted">
-            Only templates WhatsApp has approved can be sent.
+            </select>
+            <p id="emailTemplateId-hint" className="mt-1 text-xs text-fg-muted">
+              Marketing emails only.{' '}
+              {emailTemplatesHref ? (
+                <a href={emailTemplatesHref} className="text-primary underline">
+                  Design an email
+                </a>
+              ) : null}
+              . Every link is tracked and every email has an unsubscribe link.
+            </p>
+          </div>
+        ) : (
+          <div>
+            <label htmlFor="templateId" className="block text-sm font-medium">
+              WhatsApp template
+            </label>
+            <select
+              id="templateId"
+              name="templateId"
+              disabled={!editable}
+              defaultValue={v?.templateId ?? initial.templateId}
+              aria-describedby="templateId-hint"
+              className={inputCls}
+            >
+              <option value="">Choose a template…</option>
+              {sendable.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name} ({t.language}, {t.category})
+                </option>
+              ))}
+              {waiting.length ? (
+                <optgroup label="Not approved yet">
+                  {waiting.map((t) => (
+                    <option key={t.id} value={t.id} disabled>
+                      {t.name} ({t.language})
+                    </option>
+                  ))}
+                </optgroup>
+              ) : null}
+            </select>
+            <p id="templateId-hint" className="mt-1 text-xs text-fg-muted">
+              Only templates WhatsApp has approved can be sent.
+            </p>
+          </div>
+        )}
+      </div>
+      {isEmail ? null : (
+        <div>
+          <label htmlFor="linkUrl" className="block text-sm font-medium">
+            Link opens{' '}
+            <span className="font-normal text-fg-muted">(for a tracked-link button)</span>
+          </label>
+          <input
+            id="linkUrl"
+            name="linkUrl"
+            type="url"
+            inputMode="url"
+            maxLength={2000}
+            placeholder="https://yourstore.in/collections/diwali"
+            disabled={!editable}
+            defaultValue={v?.linkUrl ?? initial.linkUrl}
+            aria-describedby="linkUrl-hint"
+            className={inputCls}
+          />
+          <p id="linkUrl-hint" className="mt-1 text-xs text-fg-muted">
+            Each person gets their own short link to this page, with UTM tags, so clicks and orders
+            can be counted. Leave empty if the template has no tracked link.
           </p>
         </div>
-      </div>
-      <div>
-        <label htmlFor="linkUrl" className="block text-sm font-medium">
-          Link opens <span className="font-normal text-fg-muted">(for a tracked-link button)</span>
-        </label>
-        <input
-          id="linkUrl"
-          name="linkUrl"
-          type="url"
-          inputMode="url"
-          maxLength={2000}
-          placeholder="https://yourstore.in/collections/diwali"
-          disabled={!editable}
-          defaultValue={v?.linkUrl ?? initial.linkUrl}
-          aria-describedby="linkUrl-hint"
-          className={inputCls}
-        />
-        <p id="linkUrl-hint" className="mt-1 text-xs text-fg-muted">
-          Each person gets their own short link to this page, with UTM tags, so clicks and orders
-          can be counted. Leave empty if the template has no tracked link.
-        </p>
-      </div>
+      )}
       <fieldset>
         <legend className="text-sm font-medium">When</legend>
         <div className="mt-1 flex flex-wrap items-center gap-4">

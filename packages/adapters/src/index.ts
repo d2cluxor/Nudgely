@@ -71,3 +71,48 @@ export function aiResponder(): AiResponder {
   return new DemoResponder();
 }
 export { RazorpayProvider, razorpayProvider, toPaise, type RazorpayOptions } from './razorpay';
+
+import type { EmailProvider } from '@nudgely/core/ports';
+import { ResendEmailProvider } from './resend-email';
+import { SandboxEmailProvider } from './sandbox-email';
+export {
+  ResendEmailProvider,
+  parseResendEvent,
+  resendRoute,
+  signSvix,
+  verifySvix,
+  type ResendOptions,
+} from './resend-email';
+export { SandboxEmailProvider } from './sandbox-email';
+
+const sandboxEmail = new SandboxEmailProvider();
+let resend: ResendEmailProvider | undefined;
+
+/** Whether real email can be sent from this server (RESEND_API_KEY set). */
+export function resendConfigured(): boolean {
+  return Boolean(process.env.RESEND_API_KEY);
+}
+
+/** Email provider for a sender's `provider` column: `sandbox` or `resend`. */
+export function emailProviderFor(provider: string): EmailProvider {
+  if (provider === 'sandbox') return sandboxEmail;
+  if (provider === 'resend' && process.env.RESEND_API_KEY) {
+    resend ??= new ResendEmailProvider({
+      apiKey: process.env.RESEND_API_KEY,
+      webhookSecret: process.env.RESEND_WEBHOOK_SECRET || undefined,
+      baseUrl: process.env.RESEND_BASE_URL || undefined,
+    });
+    return resend;
+  }
+  throw new ProviderError('provider_unavailable', false, `adapter_missing:${provider}`);
+}
+
+/** Context for email calls: the platform key is held by the adapter, so no per-brand secret. */
+export function emailContext(workspaceId: string, channelAccountId: string): AdapterContext {
+  return {
+    workspaceId,
+    channelAccountId,
+    requestId: randomUUID(),
+    credentials: { use: () => Promise.reject(new Error('email uses the platform key')) },
+  };
+}

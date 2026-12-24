@@ -13,7 +13,9 @@ import {
   type Pool,
   type WhatsAppSendAccount,
   activeCampaignRuns,
+  campaignRunChannel,
   dueCampaigns,
+  sendEmailRunBatch,
   recordMessageStatus,
   sendRunBatch,
   startCampaign,
@@ -26,6 +28,7 @@ import { defineTask, uuidPayload, type ScheduleDef } from '../task';
 /** How long one campaign-send run keeps sending before handing back to the sweep. */
 export const SEND_SLICE_MS = 50_000;
 const BATCH = 50;
+const EMAIL_MPS = 8;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -145,6 +148,41 @@ export const campaignSend = defineTask<{ workspaceId: string; runId: string }>({
   parse: uuidPayload('workspaceId', 'runId'),
   async run(p, { pool, log, services }) {
     const started = Date.now();
+    if ((await campaignRunChannel(pool, p.workspaceId, p.runId)) === 'email') {
+      const { emailSend, sandboxEmailReceipts } = await import('./email');
+      const sendEmail = emailSend(p.workspaceId, pool);
+      const totals = { sent: 0, failed: 0, skipped: 0 };
+      let last = '';
+      while (Date.now() - started < SEND_SLICE_MS) {
+        const batchStart = Date.now();
+        const b = await sendEmailRunBatch(pool, p.workspaceId, p.runId, sendEmail, {
+          limit: BATCH,
+        });
+        totals.sent += b.sent;
+        totals.failed += b.failed;
+        totals.skipped += b.skipped;
+        last = b.state;
+        if (b.sandboxSent?.length)
+          await sandboxEmailReceipts(
+            pool,
+            p.workspaceId,
+            b.sandboxSent.map((x) => ({ ...x, provider: 'sandbox' })),
+          );
+        if (b.state !== 'continue') break;
+        // Resend allows 10 requests a second per account; stay well under it.
+        const wait =
+          Math.ceil(((b.sent + b.failed) / EMAIL_MPS) * 1000) - (Date.now() - batchStart);
+        if (wait > 0) await sleep(wait);
+      }
+      log('info', 'email campaign batch slice', {
+        workspaceId: p.workspaceId,
+        runId: p.runId,
+        state: last,
+        ...totals,
+        ms: Date.now() - started,
+      });
+      return;
+    }
     const send = providerSend(p.workspaceId, { pool, vault: services.vault });
     const totals = { sent: 0, failed: 0, skipped: 0 };
     let last = '';

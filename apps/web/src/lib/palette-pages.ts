@@ -65,6 +65,13 @@ const PAGES: PalettePage[] = [
   },
   {
     group: 'Go to',
+    label: 'Email templates',
+    path: '/templates/email',
+    keywords: 'email design newsletter',
+    perms: ['templates.read'],
+  },
+  {
+    group: 'Go to',
     label: 'Template library',
     path: '/templates/library',
     keywords: 'ready made premade examples festive diwali offers',

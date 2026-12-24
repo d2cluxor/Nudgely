@@ -43,7 +43,7 @@ export default async function CampaignsPage({ params }: { params: Promise<{ slug
       <TopBar title="Campaigns" />
       <main className="max-w-6xl space-y-6 p-4 lg:p-6">
         <p className="text-sm text-fg-muted">
-          One-time WhatsApp broadcasts to a segment. Consent, opt-outs, quiet hours and the
+          One-time WhatsApp or email broadcasts to a segment. Consent, opt-outs, quiet hours and the
           frequency cap are checked again for every message at send time.
         </p>
         {options ? (
@@ -98,7 +98,10 @@ export default async function CampaignsPage({ params }: { params: Promise<{ slug
                       {c.name}
                     </Link>
                     {c.templateName ? (
-                      <p className="text-xs text-fg-muted">{c.templateName}</p>
+                      <p className="text-xs text-fg-muted">
+                        {c.channel === 'email' ? 'Email · ' : ''}
+                        {c.templateName}
+                      </p>
                     ) : null}
                   </td>
                   <td className="py-2 pr-4">
