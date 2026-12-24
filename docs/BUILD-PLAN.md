@@ -29,6 +29,61 @@ Built and tested, running on the sandbox WhatsApp number and the test store:
 - Full audit of what is left: `docs/research/audit-2026-12-22.md`
 - Competitor research and prioritised gap list (32 items): `docs/research/competitor-gaps-2026-12-22.md`
 
+## Plan after the competitor research (24 December 2026)
+
+Every gap from the audit (`docs/research/audit-2026-12-22.md`) and the competitor research
+(`docs/research/competitor-gaps-2026-12-22.md`), in one order. Effort: S = up to a week,
+M = 2–4 weeks, L = more than a month. Work that needs no outside account comes first in each phase,
+so nothing waits on paperwork.
+
+### Phase A: before the first paying brand (now to February 2027)
+
+| #   | Gap                                                                                                                                                                                                            | Effort | Needs an account                       | Status |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | -------------------------------------- | ------ |
+| A1  | **Meta 2026 rules**: rupee-billing check per WhatsApp account (stops 1 Jan 2027), reply costs from status webhooks with 1,000 free service messages per number, contacts that arrive with a BSUID and no phone | S      | No                                     | Next   |
+| A2  | **Two-step sign-in** (authenticator app) for the platform console, offered to brand owners                                                                                                                     | S      | No                                     |        |
+| A3  | **Tap-to-choose messages and chatbot menu**: reply buttons, lists, link buttons in the inbox, AI replies and journeys                                                                                          | M      | No                                     |        |
+| A4  | **Photos, PDFs and voice notes in the inbox**, received and sent                                                                                                                                               | M      | No                                     |        |
+| A5  | **Opt-in tools**: wa.me link and QR code generator, website chat widget, pop-up                                                                                                                                | S–M    | No                                     |        |
+| A6  | **Onboarding wizard**: store → WhatsApp number → first playbook, with live Meta status                                                                                                                         | M      | No                                     |        |
+| A7  | **Marketing email** (build step 6)                                                                                                                                                                             | L      | Resend + domain                        |        |
+| A8  | **Billing and wallet** (build step 8), with Meta's fee, our fee and GST shown on separate lines                                                                                                                | L      | Razorpay; Shopify Partner              |        |
+| A9  | **Embedded Signup v4 and coexistence** (WhatsApp Business app and API on the same number)                                                                                                                      | M      | Meta Tech Provider (owner applies now) |        |
+
+### Phase B: January to March 2027
+
+| #   | Gap                                                                                                             | Effort | Needs an account    |
+| --- | --------------------------------------------------------------------------------------------------------------- | ------ | ------------------- |
+| B1  | **Marketing Messages API** send path (required for new accounts from 13 April 2027)                             | M      | Meta app            |
+| B2  | **Click-to-WhatsApp ads**: store the ad click, send purchases back to Meta (Conversions API), ad revenue report | M      | Meta app + dataset  |
+| B3  | **Team inbox**: auto-assignment, saved replies, internal notes, SLA timers, agent report                        | M      | No                  |
+| B4  | **Catalog and product messages**; carousel, limited-time-offer and coupon templates                             | M–L    | Meta app            |
+| B5  | **Public REST API** with key management and OpenAPI docs (build step 7)                                         | M      | No                  |
+| B6  | **New journeys**: back in stock, price drop, birthday                                                           | M      | Shopify Partner app |
+| B7  | **Campaigns**: A/B tests, recurring and drip, send to a CSV                                                     | M      | No                  |
+| B8  | **WhatsApp Flows** (in-chat forms): static first, then dynamic with an encrypted endpoint per brand             | M / L  | Meta app            |
+| B9  | **Pay inside WhatsApp**: payment-link templates, then "review and pay" order messages with Razorpay or UPI      | S → M  | Razorpay; Meta      |
+| B10 | **Phone-friendly inbox** (installable web app with notifications)                                               | M      | No                  |
+| B11 | **Visual journey editor** (build step 9)                                                                        | L      | No                  |
+
+### Phase C: April 2027 onward
+
+| #   | Gap                                                                                      | Effort |
+| --- | ---------------------------------------------------------------------------------------- | ------ |
+| C1  | Instagram DMs and comment-to-DM                                                          | L      |
+| C2  | SMS fallback with DLT templates, then RCS                                                | M + M  |
+| C3  | Agency and partner program: many brands per agency, own markup, commissions, white label | M–L    |
+| C4  | Loyalty: Nector integration first                                                        | S      |
+| C5  | Integrations: Shiprocket delivery issues, GoKwik/Shopflo, Judge.me, Gorgias/Freshdesk    | S each |
+| C6  | Predicted lifetime value, churn risk and next order date                                 | M      |
+| C7  | Address check and RTO risk score for COD orders                                          | M      |
+| C8  | WhatsApp calling in the inbox                                                            | L      |
+| C9  | AI marketing agent that drafts campaigns and journeys                                    | M      |
+| C10 | Native phone apps; ISO 27001 / SOC 2                                                     | L      |
+
+The older tables below stay for history: steps 6–10 and 13–18 are now inside phases A and B, and
+step 11 (admin console) is mostly done as the platform console at `/admin`.
+
 ## Defaults chosen for the open questions
 
 These keep the work moving. Each one can be changed later, and the code keeps every choice in one
@@ -58,7 +113,7 @@ here. They only go live once the account's keys are added in settings.
 | 8   | **Billing and wallet**                | Plans and trial limits, Razorpay subscriptions, Shopify Billing, wallet ledger and holds, message charges, GST invoices, dunning, pricing page                                                                           | Razorpay; Shopify Partner  |
 | 9   | **Visual journey editor**             | Canvas to view and edit journeys (React Flow), validation on the canvas, publish as a new version                                                                                                                        | No                         |
 | 10  | **Onboarding wizard**                 | First-run steps: store, WhatsApp number, first playbook                                                                                                                                                                  | No                         |
-| 11  | **Admin console**                     | Staff login, workspace search, trial extension, credits, feature flags, audited impersonation                                                                                                                            | No                         |
+| 11  | 🟡 **Admin console**                  | Staff login, workspace search, trial extension, credits, feature flags, audited impersonation                                                                                                                            | No                         |
 | 12  | **Hardening**                         | Rate limits, error tracking, uptime checks, backups and a restore drill, load test, security review fixes                                                                                                                | No                         |
 
 ## Found by the December 2026 research (after the steps above)
