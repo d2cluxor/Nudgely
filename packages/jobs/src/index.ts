@@ -50,7 +50,12 @@ import {
 } from './tasks/shopify';
 import { shopifyStoreSync, shopifyStoresSweep } from './tasks/shopify-app';
 import { aiReplies, aiRepliesSweep } from './tasks/ai';
-import { paymentLinksSweep, paymentLinksWork } from './tasks/payments';
+import {
+  paymentLinksSweep,
+  paymentLinksWork,
+  waPaymentsSweep,
+  waPaymentsWork,
+} from './tasks/payments';
 import { mediaDownload, mediaSweep } from './tasks/media';
 import {
   emailDomainCheck,
@@ -83,6 +88,7 @@ export const ALL_TASKS: AnyTask[] = [
   shopifyStoreSync,
   aiReplies,
   paymentLinksWork,
+  waPaymentsWork,
   mediaDownload,
   emailEventsProcess,
   emailDomainCheck,
@@ -115,6 +121,7 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   shopifyStoresSweep,
   aiRepliesSweep,
   paymentLinksSweep,
+  waPaymentsSweep,
   mediaSweep,
 ];
 /** Local concurrency per queue (doc 04 §7 lists the hosted limits). */

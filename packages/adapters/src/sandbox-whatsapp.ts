@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { templateMediaIds, type CatalogProduct } from '@nudgely/core';
+import { templateMediaIds, type CatalogProduct, type PaymentLookup } from '@nudgely/core';
 
 export const SANDBOX_CATALOG_ID = '100000000000001';
 const SANDBOX_PRODUCTS: CatalogProduct[] = [
@@ -113,7 +113,8 @@ export class SandboxWhatsAppProvider implements WhatsAppProvider {
     }
     if (msg.body.type === 'interactive') {
       const t = (msg.body.payload as { type?: unknown } | null)?.type;
-      if (t !== 'button' && t !== 'list' && t !== 'cta_url' && t !== 'flow')
+      const ok = ['button', 'list', 'cta_url', 'flow', 'order_details', 'order_status'];
+      if (typeof t !== 'string' || !ok.includes(t))
         throw new ProviderError('bad_request', false, 'interactive_type');
     }
     if (!/^\+[1-9]\d{7,14}$/.test(msg.to) || msg.to.endsWith('0000'))
@@ -188,6 +189,10 @@ export class SandboxWhatsAppProvider implements WhatsAppProvider {
     };
   }
   async setFlowPublicKey(): Promise<void> {}
+  /** Sandbox payments are simulated in the database (Inbox → Simulate payment). */
+  async getPayment(): Promise<PaymentLookup | null> {
+    return null;
+  }
 
   verifyWebhook(): boolean {
     return false; // the sandbox never receives webhooks

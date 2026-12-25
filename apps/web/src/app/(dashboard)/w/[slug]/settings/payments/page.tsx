@@ -1,8 +1,18 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { CreditCard, ShieldCheck } from 'lucide-react';
-import { can } from '@nudgely/core';
-import { getPaymentGateway, recentPaymentLinks, type PaymentLinkRow } from '@nudgely/db';
+import { CreditCard, MessageCircleMore, ShieldCheck } from 'lucide-react';
+import { can, formatPaise } from '@nudgely/core';
+import {
+  getPaySettings,
+  getPaymentGateway,
+  listPaymentRequests,
+  paymentSummary,
+  recentPaymentLinks,
+  type PaymentLinkRow,
+} from '@nudgely/db';
+import { savePaySettingsAction, updateOrderStatusAction } from '@/app/pay-actions';
+import { PayRequestList, PaySettingsForm } from '@/components/pay-request';
+import { payView } from '@/lib/pay-view';
 import { connectRazorpayAction, disconnectGatewayAction } from '@/app/payment-actions';
 import { ConnectRazorpayForm, DisconnectGatewayButton } from '@/components/payment-forms';
 import { TopBar } from '@/components/top-bar';
@@ -38,16 +48,101 @@ export default async function PaymentsPage({ params }: { params: Promise<{ slug:
   const { slug } = await params;
   const { user, membership } = await requireMembership(slug);
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
-  const [gateway, links] = await Promise.all([
+  const [gateway, links, waPay, requests, summary] = await Promise.all([
     getPaymentGateway(appPool(), actor),
     recentPaymentLinks(appPool(), actor, 15),
+    getPaySettings(appPool(), actor),
+    listPaymentRequests(appPool(), actor, { limit: 30 }),
+    paymentSummary(appPool(), actor),
   ]);
   const manage = can(membership.role, 'channels.manage');
+  const canReply = can(membership.role, 'inbox.reply');
 
   return (
     <>
       <TopBar title="Payments" />
       <main className="max-w-4xl space-y-6 p-4 lg:p-6">
+        <section
+          aria-labelledby="wapay-title"
+          className="rounded-lg border border-border bg-surface p-5"
+        >
+          <div className="mb-4 flex flex-wrap items-start gap-3">
+            <span className="grid size-10 place-items-center rounded-full bg-success-bg text-success">
+              <MessageCircleMore aria-hidden className="size-5" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <h2 id="wapay-title" className="text-h3 font-semibold">
+                Pay inside WhatsApp
+              </h2>
+              <p className="text-sm text-fg-muted">
+                From any chat, send an order card with a “Review and pay” button. The customer pays
+                by UPI, card or netbanking without leaving WhatsApp, into your own payment gateway.
+              </p>
+            </div>
+            <span
+              data-testid="wapay-status"
+              className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${waPay.enabled ? 'bg-success-bg text-success' : 'bg-surface-2 text-fg-muted'}`}
+            >
+              {waPay.enabled ? 'On' : 'Off'}
+            </span>
+          </div>
+          <div className="grid gap-6 md:grid-cols-[1fr_16rem]">
+            <PaySettingsForm
+              action={savePaySettingsAction.bind(null, slug)}
+              initial={waPay}
+              canEdit={manage}
+            />
+            <aside className="space-y-3 text-sm text-fg-muted">
+              <p className="font-medium text-fg">Set it up once</p>
+              <ol className="list-decimal space-y-1 pl-5">
+                <li>
+                  In WhatsApp Manager, open <strong>Payment configurations</strong> (India).
+                </li>
+                <li>
+                  Create one and link your Razorpay, PayU, BillDesk or Zaakpay account, or your UPI
+                  ID.
+                </li>
+                <li>Copy its name here and switch this on.</li>
+                <li>
+                  For chats older than 24 hours, add the{' '}
+                  <Link href={`/w/${slug}/templates/library`} className="text-primary underline">
+                    “Review and pay” template
+                  </Link>{' '}
+                  and get it approved.
+                </li>
+              </ol>
+              <p className="flex gap-2">
+                <ShieldCheck aria-hidden className="mt-0.5 size-4 shrink-0 text-success" />A payment
+                counts only after WhatsApp confirms it was captured for exactly the amount asked.
+              </p>
+            </aside>
+          </div>
+        </section>
+
+        <section
+          aria-labelledby="wareq-title"
+          className="rounded-lg border border-border bg-surface p-5"
+        >
+          <div className="mb-3 flex flex-wrap items-baseline gap-x-6 gap-y-1">
+            <h2 id="wareq-title" className="text-h3 font-semibold">
+              Payment requests in chats
+            </h2>
+            <p className="text-sm text-fg-muted" data-testid="wapay-summary">
+              Collected in 30 days:{' '}
+              <strong className="text-fg">{formatPaise(summary.collected30dPaise)}</strong> (
+              {summary.paid30d} paid
+              {summary.conversion30d !== null
+                ? `, ${Math.round(summary.conversion30d * 100)}% of requests`
+                : ''}
+              ) · Waiting: {summary.pending} ({formatPaise(summary.pendingPaise)})
+            </p>
+          </div>
+          <PayRequestList
+            requests={requests.map((r) => payView(r, slug))}
+            {...(canReply ? { move: updateOrderStatusAction.bind(null, slug) } : {})}
+          />
+        </section>
+
         <p className="text-fg-muted">
           The{' '}
           <Link href={`/w/${slug}/journeys`} className="text-primary underline">

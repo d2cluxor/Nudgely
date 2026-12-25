@@ -5,6 +5,7 @@ import {
   CheckCheck,
   CircleSlash,
   Clock3,
+  IndianRupee,
   List,
   MessageCircleMore,
   MousePointerClick,
@@ -26,6 +27,8 @@ import {
   getContact,
   getInboxSettings,
   latestFormSentTo,
+  listPaymentRequests,
+  payComposer,
   publishedForms,
   listChannelAccounts,
   listInboxMembers,
@@ -70,6 +73,13 @@ import {
 import { searchProductsAction, sendProductsAction } from '@/app/catalog-actions';
 import { sendFormAction, simulateFormAction } from '@/app/form-actions';
 import { SimulateFormPanel } from '@/components/form-picker';
+import { PayRequestList, PayRequestPanel } from '@/components/pay-request';
+import {
+  requestPaymentAction,
+  simulatePaymentAction,
+  updateOrderStatusAction,
+} from '@/app/pay-actions';
+import { payView } from '@/lib/pay-view';
 import { TopBar } from '@/components/top-bar';
 import { Avatar, listTime, Ticks, WaConversation, WaHeader, WaNote } from '@/components/wa-chat';
 import { WaComposer } from '@/components/wa-composer';
@@ -211,7 +221,7 @@ export default async function InboxPage({
   searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ filter?: string; q?: string; c?: string }>;
+  searchParams: Promise<{ filter?: string; q?: string; c?: string; pay?: string }>;
 }) {
   const { slug } = await params;
   const q = await searchParams;
@@ -266,6 +276,14 @@ export default async function InboxPage({
     accounts.some((a) => a.sandbox && a.status === 'active');
   const simForm =
     offerSimulate && contact?.phone ? await latestFormSentTo(pool, actor, contact.phone) : null;
+  const [pay, payRequests] =
+    selected && can(membership.role, 'inbox.reply')
+      ? await Promise.all([
+          payComposer(pool, actor, selected),
+          listPaymentRequests(pool, actor, { contactId: selected, limit: 10 }),
+        ])
+      : [null, []];
+  const openPay = q.pay === '1';
   const builtIn = keywords.filter((k) => k.builtIn);
   const custom = keywords.filter((k) => !k.builtIn);
   const qs = (extra: Record<string, string | null>) => {
@@ -492,6 +510,54 @@ export default async function InboxPage({
                         addAction={addMemoryAction.bind(null, slug, selected)}
                         deleteAction={deleteMemoryAction.bind(null, slug, selected)}
                         canEdit={canReply}
+                      />
+                    </div>
+                  </details>
+                ) : null}
+                {pay && (pay.settings.enabled || payRequests.length) ? (
+                  <details
+                    className="border-b border-border bg-wa-panel px-4 py-2 text-sm"
+                    open={openPay || undefined}
+                    data-testid="chat-payments"
+                  >
+                    <summary className="cursor-pointer text-fg-muted">
+                      <IndianRupee aria-hidden className="mr-1 inline size-3.5" />
+                      Payments in WhatsApp
+                      {payRequests.length ? ` (${payRequests.length})` : ''}
+                      {payRequests.some((r) => r.status === 'pending')
+                        ? ' · waiting for payment'
+                        : ''}
+                    </summary>
+                    <div className="mt-2 grid max-w-3xl gap-4 lg:grid-cols-2">
+                      {pay.settings.enabled ? (
+                        <div className="rounded-lg bg-bg p-3">
+                          <p className="mb-2 font-medium">Request payment</p>
+                          <PayRequestPanel
+                            actions={{
+                              send: requestPaymentAction.bind(null, slug, selected),
+                              orders: pay.orders,
+                              windowOpen: pay.windowOpen,
+                              hasTemplate: Boolean(pay.template),
+                            }}
+                          />
+                        </div>
+                      ) : (
+                        <p className="text-fg-muted">
+                          Payments in WhatsApp are switched off.{' '}
+                          <Link
+                            href={`/w/${slug}/settings/payments`}
+                            className="text-primary underline"
+                          >
+                            Settings → Payments
+                          </Link>
+                        </p>
+                      )}
+                      <PayRequestList
+                        requests={payRequests.map((r) => payView(r, slug))}
+                        move={updateOrderStatusAction.bind(null, slug)}
+                        {...(offerSimulate
+                          ? { simulate: simulatePaymentAction.bind(null, slug) }
+                          : {})}
                       />
                     </div>
                   </details>

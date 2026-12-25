@@ -188,6 +188,8 @@ export function broadcastBindingProblems(d: TemplateDraft): string[] {
 export interface SendValues {
   /** Send time (limited-time offers count down from it). Defaults to now. */
   now?: Date;
+  /** A "Review and Pay" button's order (orderDetailsParameters), for payment requests. */
+  orderDetails?: Record<string, unknown> | null;
   firstName?: string | null;
   fullName?: string | null;
   shopName?: string | null;
@@ -365,6 +367,16 @@ export function buildSendComponents(
     });
   }
   d.buttons.forEach((b, i) => {
+    if (b.type === 'order_details') {
+      // Only a payment request from the inbox has an order to show.
+      if (!v.orderDetails) missing.push(`button.${i}.order`);
+      components.push({
+        type: 'button',
+        sub_type: 'order_details',
+        index: String(i),
+        parameters: [{ type: 'action', action: { order_details: v.orderDetails ?? {} } }],
+      });
+    }
     if (b.type === 'form')
       components.push({
         type: 'button',

@@ -1,3 +1,4 @@
+import type { PaymentTransaction } from '../wa-payments';
 import type { InboundOrder } from '../catalog';
 // Provider adapter ports (doc 04 §10). Implementations live in packages/adapters/* (not built yet).
 
@@ -111,6 +112,16 @@ export type NormalizedEvent =
         sha256?: string;
         voice?: boolean;
       };
+    }
+  | {
+      /** A Payments API (India) update for an order_details request: verify with a lookup. */
+      kind: 'payment_status';
+      referenceId: string;
+      status: 'pending' | 'captured';
+      amountPaise: number | null;
+      currency: string | null;
+      transaction?: PaymentTransaction;
+      occurredAt: Date;
     }
   | { kind: 'template_status'; externalTemplateId: string; status: string; reason?: string }
   /** A Flow changed status (published, blocked, throttled...) or raised an endpoint alert. */

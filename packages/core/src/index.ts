@@ -22,6 +22,7 @@ export * from './meta-whatsapp';
 export * from './meta-rules';
 export * from './interactive';
 export * from './flows';
+export * from './wa-payments';
 export * from './catalog';
 export * from './chat-menu';
 export * from './media';

@@ -4,6 +4,7 @@ import { recordMessageStatus } from './campaigns';
 import { ChannelError, channelAccountById, type ChannelAccount } from './channels';
 import { applyCoexistenceSlice } from './embedded-signup';
 import { applyFlowStatus } from './forms';
+import { applyPaymentWebhook } from './wa-payments';
 import { activateReadyJourneys } from './journeys';
 import { processInboundMessage, type InboundOptions } from './replies';
 import { MAX_INBOUND_ATTEMPTS } from './shopify-sync';
@@ -328,6 +329,12 @@ export async function processWhatsAppEvents(pool: Pool, workspaceId: string, lim
               note = 'template not found';
             }
           });
+        } else if (p.kind === 'payment_status') {
+          const hit = await withWorkspace(pool, sys(workspaceId), (db) => applyPaymentWebhook(db, p));
+          if (!hit) {
+            status = 'ignored';
+            note = 'payment request not found';
+          }
         } else if (p.kind === 'flow_status') {
           const hit = await withWorkspace(pool, sys(workspaceId), (db) => applyFlowStatus(db, p));
           if (!hit) {

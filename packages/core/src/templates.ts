@@ -49,7 +49,12 @@ export type TemplateButton =
   | { type: 'phone'; text: string; phone: string }
   | { type: 'copy_code'; example: string }
   /** Opens one of the brand's forms (a published WhatsApp Flow) inside the chat. */
-  | { type: 'form'; text: string; formId: string; flowId: string; screen?: string; live?: boolean };
+  | { type: 'form'; text: string; formId: string; flowId: string; screen?: string; live?: boolean }
+  /** "Review and Pay": opens an order card the customer pays from inside WhatsApp (utility). */
+  | { type: 'order_details' };
+
+/** Meta fixes the label of the order-details button. */
+export const ORDER_DETAILS_BUTTON_TEXT = 'Review and Pay';
 
 /** A card of a media carousel (marketing): its own image or video, short text and 1–2 buttons. */
 export interface CarouselCard {
@@ -360,6 +365,22 @@ export function lintTemplate(d: TemplateDraft): LintIssue[] {
       field: 'buttons',
       message: 'Use at most one form button.',
     });
+  if (count('order_details') > 0) {
+    if (d.buttons.length > 1)
+      issues.push({
+        code: 'order_button_alone',
+        severity: 'error',
+        field: 'buttons',
+        message: 'A “Review and Pay” template has that one button only.',
+      });
+    if (d.category !== 'utility')
+      issues.push({
+        code: 'order_button_utility',
+        severity: 'error',
+        field: 'category',
+        message: 'A “Review and Pay” template must be in the Utility category.',
+      });
+  }
   if (count('copy_code') > L.copyCodeButtonsMax)
     issues.push({
       code: 'copy_buttons_many',
@@ -379,6 +400,7 @@ export function lintTemplate(d: TemplateDraft): LintIssue[] {
   }
   d.buttons.forEach((b, i) => {
     const field = `button.${i}`;
+    if (b.type === 'order_details') return;
     if (b.type === 'copy_code') {
       if (!b.example.trim())
         issues.push({
@@ -745,6 +767,8 @@ export function toMetaComponents(d: TemplateDraft): Component[] {
             };
           case 'copy_code':
             return { type: 'COPY_CODE', example: b.example };
+          case 'order_details':
+            return { type: 'ORDER_DETAILS', text: ORDER_DETAILS_BUTTON_TEXT };
           case 'form':
             return {
               type: 'FLOW',
@@ -1005,6 +1029,7 @@ export function fromMetaComponents(
             { type: 'phone', text: String(b.text ?? ''), phone: String(b.phone_number ?? '') },
           ];
         if (t === 'COPY_CODE') return [{ type: 'copy_code', example: String(b.example ?? '') }];
+        if (t === 'ORDER_DETAILS') return [{ type: 'order_details' }];
         if (t === 'FLOW') {
           const screen = typeof b.navigate_screen === 'string' ? b.navigate_screen : undefined;
           return [
@@ -1073,6 +1098,7 @@ export function parseDraft(input: unknown): TemplateDraft | null {
       buttons.push({ type: 'phone', text, phone: raw.phone as string });
     else if (raw.type === 'copy_code' && str(raw.example, 50) !== null)
       buttons.push({ type: 'copy_code', example: raw.example as string });
+    else if (raw.type === 'order_details') buttons.push({ type: 'order_details' });
     else if (
       raw.type === 'form' &&
       typeof raw.formId === 'string' &&

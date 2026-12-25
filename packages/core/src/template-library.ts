@@ -501,6 +501,22 @@ export const TEMPLATE_LIBRARY: LibraryTemplate[] = [
       },
     },
   ),
+  t(
+    'review_and_pay',
+    'Review and pay (in WhatsApp)',
+    'Send an order card the customer pays inside WhatsApp, from the inbox after 24 hours.',
+    'cod',
+    'reply',
+    {
+      name: 'review_and_pay',
+      category: 'utility',
+      language: 'en',
+      body: 'Your order is ready. Tap the button to see the items and pay securely inside WhatsApp.',
+      footer: 'Payments by UPI, card or netbanking',
+      buttons: [{ type: 'order_details' }],
+      variables: {},
+    },
+  ),
   // ---- Loyalty and win-back -------------------------------------------------
   t(
     'welcome_offer',

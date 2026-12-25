@@ -10,6 +10,9 @@ import {
   type MarketingMessagesStatus,
   parseMetaSlice,
   routeMetaWebhook,
+  isPayReferenceId,
+  parsePaymentLookup,
+  type PaymentLookup,
 } from '@nudgely/core';
 import {
   ProviderError,
@@ -778,6 +781,23 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
     const form = new FormData();
     form.set('business_public_key', publicKeyPem.trim());
     await this.#form(ctx, `/${this.#phone(ctx)}/whatsapp_business_encryption`, form);
+  }
+
+  // -- payments (Payments API — India) --------------------------------------------------------
+
+  async getPayment(
+    ctx: AdapterContext,
+    configurationName: string,
+    referenceId: string,
+  ): Promise<PaymentLookup | null> {
+    if (!isPayReferenceId(referenceId) || !configurationName || configurationName.length > 60)
+      throw new ProviderError('bad_request', false, 'bad_payment_reference');
+    const r = await this.#call(
+      ctx,
+      'GET',
+      `/${this.#phone(ctx)}/payments/${encodeURIComponent(configurationName)}/${encodeURIComponent(referenceId)}`,
+    );
+    return parsePaymentLookup(r);
   }
 
   // -- webhooks (signature is verified in ingress) ------------------------------------------

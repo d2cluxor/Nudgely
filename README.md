@@ -803,6 +803,17 @@ Templates → **Forms**. A form opens inside WhatsApp, so customers sign up, rat
 
 Migrations `061_forms.sql` (forms, retired Flows, responses) and `062_live_forms.sql` (keys, inbox form tokens, the two ingress functions).
 
+## Pay inside WhatsApp (Settings → Payments)
+
+Agents send an order card with a **Review and pay** button from any chat. The customer pays by UPI, card or netbanking without leaving WhatsApp, into the brand's own gateway (Meta Payments API, India). The code is in migration 063, `packages/core/src/wa-payments.ts` and `packages/db/src/wa-payments.ts`.
+
+- **Setup (once per brand)**: in WhatsApp Manager → Payment configurations (India), link Razorpay, PayU, BillDesk or Zaakpay, or a UPI ID. Copy the configuration name into Settings → Payments and switch it on. You can also choose physical or digital goods, how long a request stays open (1 hour to 7 days), and whether "Payment received" shows on the order card on its own.
+- **Requesting**: Inbox → open a chat → **Payments in WhatsApp**. Type the items or fill them in from one of the customer's orders, then add shipping, a discount and a note. Inside the 24-hour window it goes out as an `order_details` interactive message. After the window closes it uses the brand's approved **Review and Pay** template: a Utility template whose only button is "Review and Pay" (Templates → Library → "Review and pay (in WhatsApp)"). Campaigns and journeys cannot send that template, because they have no order to show.
+- **Confirming**: a payment counts only when the lookup `GET /{phone-number-id}/payments/{configuration}/{reference}` says _captured_, with one successful transaction for exactly the amount asked. Payment webhooks (`statuses[].type = "payment"`) record failed attempts ("Wrong UPI PIN") and make the worker look at once. The `wa-payments-sweep` checks every minute: often at first, then less often, until the request expires. A different amount is flagged and never marked paid.
+- **After payment**: the order card moves to _Processing_. Agents mark it partly shipped, shipped (with a tracking note), completed, or cancel it before payment; Meta's order-status rules apply. A paid order must be refunded at the gateway. Each paid request raises `whatsapp_payment.paid` for outbound webhooks. Settings → Payments lists the requests with money collected in 30 days and what is still waiting.
+- **Test number**: "Simulate: customer pays / payment fails" stands in for Meta, so the whole flow can be tried without a gateway.
+- **Before go-live** [EXT-VERIFY]: check field names against a live account, in particular the import fields for items not in a catalog, and `partially_shipped` vs `partially-shipped`. The payment configuration must be approved in WhatsApp Manager.
+
 ## Back in stock, price drop, birthday and custom event journeys
 
 - **Back in stock / Price drop.** When a Shopify product update shows a variant going from sold

@@ -1,5 +1,6 @@
 import { orderSummary, parseWhatsAppOrder } from './catalog';
 import type { AdReferral, NormalizedEvent, ProviderErrorKind } from './ports/common';
+import { amountToPaise, isPayReferenceId, parseTransaction } from './wa-payments';
 
 /**
  * Pure helpers for the WhatsApp Business Cloud API (Meta Graph API): webhook routing and parsing,
@@ -182,6 +183,26 @@ const tsToDate = (v: unknown): Date => {
 export function parseMetaSlice(slice: unknown): NormalizedEvent[] {
   const s = obj(slice);
   if (!s) return [];
+  if (s.type === 'status' && obj(s.status)?.type === 'payment') {
+    const st = obj(s.status);
+    const p = obj(st?.payment);
+    const ref = str(p?.reference_id);
+    const status = str(st?.status);
+    if (!ref || !isPayReferenceId(ref) || (status !== 'pending' && status !== 'captured'))
+      return [];
+    const tx = parseTransaction(p?.transaction);
+    return [
+      {
+        kind: 'payment_status',
+        referenceId: ref,
+        status,
+        amountPaise: amountToPaise(p?.amount),
+        currency: str(p?.currency) ?? null,
+        ...(tx ? { transaction: tx } : {}),
+        occurredAt: tsToDate(st?.timestamp),
+      },
+    ];
+  }
   if (s.type === 'status') {
     const st = obj(s.status);
     const id = str(st?.id);

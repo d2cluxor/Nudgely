@@ -78,7 +78,12 @@ export function WhatsAppPreview({
   // WhatsApp shows up to 3 buttons and folds the rest into "See all options" [EXT-VERIFY].
   const visible = [...cta, ...quick];
   const shown: WaButton[] = (visible.length > 3 ? visible.slice(0, 2) : visible).map((b) => ({
-    text: b.type === 'copy_code' ? 'Copy offer code' : b.text || 'Button',
+    text:
+      b.type === 'copy_code'
+        ? 'Copy offer code'
+        : b.type === 'order_details'
+          ? 'Review and Pay'
+          : b.text || 'Button',
     kind:
       b.type === 'url'
         ? 'url'

@@ -1,6 +1,21 @@
-import { razorpayProvider } from '@nudgely/adapters';
-import type { PaymentGatewayProvider } from '@nudgely/core/ports';
-import { runPaymentLinkWork, workspacesWithPaymentWork } from '@nudgely/db';
+import {
+  contextForAccount,
+  isSandbox,
+  razorpayProvider,
+  whatsAppProviderFor,
+} from '@nudgely/adapters';
+import {
+  ProviderError,
+  type AdapterContext,
+  type PaymentGatewayProvider,
+} from '@nudgely/core/ports';
+import {
+  runPaymentLinkWork,
+  runWaPaymentWork,
+  sendAccount,
+  workspacesWithPaymentWork,
+  workspacesWithWaPaymentWork,
+} from '@nudgely/db';
 import { defineTask, uuidPayload, type ScheduleDef } from '../task';
 import { journeysAdvance } from './journeys';
 
@@ -40,5 +55,60 @@ export const paymentLinksSweep: ScheduleDef = {
   async run({ pool, enqueue }) {
     for (const workspaceId of await workspacesWithPaymentWork(pool, 1000))
       enqueue(paymentLinksWork, { workspaceId });
+  },
+};
+
+const NO_CREDENTIALS = {
+  use: () => Promise.reject(new ProviderError('auth_expired', false, 'token_missing')),
+};
+
+/**
+ * `wa-payments-work`: look "Review and pay" payments up at Meta (webhooks only make it look
+ * sooner), mark confirmed ones paid and update the order card, and expire old requests.
+ */
+export const waPaymentsWork = defineTask<{ workspaceId: string }>({
+  name: 'wa-payments-work',
+  queue: 'commerce',
+  retries: 1,
+  concurrencyKey: (p) => `wa-payments:${p.workspaceId}`,
+  idempotencyKey: (p) => `wa-payments-work:${p.workspaceId}`,
+  parse: uuidPayload('workspaceId'),
+  async run(p, { pool, log, services }) {
+    const sum = await runWaPaymentWork(
+      pool,
+      p.workspaceId,
+      async ({ channelAccountId, configurationName, referenceId }) => {
+        if (!services.vault) throw new Error('wa-payments-work needs the credential vault');
+        const a = await sendAccount(pool, services.vault, p.workspaceId, channelAccountId);
+        if (!a) return null;
+        const ctx: AdapterContext = isSandbox(a.provider)
+          ? {
+              workspaceId: p.workspaceId,
+              channelAccountId,
+              requestId: crypto.randomUUID(),
+              credentials: NO_CREDENTIALS,
+            }
+          : contextForAccount(p.workspaceId, a);
+        return whatsAppProviderFor(a.provider).getPayment(ctx, configurationName, referenceId);
+      },
+      { limit: 50, deadlineMs: 45_000 },
+    );
+    if (sum.checked)
+      log(sum.errors ? 'warn' : 'info', 'whatsapp payments', {
+        workspaceId: p.workspaceId,
+        ...sum,
+      });
+  },
+});
+
+/** Every minute: payments due a lookup, or past their expiry. */
+export const waPaymentsSweep: ScheduleDef = {
+  name: 'wa-payments-sweep',
+  cron: '* * * * *',
+  offsetMinutes: 0,
+  catchUpMinutes: 5,
+  async run({ pool, enqueue }) {
+    for (const workspaceId of await workspacesWithWaPaymentWork(pool, 1000))
+      enqueue(waPaymentsWork, { workspaceId });
   },
 };

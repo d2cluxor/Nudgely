@@ -1,4 +1,4 @@
-import { assertCan, can, cartTotal, formatMoney, interactivePreview, parseInteractive, type CartItem, type WorkspaceRole } from '@nudgely/core';
+import { assertCan, can, cartTotal, formatMoney, formatPaise, interactivePreview, orderStatusLabel, parseInteractive, type CartItem, type WorkspaceRole } from '@nudgely/core';
 import { exitLabel, skipLabel } from './journeys';
 import { MEDIA_JSON, mediaRefFrom, type MediaRef } from './media';
 import { withWorkspace, type Pool } from './with-workspace';
@@ -232,7 +232,11 @@ export async function contactTimeline(
                     ? ['🛍️ View items']
                     : im.kind === 'flow'
                       ? [`📝 ${im.flowCta}`]
-                      : ['🛍️ View catalog'];
+                      : im.kind === 'order_details'
+                        ? ['💳 Review and pay']
+                        : im.kind === 'order_status'
+                          ? []
+                          : ['🛍️ View catalog'];
         const session = !m.template;
         const problem =
           m.status === 'failed'
@@ -249,7 +253,10 @@ export async function contactTimeline(
           channel: m.channel,
           status: m.status,
           template: m.template,
-          text: im ? (im.kind === 'product' || im.kind === 'product_list' || im.kind === 'catalog' ? interactivePreview(im) : im.body) : m.media ? ((m.rendered.caption as string | undefined) || null) : session ? ((m.rendered.text as string | undefined) ?? null) : renderedBody(m.components, m.rendered),
+          text: im ? (im.kind === 'product' || im.kind === 'product_list' || im.kind === 'catalog' ? interactivePreview(im)
+            : im.kind === 'order_details' ? `🧾 ${formatPaise(im.totalPaise)} · ${im.itemCount} ${im.itemCount === 1 ? 'item' : 'items'}\n${im.body}`
+            : im.kind === 'order_status' ? `📦 Order ${orderStatusLabel(im.status).toLowerCase()}\n${im.body}${im.description ? `\n${im.description}` : ''}`
+            : im.body) : m.media ? ((m.rendered.caption as string | undefined) || null) : session ? ((m.rendered.text as string | undefined) ?? null) : renderedBody(m.components, m.rendered),
           buttons:
             imButtons ??
             (Array.isArray(m.rendered.buttons) ? (m.rendered.buttons as Array<{ text?: string }>).map((b) => String(b.text ?? '')).filter(Boolean) : []),

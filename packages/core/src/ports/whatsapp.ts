@@ -1,3 +1,4 @@
+import type { PaymentLookup } from '../wa-payments';
 import type { CatalogProduct } from '../catalog';
 import type { AdapterContext, NormalizedEvent, SendResult } from './common';
 
@@ -155,6 +156,17 @@ export interface WhatsAppProvider {
   getFlow(ctx: AdapterContext, flowId: string): Promise<FlowInfo>;
   /** Upload the number's public key for Flows with live data (RSA-2048, PEM). */
   setFlowPublicKey(ctx: AdapterContext, publicKeyPem: string): Promise<void>;
+
+  // payments (Payments API — India) [EXT-VERIFY]
+  /**
+   * Look an order_details payment up by its payment configuration and reference. Null when the
+   * provider cannot look payments up (the sandbox simulates them in the database instead).
+   */
+  getPayment(
+    ctx: AdapterContext,
+    configurationName: string,
+    referenceId: string,
+  ): Promise<PaymentLookup | null>;
 
   // webhooks
   verifyWebhook(rawBody: Uint8Array, headers: Headers, appSecret: string): boolean;

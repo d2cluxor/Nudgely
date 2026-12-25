@@ -475,6 +475,36 @@ async function buildObject(db: Queryable, ev: EventRow, pii: boolean): Promise<R
       ...(await contactBits(db, ev.contact_id, pii)),
     };
   }
+  if (ev.event_type === 'whatsapp_payment.paid') {
+    const l = await db.query<{ id: string; reference_id: string; total_paise: string; subtotal_paise: string; shipping_paise: string; discount_paise: string; tax_paise: string; currency: string; provider: string; method: string | null; pg_transaction_id: string | null; paid_at: Date | null; order_id: string | null; items: unknown; sim: boolean }>(
+      `select r.id, r.reference_id, r.total_paise::text, r.subtotal_paise::text, r.shipping_paise::text, r.discount_paise::text, r.tax_paise::text,
+              r.currency, r.provider, r.method, r.pg_transaction_id, r.paid_at, r.order_id, r.items, r.sim_status is not null as sim
+         from wa_payment_requests r where r.id = $1`,
+      [p.request_id],
+    );
+    const r = l.rows[0];
+    if (!r) return null;
+    const rupees = (v: string) => (Number(v) / 100).toFixed(2);
+    return {
+      object: 'whatsapp_payment',
+      id: r.id,
+      reference_id: r.reference_id,
+      amount: rupees(r.total_paise),
+      subtotal: rupees(r.subtotal_paise),
+      shipping: rupees(r.shipping_paise),
+      discount: rupees(r.discount_paise),
+      tax: rupees(r.tax_paise),
+      currency: r.currency,
+      provider: r.provider,
+      method: r.method,
+      gateway_payment_id: r.pg_transaction_id,
+      order_id: r.order_id,
+      items: r.items,
+      test: r.sim,
+      paid_at: r.paid_at,
+      ...(await contactBits(db, ev.contact_id, pii)),
+    };
+  }
   if (ev.event_type === 'contact.erased') {
     // Never personal data: the person is gone. The Shopify ID lets the merchant find their copy.
     return {

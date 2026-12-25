@@ -3,6 +3,13 @@
  * or a single link button. Limits follow Meta's Cloud API reference
  * [EXT-VERIFY limits against Meta's interactive message reference before go-live].
  */
+import { formatPaise } from './billing';
+import {
+  orderDetailsInteractive,
+  orderStatusInteractive,
+  orderStatusLabel,
+  type OrderStatus,
+} from './wa-payments';
 
 export const INTERACTIVE_LIMITS = {
   body: 1024,
@@ -81,6 +88,25 @@ export type InteractiveMessage =
       formName?: string;
       /** A live form opens by asking our endpoint for its first screen. */
       live?: boolean;
+    }
+  /** "Review and pay": an order card the customer pays from inside WhatsApp. */
+  | {
+      kind: 'order_details';
+      body: string;
+      footer?: string;
+      referenceId: string;
+      totalPaise: number;
+      itemCount: number;
+      /** Meta's order_details parameters, built by orderDetailsParameters(). */
+      parameters: Record<string, unknown>;
+    }
+  /** An update to the order card after payment (processing, shipped, ...). */
+  | {
+      kind: 'order_status';
+      body: string;
+      referenceId: string;
+      status: Exclude<OrderStatus, 'pending'>;
+      description?: string;
     };
 
 export interface ProductSection {
@@ -97,6 +123,18 @@ export function validateInteractive(m: InteractiveMessage): string[] {
   const len = (v: string | undefined) => (v ?? '').trim().length;
   if (m.kind === 'product' || m.kind === 'product_list' || m.kind === 'catalog')
     return validateProductMessage(m, len);
+  if (m.kind === 'order_details' || m.kind === 'order_status') {
+    if (!len(m.body)) errs.push('The message text is empty.');
+    if (len(m.body) > L.body) errs.push(`Keep the message under ${L.body} characters.`);
+    if (!/^[A-Za-z0-9_.-]{1,35}$/.test(m.referenceId))
+      errs.push('The payment reference is missing.');
+    if (m.kind === 'order_details') {
+      if (len(m.footer) > L.footer) errs.push(`Keep the footer under ${L.footer} characters.`);
+      if (!Number.isInteger(m.totalPaise) || m.totalPaise <= 0)
+        errs.push('The total must be more than ₹0.');
+    }
+    return errs;
+  }
   if (m.kind === 'flow') {
     if (!len(m.body)) errs.push('The message text is empty.');
     if (len(m.body) > L.body) errs.push(`Keep the message under ${L.body} characters.`);
@@ -194,6 +232,9 @@ const text = (t: string) => ({ text: t.trim() });
 
 /** The `interactive` object for Meta's /messages call. */
 export function toMetaInteractive(m: InteractiveMessage): Record<string, unknown> {
+  if (m.kind === 'order_details') return orderDetailsInteractive(m.body, m.parameters, m.footer);
+  if (m.kind === 'order_status')
+    return orderStatusInteractive(m.referenceId, m.status, m.body, m.description);
   const header = 'header' in m ? m.header?.trim() : undefined;
   const common = {
     ...(header ? { header: { type: 'text', text: header } } : {}),
@@ -303,6 +344,10 @@ export function interactivePreview(m: InteractiveMessage): string {
   }
   if (m.kind === 'catalog') return `🛍️ Catalog\n${m.body.trim()}`;
   if (m.kind === 'flow') return `${m.body.trim()}\n[📝 ${m.flowCta}]`;
+  if (m.kind === 'order_details')
+    return `🧾 Payment request ${formatPaise(m.totalPaise)} (${m.itemCount} ${m.itemCount === 1 ? 'item' : 'items'})\n${m.body.trim()}\n[Review and pay]`;
+  if (m.kind === 'order_status')
+    return `📦 Order update: ${orderStatusLabel(m.status)}\n${m.body.trim()}`;
   return `${m.body.trim()}\n[${m.displayText}] ${m.url}`;
 }
 
@@ -373,6 +418,34 @@ export function parseInteractive(raw: unknown): InteractiveMessage | null {
       ...(o.draft === true ? { draft: true } : {}),
       ...(formName ? { formName } : {}),
       ...(o.live === true ? { live: true } : {}),
+    };
+  }
+  if (
+    o.kind === 'order_details' &&
+    o.parameters &&
+    typeof o.parameters === 'object' &&
+    !Array.isArray(o.parameters)
+  )
+    return {
+      kind: 'order_details',
+      body: s(o.body),
+      ...(foot ? { footer: foot } : {}),
+      referenceId: s(o.referenceId),
+      totalPaise: Number(o.totalPaise) || 0,
+      itemCount: Number(o.itemCount) || 0,
+      parameters: o.parameters as Record<string, unknown>,
+    };
+  if (o.kind === 'order_status') {
+    const st = s(o.status);
+    if (!['processing', 'partially_shipped', 'shipped', 'completed', 'canceled'].includes(st))
+      return null;
+    const desc = opt(o.description);
+    return {
+      kind: 'order_status',
+      body: s(o.body),
+      referenceId: s(o.referenceId),
+      status: st as Exclude<OrderStatus, 'pending'>,
+      ...(desc ? { description: desc } : {}),
     };
   }
   if (o.kind === 'catalog') {

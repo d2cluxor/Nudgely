@@ -17,6 +17,7 @@ import {
   TEMPLATE_CATEGORIES,
   TEMPLATE_LANGUAGES,
   WA_LIMITS,
+  ORDER_DETAILS_BUTTON_TEXT,
   lintTemplate,
   slugTemplateName,
   variableSlots,
@@ -49,6 +50,7 @@ const BUTTON_LABEL: Record<TemplateButton['type'], string> = {
   phone: 'Call phone number',
   copy_code: 'Copy offer code',
   form: 'Open a form',
+  order_details: 'Review and Pay (payment request)',
 };
 
 /** A published form a template button can open. */
@@ -899,7 +901,13 @@ export function TemplateBuilder({
                   </button>
                 </div>
                 <div className="mt-2 grid gap-3 sm:grid-cols-2">
-                  {b.type === 'copy_code' ? (
+                  {b.type === 'order_details' ? (
+                    <p className="text-sm text-text-muted sm:col-span-2">
+                      Meta labels this button “{ORDER_DETAILS_BUTTON_TEXT}”. Send it from the inbox
+                      with <strong>Request payment</strong> when the chat window has closed; the
+                      customer sees the items and pays inside WhatsApp.
+                    </p>
+                  ) : b.type === 'copy_code' ? (
                     <div>
                       <label htmlFor={`tpl-button-${i}`} className="block text-sm">
                         Example code
@@ -1016,17 +1024,19 @@ export function TemplateBuilder({
                         ? { type: 'phone', text: 'Call us', phone: '+91' }
                         : t === 'copy_code'
                           ? { type: 'copy_code', example: '' }
-                          : t === 'form'
-                            ? forms[0]
-                              ? {
-                                  type: 'form',
-                                  text: forms[0].cta.slice(0, WA_LIMITS.buttonTextMax),
-                                  formId: forms[0].id,
-                                  flowId: forms[0].flowId,
-                                  ...(forms[0].live ? { live: true } : {}),
-                                }
-                              : { type: 'form', text: 'Open form', formId: '', flowId: '' }
-                            : { type: 'quick_reply', text: '' };
+                          : t === 'order_details'
+                            ? { type: 'order_details' }
+                            : t === 'form'
+                              ? forms[0]
+                                ? {
+                                    type: 'form',
+                                    text: forms[0].cta.slice(0, WA_LIMITS.buttonTextMax),
+                                    formId: forms[0].id,
+                                    flowId: forms[0].flowId,
+                                    ...(forms[0].live ? { live: true } : {}),
+                                  }
+                                : { type: 'form', text: 'Open form', formId: '', flowId: '' }
+                              : { type: 'quick_reply', text: '' };
                   update({ buttons: [...draft.buttons, b] });
                 }}
                 className="min-h-11 rounded-md border border-border-input bg-bg px-3"
