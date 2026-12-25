@@ -207,6 +207,9 @@ export interface SendValues {
   /** Browse abandonment: the product they looked at, and its page in the store. */
   productTitle?: string | null;
   productUrl?: string | null;
+  /** Back in stock and price drop: the price now, and before the drop (formatted). */
+  productPrice?: string | null;
+  productOldPrice?: string | null;
   /** COD-to-prepaid: the payment link, the amount to pay online and the saving (formatted). */
   paymentUrl?: string | null;
   paymentAmount?: string | null;
@@ -272,6 +275,12 @@ function valueFor(d: TemplateDraft, slot: string, v: SendValues): string {
         break;
       case 'product.url':
         value = (slot.startsWith('button.') ? v.linkCode : v.productUrl)?.trim() ?? '';
+        break;
+      case 'product.price':
+        value = v.productPrice?.trim() ?? '';
+        break;
+      case 'product.old_price':
+        value = v.productOldPrice?.trim() ?? '';
         break;
       case 'payment.url':
         value = (slot.startsWith('button.') ? v.linkCode : v.paymentUrl)?.trim() ?? '';

@@ -95,6 +95,7 @@ export default async function NewJourneyPage({
             key={setup.templates.map((t) => `${t.id}:${t.status}`).join(',')}
             action={installPlaybookAction.bind(null, slug, setup.key)}
             defaultName={setup.name}
+            asksEventName={setup.asksEventName}
             slots={setup.slots}
             templates={setup.templates}
             asksAboutImports={setup.asksAboutImports}

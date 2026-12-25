@@ -76,6 +76,9 @@ export const API_ENDPOINTS: EndpointDoc[] = [
       first_name: str('First name.'),
       last_name: str('Last name.'),
       tags: { type: 'array', items: { type: 'string' }, description: 'Tags to add.' },
+      birthday: str(
+        'YYYY-MM-DD, or --MM-DD without the year. Starts the birthday journey on the day.',
+      ),
       attributes: {
         type: 'object',
         description: 'Your own fields (8 KB at most), merged into existing ones.',
@@ -110,6 +113,7 @@ export const API_ENDPOINTS: EndpointDoc[] = [
     body: obj({
       first_name: str('First name.'),
       last_name: str('Last name.'),
+      birthday: str('YYYY-MM-DD or --MM-DD; null removes it.'),
       add_tags: { type: 'array', items: { type: 'string' } },
       remove_tags: { type: 'array', items: { type: 'string' } },
       attributes: { type: 'object' },
@@ -243,7 +247,7 @@ export const API_ENDPOINTS: EndpointDoc[] = [
     summary: 'Send custom events',
     idempotencyKey: 'required',
     description:
-      'Up to 100 events about known contacts (matched by id, phone or email), from the last 7 days. They appear in the event log and are available to journeys.',
+      'Up to 100 events about known contacts (matched by id, phone or email), from the last 7 days. A journey set up from the "Custom event (API)" playbook with the same name starts for each one; "variables" fill its template slots.',
     body: obj(
       {
         events: {
@@ -253,6 +257,12 @@ export const API_ENDPOINTS: EndpointDoc[] = [
               name: str('lowercase, e.g. loyalty.tier_upgraded'),
               contact: obj({ id: str('Contact id'), phone: str('Phone'), email: str('Email') }),
               properties: { type: 'object' },
+              variables: {
+                type: 'object',
+                additionalProperties: { type: 'string' },
+                description:
+                  'Template slot → value for the journey message, e.g. {"body.3": "Gold"}.',
+              },
               occurred_at: str('ISO 8601'),
             },
             ['name', 'contact'],
@@ -267,6 +277,7 @@ export const API_ENDPOINTS: EndpointDoc[] = [
           name: 'loyalty.tier_upgraded',
           contact: { phone: '+919812345678' },
           properties: { tier: 'gold' },
+          variables: { 'body.3': 'you are now a Gold member.' },
         },
       ],
     },
@@ -294,6 +305,33 @@ export const API_ENDPOINTS: EndpointDoc[] = [
     summary: 'Get an order',
     description: 'One order.',
     responses: { '200': 'Order', '404': 'Error' },
+  },
+  {
+    method: 'POST',
+    path: '/product-alerts',
+    tag: 'Store',
+    scope: 'contacts:write',
+    summary: 'Notify me when it is back',
+    idempotencyKey: 'optional',
+    description:
+      'Records that a customer wants to hear when a sold-out product is back (or cheaper), for a "Notify me" button on your site. The back-in-stock and price-drop journeys message them once, then the request is closed. Repeating it is harmless (200).',
+    body: obj(
+      {
+        contact: obj({ id: str('Contact id'), phone: str('Phone'), email: str('Email') }),
+        product_id: str('Nudgely product id.', { format: 'uuid' }),
+        shopify_product_id: str('Or the Shopify product id.'),
+        kind: str('back_in_stock (default) or price_drop', {
+          enum: ['back_in_stock', 'price_drop'],
+        }),
+      },
+      ['contact'],
+    ),
+    example: {
+      contact: { phone: '+919812345678' },
+      shopify_product_id: '7712345678901',
+      kind: 'back_in_stock',
+    },
+    responses: { '201': 'Product alert', '200': 'Product alert (already open)', '404': 'Error' },
   },
   {
     method: 'GET',

@@ -121,6 +121,9 @@ export const TRIGGER_LABELS: Record<string, string> = {
   marketing_consent_granted: 'Subscribed to marketing',
   product_viewed: 'Viewed a product',
   api_event: 'An event sent through the API',
+  back_in_stock: 'A product they wanted is back in stock',
+  price_drop: 'A product they wanted got cheaper',
+  birthday: 'Their birthday',
 };
 
 /** Domain event type (outbox) → journey trigger type. */
@@ -138,6 +141,9 @@ export const EVENT_TRIGGERS: Record<string, string> = {
   'storefront.product_viewed': 'product_viewed',
   // POST /v1/events: filter on event.name in the journey's trigger.
   'api.event': 'api_event',
+  'product.back_in_stock': 'back_in_stock',
+  'product.price_dropped': 'price_drop',
+  'contact.birthday': 'birthday',
 };
 
 /**

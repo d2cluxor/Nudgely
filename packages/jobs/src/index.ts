@@ -28,6 +28,7 @@ import {
 import { erasuresRun, erasuresSweep } from './tasks/erasure';
 import { campaignSend, campaignStart, campaignsDueSweep } from './tasks/campaigns';
 import { adConversions, adConversionsSweep } from './tasks/ads';
+import { birthdaysSweep } from './tasks/birthdays';
 import { catalogSync, catalogSyncSweep } from './tasks/catalog';
 import { journeysAdvance, journeysSweep } from './tasks/journeys';
 import { rfmCompute, rfmNightly } from './tasks/rfm';
@@ -106,6 +107,7 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   whatsappAppSyncSweep,
   adConversionsSweep,
   catalogSyncSweep,
+  birthdaysSweep,
   emailEventsSweep,
   emailDomainsSweep,
   billingPaymentsSweep,

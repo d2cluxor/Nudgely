@@ -99,7 +99,14 @@ export const INSTALLABLE_PLAYBOOKS = [
   'cross_sell',
   'replenishment',
   'win_back',
+  'back_in_stock',
+  'price_drop',
+  'birthday',
+  'api_event',
 ] as const;
+/** Playbooks that can be set up more than once (one journey per event name). */
+const REPEATABLE_PLAYBOOKS = ['api_event'];
+export const API_EVENT_NAME_RE = /^[a-z][a-z0-9_.]{1,63}$/;
 /** A send whose outcome was never recorded for this long is marked failed, never re-sent. */
 const STALE_SEND_MINUTES = 10;
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -193,6 +200,8 @@ export interface PlaybookSetup {
   notes: string[];
   /** Welcome-style journeys: offer to include contacts whose consent came from a CSV import. */
   asksAboutImports: boolean;
+  /** Custom event (API): ask for the event name. */
+  asksEventName: boolean;
   /** Welcome series choices (F-11D): message count, welcome code, keep going after an order. */
   welcome: { currentCode: string | null } | null;
   /** COD-to-prepaid choices: the discount for paying online, as currently saved. */
@@ -341,6 +350,23 @@ function installNotes(def: JourneyDefinition): string[] {
     notes.push('Starts when you fulfil an order in Shopify, once per order. Marketing message: quiet hours, message limits and opt-outs apply.');
   if (def.trigger?.type === 'fulfillment_status_changed' && def.nodes.some((n) => n.type === 'wait_delay'))
     notes.push('Starts when the shipment is marked delivered, which needs a shipping app that updates the status in Shopify. Replies (ratings, comments) arrive in the inbox.');
+  if (def.trigger?.type === 'back_in_stock' || def.trigger?.type === 'price_drop')
+    notes.push(
+      def.trigger.type === 'back_in_stock'
+        ? 'Starts when a variant that had no stock gets stock again in Shopify (stock must be tracked there).'
+        : 'Starts when a variant’s price falls by 10% or more in Shopify. The message shows the new and old price.',
+      'Goes to people who asked to be told (through the API), viewed the product, or left it in a cart in the last 30 days, and have not bought it since. Up to 2,000 people per change, at most once a week per product.',
+      'Checked again just before sending: nothing goes out if it sold out again, the price went back up, or the product was hidden. Marketing message: quiet hours, message limits and opt-outs apply.',
+    );
+  if (def.trigger?.type === 'birthday')
+    notes.push(
+      'Uses the “birthday” field on the contact (for example 1994-08-21, or --08-21 without the year). Add it on the contact page, in a file import, or through the API.',
+      'Sent once a year on the day, in your workspace’s time zone, from the morning (quiet hours apply). People born on 29 February get it on 28 February in other years.',
+    );
+  if (def.trigger?.type === 'api_event')
+    notes.push(
+      'Starts each time your system sends this event for a known contact through POST /v1/events. Put template values in properties.variables, for example {"body.3": "you are now a Gold member."}.',
+    );
   if (def.trigger?.type === 'order_cancelled')
     notes.push('Sent when an order is cancelled in Shopify, including COD orders the customer asked to cancel once you cancel them there.');
   if (def.trigger?.type === 'fulfillment_status_changed' && !def.nodes.some((n) => n.type === 'wait_delay'))
@@ -466,6 +492,7 @@ export async function playbookSetup(pool: Pool, actor: Actor, key: string): Prom
           : n,
       ),
       asksAboutImports: p.trigger_type === 'marketing_consent_granted',
+      asksEventName: p.trigger_type === 'api_event',
       welcome: p.default_definition.nodes.some((n) => n.config.code_template_key || n.config.variant)
         ? { currentCode: (await db.query<{ welcome_code: string | null }>(`select welcome_code from workspace_settings limit 1`)).rows[0]?.welcome_code ?? null }
         : null,
@@ -523,6 +550,59 @@ export function starterTemplates(linkBase: string): Record<string, TemplateDraft
         'body.1': name,
         'body.2': { sample: 'Masala chai', binding: 'product.title', fallback: 'the product you viewed' },
         'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'product.url' },
+      },
+    },
+    back_in_stock_alert: {
+      ...base,
+      name: 'back_in_stock_alert',
+      category: 'marketing',
+      body: 'Good news {{1}}! {{2}} is back in stock 🎉 It sold out fast last time, so grab yours while it lasts.',
+      footer: 'Reply STOP to opt out',
+      buttons: [{ type: 'url', text: 'Shop now', url: `${linkBase}/l/{{1}}` }],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: 'Masala chai (250 g)', binding: 'product.title', fallback: 'A product you wanted' },
+        'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'product.url' },
+      },
+    },
+    price_drop_alert: {
+      ...base,
+      name: 'price_drop_alert',
+      category: 'marketing',
+      body: 'Hi {{1}}, {{2}} just got cheaper: now {{3}} (was {{4}}). Tap below before the price changes.',
+      footer: 'Reply STOP to opt out',
+      buttons: [{ type: 'url', text: 'See the new price', url: `${linkBase}/l/{{1}}` }],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: 'Masala chai (250 g)', binding: 'product.title', fallback: 'a product you liked' },
+        'body.3': { sample: '₹299', binding: 'product.price', fallback: 'lower' },
+        'body.4': { sample: '₹349', binding: 'product.old_price', fallback: 'more' },
+        'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'product.url' },
+      },
+    },
+    birthday_wish: {
+      ...base,
+      name: 'birthday_wish',
+      category: 'marketing',
+      body: 'Happy birthday {{1}}! 🎂 Everyone at {{2}} wishes you a wonderful year. Here is a gift for you: use code {{3}} this week.',
+      footer: 'Reply STOP to opt out',
+      buttons: [],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: 'Chai Co', binding: 'shop.name' },
+        'body.3': { sample: 'BDAY15', binding: 'static', fallback: 'BDAY15' },
+      },
+    },
+    custom_event_message: {
+      ...base,
+      name: 'custom_event_message',
+      category: 'utility',
+      body: 'Hi {{1}}, an update on your account with {{2}}: {{3}} Reply here if you have any questions.',
+      buttons: [],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: 'Chai Co', binding: 'shop.name' },
+        'body.3': { sample: 'you are now a Gold member.', binding: 'static', fallback: 'please check your account.' },
       },
     },
     cod_confirm: {
@@ -781,6 +861,8 @@ export interface InstallInput {
   prepaidTiming?: PrepaidTiming;
   /** COD-to-prepaid: the discount for paying online (default none). */
   prepaid?: Partial<PrepaidDiscount>;
+  /** Custom event (API): the event name that starts the journey, e.g. "loyalty.tier_upgraded". */
+  eventName?: string;
 }
 
 /**
@@ -837,6 +919,18 @@ async function buildFromPlaybook(
     for (const n of def.nodes) delete n.config.prepaid_timing;
     prepaid = discount;
   }
+  if (def.trigger.type === 'api_event') {
+    const name = String(input.eventName ?? '').trim();
+    if (!API_EVENT_NAME_RE.test(name))
+      throw new JourneyError('invalid', 'Type the event name your system sends: lowercase letters, digits, _ or . (for example loyalty.tier_upgraded).');
+    const taken = await db.query(
+      `select 1 from journeys where trigger_type = 'api_event' and status <> 'archived'
+          and trigger_filter @> jsonb_build_object('rules', jsonb_build_array(jsonb_build_object('field', 'event.name', 'value', $1::text)))`,
+      [name],
+    );
+    if (taken.rowCount) throw new JourneyError('exists', `A journey already starts on "${name}". Open it from the journeys list.`);
+    def.trigger.filters = { op: 'and', rules: [{ field: 'event.name', operator: 'eq', value: name }] };
+  }
   for (const n of def.nodes) {
     if (n.type !== 'send_whatsapp') continue;
     const tk = String(n.config.template_key ?? '');
@@ -865,14 +959,19 @@ export async function installPlaybook(pool: Pool, actor: Actor, key: string, inp
   assertCan(actor.role, 'journeys.write');
   return withWorkspace(pool, ctx(actor), async (db) => {
     const p = await loadPlaybook(db, key);
-    const existing = await db.query(`select 1 from journeys where playbook_key = $1 and status <> 'archived'`, [key]);
-    if (existing.rowCount) throw new JourneyError('exists', 'This playbook is already set up. Open it from the journeys list.');
+    if (!REPEATABLE_PLAYBOOKS.includes(key)) {
+      const existing = await db.query(`select 1 from journeys where playbook_key = $1 and status <> 'archived'`, [key]);
+      if (existing.rowCount) throw new JourneyError('exists', 'This playbook is already set up. Open it from the journeys list.');
+    }
     const { def, welcomeCode, prepaid } = await buildFromPlaybook(db, p, input);
     if (def.trigger.type === 'order_cod_confirmed' && !(await hasCodConfirmation(db)))
       throw new JourneyError('invalid', 'Set up the COD confirmation journey first, or send the offer 15 minutes after the order.');
     if (welcomeCode) await saveWelcomeCode(db, actor, welcomeCode);
     if (prepaid) await savePrepaidDiscount(db, actor, prepaid);
-    const name = (input.name ?? p.name).trim().replace(/\s+/g, ' ').slice(0, 120) || p.name;
+    const fallbackName = def.trigger.type === 'api_event' ? `Custom event: ${String(input.eventName).trim()}` : p.name;
+    // The setup form fills in the playbook name: for a custom event, the event name says more.
+    const given = input.name?.trim() === p.name && def.trigger.type === 'api_event' ? '' : input.name;
+    const name = (given || fallbackName).trim().replace(/\s+/g, ' ').slice(0, 120) || fallbackName;
     const j = await db.query<{ id: string }>(
       `insert into journeys (workspace_id, name, status, trigger_type, trigger_filter, playbook_key, playbook_version, reentry_policy, created_by, install_notes)
        values ($1, $2, 'draft', $3, $4, $5, $6, $7, $8, $9) returning id`,
@@ -1698,9 +1797,33 @@ async function triggerContext(db: Queryable, ev: DomainEventRow): Promise<Record
   }
   if (ev.aggregate_type === 'product' && ev.aggregate_id) {
     const product = await productContext(db, ev.aggregate_id);
-    return product ? { product } : null;
+    if (!product) return null;
+    // Back in stock and price drop: the variant and the prices from the change.
+    const pl = ev.payload;
+    if (ev.event_type === 'product.back_in_stock' || ev.event_type === 'product.price_dropped')
+      return {
+        product: {
+          ...product,
+          variant_external_id: pl.variant_external_id ?? null,
+          variant_title: pl.variant_title ?? null,
+          price: pl.price ?? null,
+          old_price: pl.old_price ?? null,
+          drop_percent: pl.drop_percent ?? null,
+        },
+      };
+    return { product };
   }
   return {};
+}
+
+/** Template values an API event carries in "variables" ({"body.2": "Gold"}). */
+function eventVariables(ev: unknown): Record<string, string> {
+  const vars = (ev as { variables?: unknown; properties?: { variables?: unknown } } | null)?.properties?.variables;
+  if (!vars || typeof vars !== 'object' || Array.isArray(vars)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(vars).slice(0, 20))
+    if (/^(header|body|button)\.\d+(\.\d+)?$/.test(k) && typeof v === 'string' && v.length <= 1024) out[k] = v;
+  return out;
 }
 
 /** A product from our Shopify copy: its name and its page on the store (built here, never from the event). */
@@ -1750,7 +1873,7 @@ async function enroll(db: Queryable, workspaceId: string, ev: DomainEventRow): P
     const maxAge = parseDuration(def.settings?.max_enrollment_age);
     if (maxAge != null && new Date(ev.occurred_at).getTime() + maxAge < Date.now()) continue;
     // Browse abandonment (F-11E): one reminder per person at a time, at most once per cooldown.
-    if (trigger === 'product_viewed') {
+    if (trigger === 'product_viewed' || trigger === 'back_in_stock' || trigger === 'price_drop') {
       // Still running for this person: the newer event refreshes what the message will say.
       const running = await db.query<{ id: string }>(
         `select id from journey_enrollments where journey_id = $1 and contact_id = $2 and status in ('active', 'waiting') limit 1`,
@@ -2039,6 +2162,20 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
     const asked = await db.query(`select 1 from cod_confirmations where order_id = $1 and state = 'cancel_requested'`, [e.trigger_ref_id]);
     if (asked.rowCount) return skip('order_under_review');
   }
+  if (e.trigger_type === 'back_in_stock' || e.trigger_type === 'price_drop') {
+    const product = (e.context.product ?? {}) as { id?: unknown; variant_external_id?: unknown; price?: unknown };
+    if (!isUuid(product.id)) return skip('product_unavailable');
+    const v = await db.query<{ status: string; inventory_quantity: number | null; price: string | null }>(
+      `select p.status, v.inventory_quantity, v.price::text from products p
+         left join product_variants v on v.product_id = p.id and v.external_id = $2 where p.id = $1`,
+      [product.id, String(product.variant_external_id ?? '')],
+    );
+    const row = v.rows[0];
+    if (!row || row.status !== 'active') return skip('product_unavailable');
+    // Sold out again, or the price went back up since: the message would be wrong.
+    if (e.trigger_type === 'back_in_stock' && row.inventory_quantity !== null && row.inventory_quantity <= 0) return skip('product_unavailable');
+    if (e.trigger_type === 'price_drop' && row.price !== null && product.price != null && Number(row.price) > Number(product.price)) return skip('product_unavailable');
+  }
   if (e.trigger_type === 'product_viewed') {
     const pid = (e.context.product as { id?: unknown } | undefined)?.id;
     const live = isUuid(pid) ? await db.query(`select 1 from products where id = $1 and status = 'active'`, [pid]) : null;
@@ -2208,6 +2345,10 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
       checkoutFirstItem: (checkout.first_item_title as string | null) ?? null,
       productTitle: (product.title as string | null) ?? null,
       productUrl: (product.url as string | null) ?? null,
+      productPrice: product.price == null ? null : formatInr(product.price),
+      productOldPrice: product.old_price == null ? null : formatInr(product.old_price),
+      // API events: "variables" in the event fill template slots, as in POST /v1/messages.
+      ...(e.trigger_type === 'api_event' ? { overrides: eventVariables(e.context.trigger_event) } : {}),
       paymentUrl: (payment.url as string | null) ?? null,
       paymentAmount: formatInr(payment.amount),
       paymentSaving: Number(payment.saving) > 0 ? formatInr(payment.saving) : null,

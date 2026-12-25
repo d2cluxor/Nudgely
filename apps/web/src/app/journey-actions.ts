@@ -100,6 +100,7 @@ export async function installPlaybookAction(
       continueAfterOrder: form.get('continueAfterOrder') === 'on',
       prepaid: prepaidFrom(form),
       prepaidTiming: form.get('prepaidTiming') === 'after_confirm' ? 'after_confirm' : 'standalone',
+      eventName: String(form.get('eventName') ?? ''),
     });
   } catch (err) {
     const msg = friendly(err);

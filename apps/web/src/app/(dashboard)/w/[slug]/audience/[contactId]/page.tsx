@@ -4,9 +4,9 @@ import { notFound } from 'next/navigation';
 import { ArrowLeft, Download, TriangleAlert } from 'lucide-react';
 import { can } from '@nudgely/core';
 import { contactTimeline, getContact, listContactOrders, listErasureRequests } from '@nudgely/db';
-import { changeConsentAction } from '@/app/contact-actions';
+import { changeConsentAction, setBirthdayAction } from '@/app/contact-actions';
 import { requestErasureAction } from '@/app/erasure-actions';
-import { ConsentChangeForm } from '@/components/contact-forms';
+import { BirthdayField, ConsentChangeForm } from '@/components/contact-forms';
 import { ContactTimeline } from '@/components/contact-timeline';
 import { WaConversation, WaHeader, WaNote } from '@/components/wa-chat';
 import { RequestErasureForm } from '@/components/erasure-forms';
@@ -127,6 +127,18 @@ export default async function ContactPage({
             <dd className="font-mono text-xs leading-5">{contact.phone ?? '—'}</dd>
             <dt className="text-fg-muted">Email</dt>
             <dd>{contact.email ?? '—'}</dd>
+            <dt className="text-fg-muted">Birthday</dt>
+            <dd>
+              <BirthdayField
+                value={
+                  typeof contact.attributes.birthday === 'string'
+                    ? contact.attributes.birthday
+                    : null
+                }
+                canEdit={can(membership.role, 'contacts.import')}
+                action={setBirthdayAction.bind(null, slug, contact.id)}
+              />
+            </dd>
             <dt className="text-fg-muted">Tags</dt>
             <dd className="flex flex-wrap gap-1">
               {contact.tags.length

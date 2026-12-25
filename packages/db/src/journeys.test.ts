@@ -158,6 +158,10 @@ describe.skipIf(!url)('journeys against Postgres', () => {
       'cross_sell',
       'replenishment',
       'win_back',
+      'back_in_stock',
+      'price_drop',
+      'birthday',
+      'api_event',
     ]);
     const setup = await playbookSetup(pool, as(), 'cod_confirmation');
     expect(setup.slots.map((s) => [s.key, s.kind])).toEqual([

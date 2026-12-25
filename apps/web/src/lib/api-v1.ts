@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { ApiError, pageLimit } from '@nudgely/core';
 import {
   apiContactConsents,
+  apiCreateProductAlert,
   apiGetContact,
   apiGetMessage,
   apiGetOrder,
@@ -154,6 +155,11 @@ const ROUTES: Array<{ method: string; path: string; handler: Handler }> = [
     method: 'GET',
     path: '/orders/:id',
     handler: async (c, [id]) => ({ body: await apiGetOrder(appPool(), c.p, c.rid, id!) }),
+  },
+  {
+    method: 'POST',
+    path: '/product-alerts',
+    handler: async (c) => apiCreateProductAlert(appPool(), identityHasher(), c.p, c.rid, c.body),
   },
   {
     method: 'GET',

@@ -7,6 +7,8 @@ import {
   maskPhone,
   normalizeEmail,
   normalizePhone,
+  formatBirthday,
+  parseBirthday,
   type Channel,
   type ConsentPurpose,
   type ConsentState,
@@ -38,7 +40,7 @@ function ctx(a: ContactActor) {
 
 export class ContactError extends Error {
   constructor(
-    public readonly code: 'no_identity' | 'not_found' | 'evidence_required' | 'invalid_consent',
+    public readonly code: 'no_identity' | 'not_found' | 'evidence_required' | 'invalid_consent' | 'invalid',
     message: string,
   ) {
     super(message);
@@ -465,4 +467,34 @@ export async function exportContactConsent(pool: Pool, actor: ContactActor & { r
 
 function isUuid(v: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+}
+
+// ---------------------------------------------------------------------------
+// Birthday (B6): the contact attribute "birthday" the birthday journey reads
+// ---------------------------------------------------------------------------
+/** Set or clear a contact's birthday ("1994-08-21", or "--08-21" without the year). */
+export async function setContactBirthday(
+  pool: Pool,
+  actor: ContactActor & { userId: string; role: WorkspaceRole },
+  contactId: string,
+  raw: string | null,
+): Promise<string | null> {
+  assertCan(actor.role, 'contacts.import');
+  let value: string | null = null;
+  if (raw && raw.trim()) {
+    const b = parseBirthday(raw.trim());
+    if (!b) throw new ContactError('invalid', 'Use a date like 1994-08-21, or --08-21 if you do not know the year.');
+    value = formatBirthday(b);
+  }
+  if (!isUuid(contactId)) throw new ContactError('not_found', 'Contact not found.');
+  await withWorkspace(pool, ctx(actor), async (db) => {
+    const r = await db.query(
+      `update contacts set attributes = case when $2::text is null then attributes - 'birthday' else attributes || jsonb_build_object('birthday', $2::text) end,
+              updated_at = now()
+        where id = $1 and deleted_at is null`,
+      [contactId, value],
+    );
+    if (!r.rowCount) throw new ContactError('not_found', 'Contact not found.');
+  });
+  return value;
 }

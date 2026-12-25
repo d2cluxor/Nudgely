@@ -2,7 +2,12 @@
 
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
-import { ContactError, changeConsentManually, upsertContact } from '@nudgely/db';
+import {
+  ContactError,
+  changeConsentManually,
+  setContactBirthday,
+  upsertContact,
+} from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { identityHasher } from '@/lib/keys';
 import { requireMembership } from '@/lib/session';
@@ -99,4 +104,27 @@ export async function changeConsentAction(
   revalidatePath(`/w/${slug}/audience/${contactId}`);
   revalidatePath(`/w/${slug}/audience`);
   return { ok: true };
+}
+
+export async function setBirthdayAction(
+  slug: string,
+  contactId: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const { user, membership } = await requireMembership(slug);
+  try {
+    const saved = await setContactBirthday(
+      appPool(),
+      { workspaceId: membership.workspaceId, userId: user.id, role: membership.role },
+      contactId,
+      text(form, 'birthday') || null,
+    );
+    revalidatePath(`/w/${slug}/audience/${contactId}`);
+    return { values: { saved: saved ?? '' } };
+  } catch (err) {
+    const f = friendly(err);
+    if (f) return f;
+    throw err;
+  }
 }

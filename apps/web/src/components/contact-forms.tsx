@@ -186,3 +186,90 @@ export function ConsentChangeForm({
     </form>
   );
 }
+
+/** Birthday on the contact page: shown, and editable inline for roles that can edit contacts. */
+export function BirthdayField({
+  value,
+  canEdit,
+  action,
+}: {
+  value: string | null;
+  canEdit: boolean;
+  action: Action;
+}) {
+  const [state, formAction, pending] = useActionState(action, {});
+  const [editing, setEditing] = useState(false);
+  const shown = state.values?.saved !== undefined ? state.values.saved || null : value;
+  const label = (v: string | null) => {
+    if (!v) return '—';
+    const m = /^(?:(\d{4})-|--)(\d{2})-(\d{2})$/.exec(v);
+    if (!m) return v;
+    const d = new Date(Date.UTC(2000, Number(m[2]) - 1, Number(m[3])));
+    const dm = new Intl.DateTimeFormat('en-IN', {
+      day: 'numeric',
+      month: 'long',
+      timeZone: 'UTC',
+    }).format(d);
+    return m[1] ? `${dm} ${m[1]}` : dm;
+  };
+  // An error keeps the form open so it can be fixed.
+  if ((!editing && !state.error) || !canEdit)
+    return (
+      <span className="flex items-center gap-2">
+        <span data-testid="contact-birthday">{label(shown)}</span>
+        {canEdit ? (
+          <button
+            type="button"
+            onClick={() => setEditing(true)}
+            className="text-xs text-primary hover:underline"
+          >
+            {shown ? 'Change' : 'Add'}
+          </button>
+        ) : null}
+      </span>
+    );
+  return (
+    <form
+      action={(f) => {
+        formAction(f);
+        setEditing(false);
+      }}
+      className="flex flex-wrap items-center gap-2"
+    >
+      <label htmlFor="birthday" className="sr-only">
+        Birthday
+      </label>
+      <input
+        id="birthday"
+        name="birthday"
+        defaultValue={shown ?? ''}
+        placeholder="1994-08-21 or --08-21"
+        pattern="(\d{4}|-)-\d{2}-\d{2}"
+        className="min-h-9 w-44 rounded-md border border-border-input bg-bg px-2 font-mono text-xs"
+        aria-describedby="birthday-help"
+      />
+      <button
+        type="submit"
+        disabled={pending}
+        className="min-h-9 rounded-md bg-primary px-3 text-xs font-semibold text-primary-fg disabled:opacity-60"
+      >
+        Save
+      </button>
+      <button
+        type="button"
+        onClick={() => setEditing(false)}
+        className="min-h-9 px-2 text-xs text-fg-muted hover:text-fg"
+      >
+        Cancel
+      </button>
+      <span id="birthday-help" className="w-full text-xs text-fg-muted">
+        Year first. Leave the year out with --MM-DD. Empty removes it.
+      </span>
+      {state.error ? (
+        <p role="alert" className="w-full text-xs text-danger">
+          {state.error}
+        </p>
+      ) : null}
+    </form>
+  );
+}

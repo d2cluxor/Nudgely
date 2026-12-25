@@ -29,7 +29,8 @@ export default async function JourneysPage({ params }: { params: Promise<{ slug:
     listJourneys(appPool(), actor),
     listPlaybooks(appPool(), actor),
   ]);
-  const available = playbooks.filter((p) => !p.journeyId);
+  // The custom-event playbook can be set up once per event name, so it stays on offer.
+  const available = playbooks.filter((p) => !p.journeyId || p.key === 'api_event');
 
   return (
     <>

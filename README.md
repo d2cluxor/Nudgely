@@ -778,6 +778,28 @@ Settings → **Get subscribers** (also linked from Audience).
 - Menu messages and answers are customer-care replies inside the 24-hour window (free up to 1,000 a month per number).
 - Under the hood: `@nudgely/core` `interactive.ts` builds reply-button, list and link-button messages with WhatsApp's length limits; a queued service message with `rendered.interactive` is sent as an interactive message by the worker. Journeys and the AI assistant still send plain text; buttons there come later.
 
+## Back in stock, price drop, birthday and custom event journeys
+
+- **Back in stock / Price drop.** When a Shopify product update shows a variant going from sold
+  out (0 or less) to in stock, or its price falling by 5% or more, we look for interested
+  customers: those who asked to be told (`POST /v1/product-alerts`, for a "Notify me" button),
+  viewed the product (logged in) or left it in a cart in the last 30 days, and have not bought it
+  since. Each gets one event (at most 2,000 per change) and the journey sends the message. The
+  price drop playbook only messages for drops of 10% or more; templates can use
+  `product.price` and `product.old_price`. Before sending we check again: if the product sold out,
+  was archived or its price went back up, the message is skipped. Each product messages a
+  customer at most once a week. Untracked stock and archived products never count.
+- **Birthday.** Uses the contact field `birthday` (`1994-08-21`, or `--08-21` without the year),
+  set on the contact page, by a "Birthday"/"Date of birth"/"DOB" column in file imports, or by
+  the API. The `birthdays-sweep` job runs hourly and, from 9 am in the workspace time zone,
+  raises today's birthdays once a year. 29 February birthdays are celebrated on 28 February in
+  other years. The starter template has a static code (BDAY15): change it to your own.
+- **Custom event (API).** Set up once per event name (for example `loyalty.tier_upgraded`). Each
+  `POST /v1/events` with that name for a known contact starts a run; `variables`
+  (`{"body.3": "Gold"}`) fill the template slots, falling back to the template's own values.
+- Normal rules still apply: consent, quiet hours and the daily frequency cap (a birthday wish
+  can be held back by the cap if the customer had other marketing messages that day).
+
 ## Repeat-purchase and feedback journey notes
 
 - Five more playbooks (P2), each one wait and one template from the template library:

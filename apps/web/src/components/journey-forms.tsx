@@ -219,6 +219,7 @@ export function PlaybookSetupForm({
   slots,
   templates,
   asksAboutImports = false,
+  asksEventName = false,
   welcome = null,
   prepaid = null,
   prepaidTiming = null,
@@ -228,6 +229,8 @@ export function PlaybookSetupForm({
   slots: SlotView[];
   templates: TemplateView[];
   asksAboutImports?: boolean;
+  /** Custom event (API): the event name that starts the journey. */
+  asksEventName?: boolean;
   /** Welcome series choices; null for other playbooks. */
   welcome?: { currentCode: string | null } | null;
   /** COD-to-prepaid choices; null for other playbooks. */
@@ -270,6 +273,32 @@ export function PlaybookSetupForm({
           className={inputCls}
         />
       </div>
+      {asksEventName ? (
+        <div>
+          <label htmlFor="j-event" className="block text-sm font-medium">
+            Event name
+          </label>
+          <input
+            id="j-event"
+            name="eventName"
+            required
+            maxLength={64}
+            pattern="[a-z][a-z0-9_.]{1,63}"
+            placeholder="loyalty.tier_upgraded"
+            defaultValue={v.eventName ?? ''}
+            className={`${inputCls} font-mono`}
+            aria-describedby="j-event-help"
+          />
+          <p id="j-event-help" className="mt-1 text-xs text-fg-muted">
+            The name your system sends to POST /v1/events: lowercase letters, digits, _ and dots.
+            Each event starts this journey for that contact. See the{' '}
+            <a href="/developers#post-events" className="text-primary hover:underline">
+              API docs
+            </a>
+            .
+          </p>
+        </div>
+      ) : null}
       {welcome ? (
         <fieldset className="space-y-4">
           <legend className="mb-1 text-sm font-semibold">Series</legend>

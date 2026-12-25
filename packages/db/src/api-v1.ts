@@ -9,11 +9,14 @@ import {
   normalizeEmail,
   normalizePhone,
   notFound,
+  formatBirthday,
+  parseBirthday,
   page,
   type ConsentState,
 } from '@nudgely/core';
 import { apiCtx, requireScope, type ApiPrincipal } from './api-keys';
 import { approvedTemplate, messagingPolicies } from './campaigns';
+import { ProductAlertError, saveProductAlert } from './product-journeys';
 import { prepareContact, upsertPrepared } from './contacts';
 import type { IdentityHasher } from './identity-hasher';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
@@ -56,6 +59,14 @@ function attrs(o: Json, key: string): Json | undefined {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw invalid(`${key} must be an object.`, key);
   if (JSON.stringify(v).length > 8000) throw invalid(`${key} is too large (8 KB at most).`, key);
   return v as Json;
+}
+/** "birthday": 1994-08-21 or --08-21 (no year); null clears it. Undefined when absent. */
+function birthdayParam(o: Json): string | null | undefined {
+  if (o.birthday === undefined) return undefined;
+  if (o.birthday === null || o.birthday === '') return null;
+  const b = parseBirthday(o.birthday);
+  if (!b) throw invalid('birthday must be YYYY-MM-DD, or --MM-DD without the year.', 'birthday');
+  return formatBirthday(b);
 }
 function dateParam(raw: string | null | undefined, key: string): Date | null {
   if (!raw) return null;
@@ -104,6 +115,7 @@ function contactJson(c: ContactRowDb) {
     email: c.email,
     tags: c.tags ?? [],
     attributes: c.attributes ?? {},
+    birthday: typeof c.attributes?.birthday === 'string' ? c.attributes.birthday : null,
     source: c.source,
     total_orders: c.total_orders ?? 0,
     total_spent: { amount: money(c.total_spent ?? 0), currency: 'INR' },
@@ -169,6 +181,8 @@ export async function apiUpsertContact(pool: Pool, hasher: IdentityHasher, p: Ap
     attributes: attrs(o, 'attributes') ?? {},
     source: 'api',
   };
+  const birthday = birthdayParam(o);
+  if (birthday) input.attributes = { ...input.attributes, birthday };
   const prepared = await prepareContact(hasher, p.workspaceId, input);
   if (!prepared.ok)
     throw new ApiError('invalid_request', prepared.phoneInvalid ? 'invalid_phone' : 'validation_failed',
@@ -189,7 +203,9 @@ export async function apiUpdateContact(pool: Pool, p: ApiPrincipal, rid: string,
   const last = optStr(o, 'last_name', 100);
   const add = strList(o, 'add_tags');
   const remove = strList(o, 'remove_tags');
-  const a = attrs(o, 'attributes');
+  let a = attrs(o, 'attributes');
+  const birthday = birthdayParam(o);
+  if (birthday !== undefined) a = { ...(a ?? {}), birthday };
   return run(pool, p, rid, async (db) => {
     const c = await contactById(db, id);
     if (!c) throw notFound('Contact');
@@ -199,7 +215,7 @@ export async function apiUpdateContact(pool: Pool, p: ApiPrincipal, rid: string,
          first_name = case when $2 then $3 else first_name end,
          last_name = case when $4 then $5 else last_name end,
          tags = (select coalesce(array_agg(distinct t), '{}') from unnest(tags || $6::text[]) t where t <> all($7::text[])),
-         attributes = attributes || $8::jsonb, updated_at = now()
+         attributes = jsonb_strip_nulls(attributes || $8::jsonb), updated_at = now()
        where id = $1`,
       [id, first !== undefined, first || null, last !== undefined, last || null, add, remove, a ?? {}],
     );
@@ -492,6 +508,13 @@ export async function apiRecordEvents(pool: Pool, hasher: IdentityHasher, p: Api
     const props = e.properties === undefined ? {} : e.properties;
     if (!props || typeof props !== 'object' || Array.isArray(props) || JSON.stringify(props).length > 8000)
       throw invalid(`events[${i}].properties must be an object (8 KB at most).`, `events[${i}].properties`);
+    // Template values for a journey this event starts: {"body.3": "Gold"}.
+    if (e.variables !== undefined) {
+      const v = e.variables;
+      if (!v || typeof v !== 'object' || Array.isArray(v) || Object.values(v).some((x) => typeof x !== 'string' || x.length > 1024))
+        throw invalid(`events[${i}].variables must map slots ("body.1") to strings.`, `events[${i}].variables`);
+      (props as Json).variables = v;
+    }
     const at = dateParam(typeof e.occurred_at === 'string' ? e.occurred_at : null, `events[${i}].occurred_at`) ?? new Date();
     if (at.getTime() < Date.now() - 7 * 86400_000 || at.getTime() > Date.now() + 5 * 60_000)
       throw invalid(`events[${i}].occurred_at must be within the last 7 days.`, `events[${i}].occurred_at`);
@@ -649,5 +672,39 @@ export async function apiListJourneys(pool: Pool, p: ApiPrincipal, rid: string, 
       data: pg.data.map((j) => ({ object: 'journey', id: j.id, name: j.name, status: j.status, trigger: j.trigger_type, active_enrollments: j.active, created_at: iso(j.created_at) })),
       has_more: pg.has_more, next_cursor: pg.next_cursor,
     };
+  });
+}
+
+// -- product alerts ------------------------------------------------------------------------
+
+/** "Tell me when it is back" (or cheaper) for one contact and product. */
+export async function apiCreateProductAlert(pool: Pool, hasher: IdentityHasher, p: ApiPrincipal, rid: string, body: unknown) {
+  requireScope(p, 'contacts:write');
+  const o = obj(body);
+  const kind = o.kind ?? 'back_in_stock';
+  if (kind !== 'back_in_stock' && kind !== 'price_drop') throw invalid('kind must be "back_in_stock" or "price_drop".', 'kind');
+  const productId = isUuid(o.product_id) ? o.product_id : null;
+  const external = typeof o.shopify_product_id === 'string' || typeof o.shopify_product_id === 'number' ? String(o.shopify_product_id) : null;
+  if (!productId && !external) throw invalid('Send product_id, or shopify_product_id.', 'product_id');
+  const ref = o.contact && typeof o.contact === 'object' ? (o.contact as Json) : {};
+  return run(pool, p, rid, async (db) => {
+    let contactId: string | null = null;
+    if (isUuid(ref.id)) contactId = ref.id;
+    else {
+      const ph = typeof ref.phone === 'string' ? normalizePhone(ref.phone) : null;
+      const em = typeof ref.email === 'string' ? normalizeEmail(ref.email) : null;
+      const hm = ph?.ok ? { type: 'phone', v: ph.e164 } : em ? { type: 'email', v: em } : null;
+      if (hm)
+        contactId = (await db.query<{ contact_id: string }>(`select contact_id from contact_identities where type = $1 and value_hmac = $2`, [hm.type, await hasher.hash(p.workspaceId, hm.type, hm.v)])).rows[0]?.contact_id ?? null;
+    }
+    if (!contactId) throw new ApiError('not_found', 'contact_not_found', 'No contact with that id, phone or email. Create it first with POST /v1/contacts.', { param: 'contact' });
+    if (p.environment === 'test') return { status: 200, body: { object: 'product_alert', livemode: false, simulated: true, kind } };
+    try {
+      const r = await saveProductAlert(db, p.workspaceId, { contactId, productId, productExternalId: external, kind, source: optStr(o, 'source', 40) || 'api' });
+      return { status: r.created ? 201 : 200, body: { object: 'product_alert', id: r.id, contact_id: contactId, product_id: r.productId, kind, created: r.created } };
+    } catch (err) {
+      if (err instanceof ProductAlertError) throw new ApiError('not_found', err.code, err.message, { param: err.code === 'product_not_found' ? 'product_id' : 'contact' });
+      throw err;
+    }
   });
 }

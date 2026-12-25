@@ -28,6 +28,7 @@ const FIELD_LABEL: Record<ImportField, string> = {
   full_name: 'Full name',
   tags: 'Tags',
   shopify_customer_id: 'Shopify customer ID',
+  birthday: 'Birthday',
 };
 const METHOD_LABEL: Record<ConsentMethod, string> = {
   website_form: 'Sign-up form on our website',

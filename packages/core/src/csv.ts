@@ -104,6 +104,7 @@ export const IMPORT_FIELDS = [
   'full_name',
   'tags',
   'shopify_customer_id',
+  'birthday',
 ] as const;
 export type ImportField = (typeof IMPORT_FIELDS)[number];
 /** Column index per field; absent = not imported. */
@@ -120,6 +121,7 @@ const GUESSES: Array<[ImportField, RegExp]> = [
   ['last_name', /^(last[\s_-]*name|surname|family[\s_-]*name|lname)$/],
   ['full_name', /^(name|full[\s_-]*name|customer[\s_-]*name)$/],
   ['tags', /^(tags?|labels?)$/],
+  ['birthday', /^(birthday|birth[\s_-]*date|date[\s_-]*of[\s_-]*birth|dob)$/],
 ];
 
 /** Best-guess mapping from header names (Shopify customer export headers included). */
@@ -168,11 +170,17 @@ export type ConsentMethod = (typeof CONSENT_METHODS)[number];
 export const IMPORT_MAX_ROWS = 25_000;
 
 export type RowProblem =
-  'no_identity' | 'invalid_phone' | 'invalid_email' | 'conflict' | 'duplicate_in_file';
+  | 'no_identity'
+  | 'invalid_phone'
+  | 'invalid_email'
+  | 'invalid_birthday'
+  | 'conflict'
+  | 'duplicate_in_file';
 export const PROBLEM_TEXT: Record<RowProblem, string> = {
   no_identity: 'Skipped: no valid mobile or email',
   invalid_phone: 'Imported without the mobile: number not valid',
   invalid_email: 'Imported without the email: address not valid',
+  invalid_birthday: 'Imported without the birthday: use YYYY-MM-DD or --MM-DD',
   conflict: 'Imported, but a detail belongs to another contact and was not moved',
   duplicate_in_file: 'Merged with an earlier row for the same person',
 };

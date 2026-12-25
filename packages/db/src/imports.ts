@@ -6,6 +6,8 @@ import {
   assertCan,
   normalizeEmail,
   normalizePhone,
+  formatBirthday,
+  parseBirthday,
   parseCsv,
   splitFullName,
   type ConsentMethod,
@@ -122,6 +124,9 @@ function parseAndMap(req: ImportRequest): { headers: string[]; rows: MappedRow[]
       if (!p.ok) issues.push({ row, problem: 'invalid_phone', field: 'phone' });
     }
     if (emailRaw && !normalizeEmail(emailRaw)) issues.push({ row, problem: 'invalid_email', field: 'email' });
+    const birthdayRaw = cell(r, 'birthday');
+    const birthday = birthdayRaw ? parseBirthday(birthdayRaw) : null;
+    if (birthdayRaw && !birthday) issues.push({ row, problem: 'invalid_birthday', field: 'birthday' });
     let { firstName, lastName } = { firstName: cell(r, 'first_name') || null, lastName: cell(r, 'last_name') || null };
     if (!firstName && !lastName && cell(r, 'full_name')) ({ firstName, lastName } = splitFullName(cell(r, 'full_name')));
     const tags = cell(r, 'tags')
@@ -141,6 +146,7 @@ function parseAndMap(req: ImportRequest): { headers: string[]; rows: MappedRow[]
         lastName: lastName?.slice(0, 100) ?? null,
         tags,
         source: 'import',
+        ...(birthday ? { attributes: { birthday: formatBirthday(birthday) } } : {}),
       },
     };
   });

@@ -12,10 +12,12 @@ import {
   shopifyId,
   shopifyTopicKind,
   utmFromLandingSite,
+  variantChanges,
   type ShopifyMarketing,
 } from '@nudgely/core';
 import { prepareContact, upsertPrepared } from './contacts';
 import type { IdentityHasher } from './identity-hasher';
+import { raiseProductChangeEvents } from './product-journeys';
 import { handleStorefrontEvent } from './storefront';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
@@ -602,6 +604,12 @@ async function handleProduct(c: Ctx, payload: unknown): Promise<Outcome> {
   const p = parseProduct(payload);
   if (!p) return { status: 'failed', note: 'product is missing id or title', final: true };
   const syncedAt = p.updatedAt ?? new Date();
+  // Stock and prices before this update: a restock or a price cut starts B6 journeys.
+  const before = await c.db.query<{ external_id: string; title: string | null; price: string | null; inventory_quantity: number | null }>(
+    `select v.external_id, v.title, v.price::text, v.inventory_quantity from product_variants v join products pr on pr.id = v.product_id
+      where pr.store_id = $1 and pr.external_id = $2`,
+    [c.store.id, p.externalId],
+  );
   const r = await c.db.query<{ id: string }>(
     `insert into products (workspace_id, store_id, external_id, title, handle, product_type, vendor, status, image_url, tags,
                            price_min, price_max, currency, synced_at)
@@ -630,6 +638,16 @@ async function handleProduct(c: Ctx, payload: unknown): Promise<Outcome> {
     productId,
     p.variants.map((v) => v.externalId),
   ]);
+  if (!c.quiet && before.rows.length) {
+    const changes = variantChanges(
+      before.rows.map((v) => ({ externalId: v.external_id, title: v.title, price: v.price === null ? null : Number(v.price), inventoryQuantity: v.inventory_quantity })),
+      p.variants.map((v) => ({ externalId: v.externalId, title: v.title, price: v.price, inventoryQuantity: v.inventoryQuantity })),
+    );
+    if (changes.restocked.length || changes.priceDrops.length) {
+      const n = await raiseProductChangeEvents(c.db, c.workspaceId, { id: productId, externalId: p.externalId, status: p.status }, changes);
+      if (n.backInStock || n.priceDrop) return { status: 'processed', note: `back in stock: ${n.backInStock}, price drop: ${n.priceDrop}` };
+    }
+  }
   return { status: 'processed' };
 }
 

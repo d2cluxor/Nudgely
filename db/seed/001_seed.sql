@@ -1805,7 +1805,261 @@ values
   "max_enrollment_age": "P80D"
  }
 }$j$::jsonb,
- '[{"key": "win_back", "channel": "whatsapp"}]'::jsonb)
+ '[{"key": "win_back", "channel": "whatsapp"}]'::jsonb),
+
+-- B6: product, birthday and API-event playbooks (one send each).
+('back_in_stock', 'Back in stock',
+ 'Tells customers who wanted a sold-out product (asked to be told, viewed it or left it in a cart in the last 30 days) that it is available again. At most once a week per product.',
+ 'lifecycle', 'P2', 'back_in_stock',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "back_in_stock"
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "after_exit",
+  "cooldown": "P7D",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "bis:{{enrollment.contact_id}}:{{event.product_id}}"
+ },
+ "goals": [
+  {
+   "id": "g_order",
+   "event": "order_created",
+   "within": "P3D",
+   "action": "exit_enrollment",
+   "counts_as_conversion": true
+  }
+ ],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "It is back",
+   "config": {
+    "template_key": "back_in_stock_alert",
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P1D"
+ }
+}$j$::jsonb,
+ '[{"key": "back_in_stock_alert", "channel": "whatsapp"}]'::jsonb),
+
+('price_drop', 'Price drop',
+ 'Tells customers who wanted a product that its price fell by 10% or more, with the old and new price. At most once a week per product.',
+ 'lifecycle', 'P2', 'price_drop',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "price_drop",
+  "filters": {
+   "op": "and",
+   "rules": [
+    {
+     "field": "event.drop_percent",
+     "operator": "gte",
+     "value": 10
+    }
+   ]
+  }
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "after_exit",
+  "cooldown": "P7D",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "drop:{{enrollment.contact_id}}:{{event.product_id}}"
+ },
+ "goals": [
+  {
+   "id": "g_order",
+   "event": "order_created",
+   "within": "P3D",
+   "action": "exit_enrollment",
+   "counts_as_conversion": true
+  }
+ ],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "New lower price",
+   "config": {
+    "template_key": "price_drop_alert",
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P1D"
+ }
+}$j$::jsonb,
+ '[{"key": "price_drop_alert", "channel": "whatsapp"}]'::jsonb),
+
+('birthday', 'Birthday wish',
+ 'Wishes customers a happy birthday on the day, with your gift. Uses the "birthday" field on the contact.',
+ 'lifecycle', 'P2', 'birthday',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "birthday"
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "birthday:{{enrollment.contact_id}}:{{event.year}}"
+ },
+ "goals": [],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Birthday wish",
+   "config": {
+    "template_key": "birthday_wish",
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P1D"
+ }
+}$j$::jsonb,
+ '[{"key": "birthday_wish", "channel": "whatsapp"}]'::jsonb),
+
+('api_event', 'Custom event (API)',
+ 'Sends a message when your system reports an event through the API, such as a loyalty tier change. You choose the event name.',
+ 'lifecycle', 'P2', 'api_event',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "api_event",
+  "filters": {
+   "op": "and",
+   "rules": [
+    {
+     "field": "event.name",
+     "operator": "eq",
+     "value": "order.delivered_custom"
+    }
+   ]
+  }
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore"
+ },
+ "goals": [],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Message",
+   "config": {
+    "template_key": "custom_event_message",
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P1D"
+ }
+}$j$::jsonb,
+ '[{"key": "custom_event_message", "channel": "whatsapp"}]'::jsonb)
 on conflict (key) do update set name = excluded.name, description = excluded.description,
   default_definition = excluded.default_definition, required_templates = excluded.required_templates,
   trigger_type = excluded.trigger_type,
