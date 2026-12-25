@@ -69,9 +69,8 @@ const SECTIONS = [
   {
     href: 'developer',
     label: 'Developer',
-    description: 'API keys.',
-    live: false,
-    sprint: 'S4–S5',
+    description: 'API keys for the REST API.',
+    live: true,
   },
 ];
 
@@ -101,7 +100,7 @@ export default async function SettingsPage({ params }: { params: Promise<{ slug:
                     <span className="block font-medium text-fg-muted">{s.label}</span>
                     <span className="block text-sm text-fg-subtle">{s.description}</span>
                   </span>
-                  <span className="text-xs text-fg-subtle">Sprint {s.sprint}</span>
+                  <span className="text-xs text-fg-subtle">Coming soon</span>
                 </div>
               )}
             </li>

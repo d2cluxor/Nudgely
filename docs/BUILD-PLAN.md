@@ -59,8 +59,8 @@ so nothing waits on paperwork.
 | B2  | **Click-to-WhatsApp ads**: store the ad click, send purchases back to Meta (Conversions API), ad revenue report — ✅ done | M      | Meta app + dataset  |
 | B3  | **Team inbox**: auto-assignment, saved replies, internal notes, SLA timers, agent report — ✅ done                        | M      | No                  |
 | B4  | **Catalog and product messages**; carousel, limited-time-offer and coupon templates — ✅ done                             | M–L    | Meta app            |
-| B5  | **Public REST API** with key management and OpenAPI docs (build step 7) — **Next**                                        | M      | No                  |
-| B6  | **New journeys**: back in stock, price drop, birthday                                                                     | M      | Shopify Partner app |
+| B5  | **Public REST API** with key management and OpenAPI docs (build step 7) — ✅ Done                                         | M      | No                  |
+| B6  | **New journeys**: back in stock, price drop, birthday — **Next**                                                          | M      | Shopify Partner app |
 | B7  | **Campaigns**: A/B tests, recurring and drip, send to a CSV                                                               | M      | No                  |
 | B8  | **WhatsApp Flows** (in-chat forms): static first, then dynamic with an encrypted endpoint per brand                       | M / L  | Meta app            |
 | B9  | **Pay inside WhatsApp**: payment-link templates, then "review and pay" order messages with Razorpay or UPI                | S → M  | Razorpay; Meta      |

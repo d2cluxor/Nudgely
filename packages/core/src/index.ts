@@ -1,5 +1,7 @@
 export * from './tenancy';
 export * from './api-scopes';
+export * from './public-api';
+export * from './openapi';
 export * from './rbac';
 export * from './contacts';
 export * from './csv';

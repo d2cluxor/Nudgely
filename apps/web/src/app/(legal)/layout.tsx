@@ -9,6 +9,9 @@ export default function LegalLayout({ children }: { children: React.ReactNode })
             Nudgely
           </Link>
           <nav className="ml-auto flex gap-4 text-sm text-fg-muted">
+            <Link href="/developers" className="hover:text-fg">
+              Developers
+            </Link>
             <Link href="/privacy" className="hover:text-fg">
               Privacy
             </Link>

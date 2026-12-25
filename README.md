@@ -243,6 +243,27 @@ assistant does not answer carts; your team or a flow does.
 Your Meta app needs the `catalog_management` permission (plus `whatsapp_business_management`),
 and the catalog must belong to the same business.
 
+## REST API
+
+Brands connect their own systems at `/v1` (docs at `/developers`, OpenAPI 3.1 at
+`/v1/openapi.json`). An owner or admin creates keys in **Settings → Developer**: a name, live or
+test, an optional expiry and the permissions (never more than their own role). The key is shown
+once; only an HMAC-SHA256 of it with `API_KEY_PEPPER_BASE64` is stored. Revoking takes effect on
+the next request.
+
+- Endpoints: workspace; contacts (list, upsert, get, update); consent history and opt-in/out with
+  evidence; send an approved WhatsApp template; messages (list, get); templates; custom events;
+  orders, products, campaigns, segments and journeys (read only).
+- `POST /v1/messages` runs the journey checks (consent for the template's purpose, suppression,
+  frequency caps and quiet hours for marketing, paused sending) and stores a skipped message with
+  the reason instead of sending. Queued sends go out through the worker's `journeys-advance` task.
+- Limits per brand per minute come from the plan's `api_rpm` (60 by default), counted in Postgres
+  and reported in `RateLimit-*` headers. `Idempotency-Key` (required for messages and events)
+  replays the first answer for 24 hours.
+- Test keys (`pk_test_`) validate everything but store and send nothing.
+- Not built yet: write endpoints for templates, campaigns, segments and journeys; analytics;
+  managing webhooks through the API; a journey started by a custom event (with B6).
+
 ## Segment notes
 
 - Audience → Segments → rules on consent, tags, source, city, phone/email present, signup date,

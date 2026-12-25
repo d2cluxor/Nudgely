@@ -1567,7 +1567,11 @@ async function applyGoals(db: Queryable, ev: DomainEventRow): Promise<number> {
     const lookup = objectLookup({
       enrollment: { contact_id: e.contact_id },
       order: ev.aggregate_type === 'order' ? { id: ev.aggregate_id, contact_id: ev.contact_id } : {},
-      event: { ...ev.payload, name: goalsFor.find((g) => g.name)?.name, contact_id: ev.contact_id },
+      event: {
+        ...ev.payload,
+        name: ev.event_type === 'api.event' ? ev.payload.name : goalsFor.find((g) => g.name)?.name,
+        contact_id: ev.contact_id,
+      },
     });
     const goal = (e.definition.goals ?? []).find((g) => {
       if (!goalsFor.some((x) => x.event === g.event)) return false;
@@ -2654,7 +2658,7 @@ async function sendAutoReplies(pool: Pool, workspaceId: string, sender: JourneyS
        select $2, now(), id, created_at, 'failed', error_code from u`,
       [STALE_SEND_MINUTES, workspaceId],
     );
-    const r = await db.query<{ id: string; to_address: string | null; text: string | null; interactive: unknown; media: unknown; caption: string | null; provider: string }>(
+    const r = await db.query<{ id: string; to_address: string | null; text: string | null; interactive: unknown; media: unknown; caption: string | null; provider: string; tpl: { template_name: string; language: string; components: unknown[]; category?: string } | null }>(
       `with c as (
          select m.id from messages m
           where m.status = 'queued' and m.idempotency_key like 'auto:%' and m.created_at > now() - interval '1 day'
@@ -2663,14 +2667,25 @@ async function sendAutoReplies(pool: Pool, workspaceId: string, sender: JourneyS
          from c, channel_accounts a
         where m.id = c.id and a.id = m.channel_account_id
        returning m.id, m.to_address, m.rendered->>'text' as text, m.rendered->'interactive' as interactive,
-                 m.rendered->'media' as media, m.rendered->>'caption' as caption, a.provider`,
+                 m.rendered->'media' as media, m.rendered->>'caption' as caption, a.provider,
+                 case when m.rendered->>'kind' = 'template' then m.rendered end as tpl`,
     );
     return r.rows;
   });
   for (const m of claimed) {
-    const send: PendingSend = { messageId: m.id, provider: m.provider, to: m.to_address ?? '', kind: 'session', text: m.text ?? '' };
+    const send: PendingSend = { messageId: m.id, provider: m.provider, to: m.to_address ?? '', kind: m.tpl ? 'template' : 'session', text: m.text ?? '' };
     let out: SendOutcome;
-    if (!m.to_address || !m.text) out = { ok: false, errorKind: 'invalid_request', errorCode: 'no_address', retryable: false };
+    if (m.tpl && m.to_address) {
+      // A template queued by the public API (POST /v1/messages).
+      try {
+        out = await sender.template(m.provider, {
+          messageId: m.id, to: m.to_address, templateName: m.tpl.template_name, language: m.tpl.language,
+          components: m.tpl.components ?? [], ...(m.tpl.category ? { category: m.tpl.category } : {}),
+        });
+      } catch (err) {
+        out = { ok: false, errorKind: 'unknown', errorCode: String((err as Error)?.message ?? err).slice(0, 60), retryable: false };
+      }
+    } else if (!m.to_address || !m.text) out = { ok: false, errorKind: 'invalid_request', errorCode: 'no_address', retryable: false };
     else
       try {
         out = await sender.session(m.provider, {

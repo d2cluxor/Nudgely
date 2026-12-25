@@ -46,4 +46,6 @@ export * from './ads';
 export * from './team-inbox';
 export * from './template-media';
 export * from './catalog';
+export * from './api-keys';
+export * from './api-v1';
 export * from './email';

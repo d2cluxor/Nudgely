@@ -214,78 +214,83 @@ export interface SendValues {
   checkoutFirstItem?: string | null;
   /** Payload per button index for quick-reply buttons (journey replies). */
   quickReplyPayloads?: Record<number, string>;
+  /** API sends: a value per slot ("body.1", "header.1", "button.0") that wins over the binding. */
+  overrides?: Record<string, string>;
 }
 
 function valueFor(d: TemplateDraft, slot: string, v: SendValues): string {
   const spec = d.variables[slot];
   const fallback = spec?.fallback?.trim() ?? '';
   let value: string;
-  switch (spec?.binding) {
-    case 'contact.first_name':
-      value = v.firstName?.trim() ?? '';
-      break;
-    case 'contact.full_name':
-      value = v.fullName?.trim() ?? '';
-      break;
-    case 'shop.name':
-      value = v.shopName?.trim() ?? '';
-      break;
-    case 'shop.welcome_code':
-      value = v.welcomeCode?.trim() ?? '';
-      break;
-    case 'static':
-      value = fallback;
-      break;
-    case 'link.tracked':
-      value = v.linkCode?.trim() ?? '';
-      break;
-    case 'order.name':
-      value = v.orderName?.trim() ?? '';
-      break;
-    case 'order.total':
-      value = v.orderTotal?.trim() ?? '';
-      break;
-    case 'order.payment_method':
-      value = v.paymentMethod?.trim() ?? '';
-      break;
-    case 'order.tracking_url':
-      // Like the cart link: a URL button carries the tracked short-link code.
-      value = (slot.startsWith('button.') ? v.linkCode : v.trackingUrl)?.trim() ?? '';
-      break;
-    case 'order.courier':
-      value = v.courier?.trim() ?? '';
-      break;
-    case 'fulfillment.items':
-      value = v.parcelItems?.trim() ?? '';
-      break;
-    case 'checkout.recovery_url':
-      // In a URL button the parameter is the tracked short-link code; in text, the full link.
-      value = (slot.startsWith('button.') ? v.linkCode : v.checkoutRecoveryUrl)?.trim() ?? '';
-      break;
-    case 'product.title':
-      value = v.productTitle?.trim() ?? '';
-      break;
-    case 'product.url':
-      value = (slot.startsWith('button.') ? v.linkCode : v.productUrl)?.trim() ?? '';
-      break;
-    case 'payment.url':
-      value = (slot.startsWith('button.') ? v.linkCode : v.paymentUrl)?.trim() ?? '';
-      break;
-    case 'payment.amount':
-      value = v.paymentAmount?.trim() ?? '';
-      break;
-    case 'payment.saving':
-      value = v.paymentSaving?.trim() ?? '';
-      break;
-    case 'checkout.total':
-      value = v.checkoutTotal?.trim() ?? '';
-      break;
-    case 'checkout.first_item':
-      value = v.checkoutFirstItem?.trim() ?? '';
-      break;
-    default:
-      value = '';
-  }
+  const given = v.overrides?.[slot];
+  if (typeof given === 'string' && given.trim()) value = given.trim();
+  else
+    switch (spec?.binding) {
+      case 'contact.first_name':
+        value = v.firstName?.trim() ?? '';
+        break;
+      case 'contact.full_name':
+        value = v.fullName?.trim() ?? '';
+        break;
+      case 'shop.name':
+        value = v.shopName?.trim() ?? '';
+        break;
+      case 'shop.welcome_code':
+        value = v.welcomeCode?.trim() ?? '';
+        break;
+      case 'static':
+        value = fallback;
+        break;
+      case 'link.tracked':
+        value = v.linkCode?.trim() ?? '';
+        break;
+      case 'order.name':
+        value = v.orderName?.trim() ?? '';
+        break;
+      case 'order.total':
+        value = v.orderTotal?.trim() ?? '';
+        break;
+      case 'order.payment_method':
+        value = v.paymentMethod?.trim() ?? '';
+        break;
+      case 'order.tracking_url':
+        // Like the cart link: a URL button carries the tracked short-link code.
+        value = (slot.startsWith('button.') ? v.linkCode : v.trackingUrl)?.trim() ?? '';
+        break;
+      case 'order.courier':
+        value = v.courier?.trim() ?? '';
+        break;
+      case 'fulfillment.items':
+        value = v.parcelItems?.trim() ?? '';
+        break;
+      case 'checkout.recovery_url':
+        // In a URL button the parameter is the tracked short-link code; in text, the full link.
+        value = (slot.startsWith('button.') ? v.linkCode : v.checkoutRecoveryUrl)?.trim() ?? '';
+        break;
+      case 'product.title':
+        value = v.productTitle?.trim() ?? '';
+        break;
+      case 'product.url':
+        value = (slot.startsWith('button.') ? v.linkCode : v.productUrl)?.trim() ?? '';
+        break;
+      case 'payment.url':
+        value = (slot.startsWith('button.') ? v.linkCode : v.paymentUrl)?.trim() ?? '';
+        break;
+      case 'payment.amount':
+        value = v.paymentAmount?.trim() ?? '';
+        break;
+      case 'payment.saving':
+        value = v.paymentSaving?.trim() ?? '';
+        break;
+      case 'checkout.total':
+        value = v.checkoutTotal?.trim() ?? '';
+        break;
+      case 'checkout.first_item':
+        value = v.checkoutFirstItem?.trim() ?? '';
+        break;
+      default:
+        value = '';
+    }
   // Meta rejects empty parameters and newlines/tabs/4+ spaces in text params [EXT-VERIFY].
   return (value || fallback)
     .replace(/[\r\n\t]+/g, ' ')
