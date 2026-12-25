@@ -2,14 +2,19 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import {
   ArrowLeft,
+  CheckCheck,
   CircleSlash,
+  Clock3,
   List,
   MessageCircleMore,
   MousePointerClick,
   Search,
   ShieldCheck,
   Sparkles,
+  Trash2,
+  RotateCcw,
   UserRound,
+  Users,
 } from 'lucide-react';
 import { can, type KeywordAction } from '@nudgely/core';
 import {
@@ -19,7 +24,10 @@ import {
   getAutoReplies,
   getChatAi,
   getContact,
+  getInboxSettings,
   listChannelAccounts,
+  listInboxMembers,
+  listSavedReplies,
   listConversations,
   listKeywordRules,
   listMemories,
@@ -36,11 +44,27 @@ import {
   sendMediaAction,
 } from '@/app/reply-actions';
 import { sendChatMenuAction } from '@/app/chat-menu-actions';
+import {
+  addNoteAction,
+  assignAction,
+  deleteNoteAction,
+  deleteSavedReplyAction,
+  saveInboxSettingsAction,
+  saveSavedReplyAction,
+  setAvailabilityAction,
+  setClosedAction,
+} from '@/app/team-inbox-actions';
 import { addMemoryAction, deleteMemoryAction, setChatAiAction } from '@/app/ai-actions';
 import { MemoryPanel, RunButton } from '@/components/ai-forms';
 import { ActionButton } from '@/components/forms';
 import { AddKeywordForm, AutoRepliesForm, SimulateReplyForm } from '@/components/reply-forms';
 import { ScrollToBottom } from '@/components/scroll-to-bottom';
+import {
+  AssignSelect,
+  InboxSettingsForm,
+  SavedReplyForm,
+  SavedReplyRow,
+} from '@/components/team-inbox-forms';
 import { TopBar } from '@/components/top-bar';
 import { Avatar, listTime, Ticks, WaConversation, WaHeader, WaNote } from '@/components/wa-chat';
 import { WaComposer } from '@/components/wa-composer';
@@ -53,6 +77,11 @@ export const dynamic = 'force-dynamic';
 
 const FILTER_LABEL: Record<ConversationFilter, string> = {
   all: 'All',
+  mine: 'Mine',
+  unassigned: 'Unassigned',
+  waiting: 'Waiting',
+  overdue: 'Overdue',
+  closed: 'Closed',
   unread: 'Unread',
   needs_human: 'Needs a person',
   stop: 'Opt-outs',
@@ -73,7 +102,31 @@ function hoursLeft(d: Date): string {
   return m < 60 ? `${m} min` : `${Math.round(m / 60)} h`;
 }
 
-function ChatRow({ c, href, active }: { c: ConversationRow; href: string; active: boolean }) {
+/** How long a customer has been waiting: "4 min", "2 h". */
+function waited(since: Date): string {
+  const m = Math.max(1, Math.floor((Date.now() - since.getTime()) / 60_000));
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h`;
+}
+
+const initials = (name: string) =>
+  name
+    .split(/\s+/)
+    .map((p) => p[0] ?? '')
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
+function ChatRow({
+  c,
+  href,
+  active,
+  me,
+}: {
+  c: ConversationRow;
+  href: string;
+  active: boolean;
+  me: string;
+}) {
   const name = c.name ?? c.phone ?? 'Customer';
   return (
     <li>
@@ -102,6 +155,35 @@ function ChatRow({ c, href, active }: { c: ConversationRow; href: string; active
               <MousePointerClick aria-label="Button reply" className="size-3.5 shrink-0" />
             ) : null}
             <span className="flex-1 truncate">{c.lastText ?? 'Message'}</span>
+            {c.waitingSince ? (
+              <span
+                className={`inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 text-[0.6875rem] font-medium ${c.overdue ? 'bg-danger-bg text-danger' : 'bg-warning-bg text-warning'}`}
+                title={c.overdue ? 'Waiting longer than your reply target' : 'Waiting for a reply'}
+                data-testid="chat-waiting"
+              >
+                <Clock3 aria-hidden className="size-3" />
+                {waited(c.waitingSince)}
+                <span className="sr-only">{c.overdue ? ' overdue' : ' waiting'}</span>
+              </span>
+            ) : null}
+            {c.closed ? (
+              <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-surface-2 px-1.5 text-[0.6875rem] text-fg-muted">
+                <CheckCheck aria-hidden className="size-3" />
+                Closed
+              </span>
+            ) : null}
+            {c.assignee ? (
+              <span
+                title={`Assigned to ${c.assignee.userId === me ? 'you' : c.assignee.name}`}
+                className={`grid size-5 shrink-0 place-items-center rounded-full text-[0.625rem] font-semibold ${c.assignee.userId === me ? 'bg-wa-accent text-white' : 'bg-surface-2 text-fg-muted'}`}
+              >
+                {initials(c.assignee.name)}
+                <span className="sr-only">
+                  {' '}
+                  assigned to {c.assignee.userId === me ? 'you' : c.assignee.name}
+                </span>
+              </span>
+            ) : null}
             {c.needsHuman ? (
               <span className="shrink-0 rounded-full bg-warning-bg px-2 text-[0.6875rem] font-medium text-warning">
                 Needs a person
@@ -146,15 +228,23 @@ export default async function InboxPage({
   const selected = isUuid(q.c) ? q.c : null;
   const canManageKeywords = can(membership.role, 'workspace.settings.edit');
   const pool = appPool();
-  const [chats, keywords, accounts, autoReplies, ai] = await Promise.all([
-    listConversations(pool, actor, { filter, search }),
-    can(membership.role, 'consents.read') ? listKeywordRules(pool, actor) : Promise.resolve([]),
-    can(membership.role, 'channels.read') ? listChannelAccounts(pool, actor) : Promise.resolve([]),
-    can(membership.role, 'consents.read') ? getAutoReplies(pool, actor) : Promise.resolve(null),
-    can(membership.role, 'workspace.settings.read')
-      ? getAiSettings(pool, actor)
-      : Promise.resolve(null),
-  ]);
+  const [chats, keywords, accounts, autoReplies, ai, members, savedReplies, inboxSettings] =
+    await Promise.all([
+      listConversations(pool, actor, { filter, search }),
+      can(membership.role, 'consents.read') ? listKeywordRules(pool, actor) : Promise.resolve([]),
+      can(membership.role, 'channels.read')
+        ? listChannelAccounts(pool, actor)
+        : Promise.resolve([]),
+      can(membership.role, 'consents.read') ? getAutoReplies(pool, actor) : Promise.resolve(null),
+      can(membership.role, 'workspace.settings.read')
+        ? getAiSettings(pool, actor)
+        : Promise.resolve(null),
+      listInboxMembers(pool, actor),
+      listSavedReplies(pool, actor),
+      getInboxSettings(pool, actor),
+    ]);
+  const meMember = members.find((m) => m.userId === user.id) ?? null;
+  const canAdmin = can(membership.role, 'members.manage');
   const [timeline, window, contact, chatAi, memories] = selected
     ? await Promise.all([
         contactTimeline(pool, actor, selected, { limit: 120 }),
@@ -184,6 +274,15 @@ export default async function InboxPage({
     ? [contact.firstName, contact.lastName].filter(Boolean).join(' ') || contact.phone || 'Customer'
     : 'Customer';
   const canReply = can(membership.role, 'inbox.reply');
+  const openChat = selected ? (chats.find((c) => c.contactId === selected) ?? null) : null;
+  // The open chat may be outside the current filter: read its state on its own.
+  const chatState =
+    openChat ??
+    (selected
+      ? ((await listConversations(pool, actor, { search: '', limit: 200 })).find(
+          (c) => c.contactId === selected,
+        ) ?? null)
+      : null);
   const locked = !window
     ? null
     : !canReply
@@ -216,6 +315,23 @@ export default async function InboxPage({
                   {chats.length} {chats.length === 1 ? 'conversation' : 'conversations'}
                 </span>
               </span>
+              {meMember && canReply ? (
+                <RunButton
+                  action={setAvailabilityAction.bind(null, slug, !meMember.available, undefined)}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ${meMember.available ? 'bg-success-bg text-success' : 'bg-surface-2 text-fg-muted'}`}
+                >
+                  <span
+                    aria-hidden
+                    className={`size-2 rounded-full ${meMember.available ? 'bg-success' : 'bg-fg-subtle'}`}
+                  />
+                  {meMember.available ? 'Taking chats' : 'Away'}
+                  <span className="sr-only">
+                    {meMember.available
+                      ? ': set yourself away from new chats'
+                      : ': start taking new chats'}
+                  </span>
+                </RunButton>
+              ) : null}
             </div>
             <form action={`/w/${slug}/inbox`} className="px-3 pt-2">
               {filter !== 'all' ? <input type="hidden" name="filter" value={filter} /> : null}
@@ -249,13 +365,16 @@ export default async function InboxPage({
                   c={c}
                   href={qs({ c: c.contactId })}
                   active={c.contactId === selected}
+                  me={user.id}
                 />
               ))}
               {chats.length === 0 ? (
                 <li className="px-6 py-12 text-center text-sm text-fg-muted">
-                  {search || filter !== 'all'
-                    ? 'No chats match.'
-                    : 'No chats yet. When customers reply to your messages, they show up here.'}
+                  {filter === 'mine' && !search
+                    ? 'No open chats assigned to you.'
+                    : search || filter !== 'all'
+                      ? 'No chats match.'
+                      : 'No chats yet. When customers reply to your messages, they show up here.'}
                 </li>
               ) : null}
             </ul>
@@ -284,7 +403,38 @@ export default async function InboxPage({
                       : (contact?.phone ?? undefined)
                   }
                   right={
-                    <span className="flex items-center gap-2">
+                    <span className="flex flex-wrap items-center justify-end gap-2">
+                      {canReply ? (
+                        <AssignSelect
+                          key={`${selected}:${chatState?.assignee?.userId ?? ''}`}
+                          action={assignAction.bind(null, slug, selected)}
+                          members={members}
+                          current={chatState?.assignee?.userId ?? null}
+                          me={user.id}
+                        />
+                      ) : chatState?.assignee ? (
+                        <span className="rounded-full bg-white/15 px-3 py-1.5 text-sm">
+                          {chatState.assignee.name}
+                        </span>
+                      ) : null}
+                      {canReply ? (
+                        <RunButton
+                          action={setClosedAction.bind(null, slug, selected, !chatState?.closed)}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-sm hover:bg-white/25"
+                        >
+                          {chatState?.closed ? (
+                            <RotateCcw aria-hidden className="size-4" />
+                          ) : (
+                            <CheckCheck aria-hidden className="size-4" />
+                          )}
+                          <span className="hidden sm:inline">
+                            {chatState?.closed ? 'Reopen' : 'Close'}
+                          </span>
+                          <span className="sr-only sm:hidden">
+                            {chatState?.closed ? 'Reopen chat' : 'Close chat'}
+                          </span>
+                        </RunButton>
+                      ) : null}
                       {ai?.enabled && chatAi && canReply ? (
                         <RunButton
                           action={setChatAiAction.bind(null, slug, selected, !chatAi.paused)}
@@ -343,6 +493,18 @@ export default async function InboxPage({
                     mediaBase={`/w/${slug}/media`}
                     items={timeline.items}
                     empty={<WaNote>No messages with this customer yet.</WaNote>}
+                    noteActions={(n) =>
+                      canReply && (n.authorId === user.id || canAdmin) ? (
+                        <RunButton
+                          action={deleteNoteAction.bind(null, slug, n.id)}
+                          confirm="Delete this note?"
+                          className="grid size-6 place-items-center rounded text-fg-subtle hover:bg-black/5 hover:text-danger"
+                        >
+                          <Trash2 aria-hidden className="size-3.5" />
+                          <span className="sr-only">Delete note</span>
+                        </RunButton>
+                      ) : null
+                    }
                   />
                   <ScrollToBottom signal={`${selected}:${timeline.items.length}`} />
                 </div>
@@ -350,6 +512,9 @@ export default async function InboxPage({
                   action={sendReplyAction.bind(null, slug, selected)}
                   attachAction={sendMediaAction.bind(null, slug, selected)}
                   locked={locked}
+                  noteAction={canReply ? addNoteAction.bind(null, slug, selected) : undefined}
+                  savedReplies={savedReplies}
+                  firstName={contact?.firstName ?? null}
                   windowNote={
                     window?.open
                       ? 'Replies inside the 24-hour window arrive within about a minute. Each number gets 1,000 free a month; after that Meta charges a small fee.'
@@ -377,6 +542,108 @@ export default async function InboxPage({
             )}
           </section>
         </div>
+
+        <section aria-labelledby="team-inbox-title" className="space-y-3">
+          <h2 id="team-inbox-title" className="text-h4 font-semibold">
+            Team inbox
+          </h2>
+          <div className="grid gap-6 lg:grid-cols-2">
+            <section
+              aria-labelledby="assign-title"
+              className="space-y-4 rounded-lg border border-border bg-surface p-5"
+              data-testid="team-inbox-settings"
+            >
+              <h3 id="assign-title" className="font-semibold">
+                Assigning chats and reply target
+              </h3>
+              <InboxSettingsForm
+                action={saveInboxSettingsAction.bind(null, slug)}
+                autoAssign={inboxSettings.autoAssign}
+                firstReplyMinutes={inboxSettings.firstReplyMinutes}
+                canEdit={can(membership.role, 'workspace.settings.edit')}
+              />
+              <div>
+                <h4 className="flex items-center gap-1.5 text-sm font-medium">
+                  <Users aria-hidden className="size-4" />
+                  Who takes chats
+                </h4>
+                <ul className="mt-2 divide-y divide-border text-sm" aria-label="Teammates">
+                  {members.map((m) => (
+                    <li key={m.userId} className="flex items-center gap-3 py-2">
+                      <Avatar name={m.name} size={28} />
+                      <span className="min-w-0 flex-1">
+                        <span className="font-medium">{m.name}</span>
+                        {m.userId === user.id ? (
+                          <span className="text-fg-subtle"> (you)</span>
+                        ) : null}
+                        <span className="block text-xs text-fg-muted">
+                          {m.openChats} open {m.openChats === 1 ? 'chat' : 'chats'} · {m.role}
+                        </span>
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-xs font-medium ${m.available ? 'bg-success-bg text-success' : 'bg-surface-2 text-fg-muted'}`}
+                      >
+                        {m.available ? 'Taking chats' : 'Away'}
+                      </span>
+                      {canReply && (m.userId === user.id || canAdmin) ? (
+                        <RunButton
+                          action={setAvailabilityAction.bind(null, slug, !m.available, m.userId)}
+                          className="min-h-9 rounded-md px-3 text-sm font-medium text-primary hover:bg-surface-2"
+                        >
+                          {m.available ? 'Set away' : 'Set available'}
+                          <span className="sr-only"> for {m.name}</span>
+                        </RunButton>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </section>
+            <section
+              aria-labelledby="saved-title"
+              className="space-y-4 rounded-lg border border-border bg-surface p-5"
+            >
+              <h3 id="saved-title" className="font-semibold">
+                Saved replies ({savedReplies.length})
+              </h3>
+              <p className="text-sm text-fg-muted">
+                Answers your team sends often. In a chat, type / and pick one, or use the saved
+                replies button next to the message box.
+              </p>
+              {savedReplies.length ? (
+                <ul className="divide-y divide-border" aria-label="Saved replies list">
+                  {savedReplies.map((r) => (
+                    <SavedReplyRow
+                      key={r.id}
+                      reply={r}
+                      action={saveSavedReplyAction.bind(null, slug, r.id)}
+                      canEdit={canReply}
+                      remove={
+                        <RunButton
+                          action={deleteSavedReplyAction.bind(null, slug, r.id)}
+                          confirm={`Delete /${r.shortcut}?`}
+                          className="min-h-9 rounded-md px-3 text-sm font-medium text-danger hover:bg-surface-2"
+                        >
+                          Delete
+                        </RunButton>
+                      }
+                    />
+                  ))}
+                </ul>
+              ) : null}
+              {canReply ? (
+                <details open={!savedReplies.length}>
+                  <summary className="cursor-pointer text-sm font-medium text-primary">
+                    Add a saved reply
+                  </summary>
+                  <div className="mt-3">
+                    <SavedReplyForm action={saveSavedReplyAction.bind(null, slug, null)} />
+                  </div>
+                </details>
+              ) : null}
+            </section>
+          </div>
+        </section>
 
         <section aria-labelledby="inbox-settings-title" className="space-y-3">
           <h2 id="inbox-settings-title" className="text-h4 font-semibold">

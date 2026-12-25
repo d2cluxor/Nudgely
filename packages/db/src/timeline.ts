@@ -51,7 +51,9 @@ export type TimelineItem =
   | { kind: 'journey_started'; id: string; at: Date; journeyId: string; journey: string }
   | { kind: 'journey_ended'; id: string; at: Date; journeyId: string; journey: string; status: string; reason: string }
   | { kind: 'cod_decision'; id: string; at: Date; orderId: string; number: string | null; decision: 'confirmed' | 'cancelled' }
-  | { kind: 'order'; id: string; at: Date; number: string | null; total: string; currency: string; payment: string; codStatus: string; test: boolean; cancelled: boolean };
+  | { kind: 'order'; id: string; at: Date; number: string | null; total: string; currency: string; payment: string; codStatus: string; test: boolean; cancelled: boolean }
+  /** Team inbox: an internal note (never sent to the customer). */
+  | { kind: 'note'; id: string; at: Date; body: string; authorId: string | null; author: string };
 
 export interface Timeline {
   items: TimelineItem[];
@@ -94,7 +96,7 @@ export async function contactTimeline(
 
   return withWorkspace(pool, { workspaceId: actor.workspaceId, userId: actor.userId, actorType: 'user' }, async (db) => {
     const args = [contactId, before, limit + 1];
-    const [sent, received, journeys, orderRows, decisions] = await Promise.all([
+    const [sent, received, journeys, orderRows, decisions, notes] = await Promise.all([
       db.query<{
         id: string; at: Date; channel: string; status: string; rendered: Record<string, unknown>; components: unknown;
         template: string | null; campaign_id: string | null; campaign: string | null; journey_id: string | null; journey: string | null;
@@ -152,6 +154,13 @@ export async function contactTimeline(
           where d.workspace_id = app.current_workspace_id() and d.event_type = 'cod_confirmation.state_changed'
             and d.contact_id = $1 and d.occurred_at < $2 and d.payload->>'actor' = 'member'
           order by d.occurred_at desc limit $3`,
+        args,
+      ),
+      db.query<{ id: string; at: Date; body: string; author_id: string | null; author: string | null }>(
+        `select n.id, n.created_at as at, n.body, n.author_id, coalesce(nullif(trim(u.name), ''), split_part(u.email::text, '@', 1)) as author
+           from conversation_notes n left join users u on u.id = n.author_id
+          where n.contact_id = $1 and n.created_at < $2
+          order by n.created_at desc limit $3`,
         args,
       ),
     ]);
@@ -254,6 +263,9 @@ export async function contactTimeline(
           test: o.is_test,
           cancelled: o.cancelled,
         }),
+      ),
+      ...notes.rows.map(
+        (n): TimelineItem => ({ kind: 'note', id: n.id, at: n.at, body: n.body, authorId: n.author_id, author: n.author ?? 'A teammate' }),
       ),
     ].sort((a, b) => b.at.getTime() - a.at.getTime() || a.id.localeCompare(b.id));
 

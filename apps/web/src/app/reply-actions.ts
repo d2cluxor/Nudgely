@@ -9,6 +9,7 @@ import {
   sendAgentMedia,
   sendAgentReply,
   addKeywordRule,
+  countSavedReplyUse,
   deleteKeywordRule,
   saveAutoReplies,
   simulateSandboxReply,
@@ -187,12 +188,10 @@ export async function sendReplyAction(
   const blocked = await verificationBlock(slug);
   if (blocked) return { error: blocked };
   try {
-    await sendAgentReply(
-      appPool(),
-      await actorFor(slug),
-      contactId,
-      String(form.get('text') ?? ''),
-    );
+    const actor = await actorFor(slug);
+    await sendAgentReply(appPool(), actor, contactId, String(form.get('text') ?? ''));
+    const saved = String(form.get('savedReplyId') ?? '');
+    if (saved) await countSavedReplyUse(appPool(), actor, saved);
   } catch (err) {
     const msg = friendly(err);
     if (msg) return { error: msg, values: { text: String(form.get('text') ?? '') } };

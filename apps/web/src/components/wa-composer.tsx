@@ -1,6 +1,15 @@
 'use client';
 
-import { FileText, Lock, Paperclip, SendHorizontal, Smile, X } from 'lucide-react';
+import {
+  FileText,
+  Lock,
+  MessageSquareText,
+  Paperclip,
+  SendHorizontal,
+  Smile,
+  StickyNote,
+  X,
+} from 'lucide-react';
 import { startTransition, useActionState, useEffect, useRef, useState } from 'react';
 import type { FormState } from '@/app/actions';
 
@@ -16,6 +25,18 @@ const size = (n: number) =>
     ? `${Math.max(1, Math.round(n / 1024))} KB`
     : `${(n / 1024 / 1024).toFixed(1)} MB`;
 
+export interface ComposerSavedReply {
+  id: string;
+  shortcut: string;
+  title: string;
+  body: string;
+}
+
+/** Fills the placeholders a saved reply may use. */
+export function fillSavedReply(body: string, firstName: string | null | undefined): string {
+  return body.replace(/\{\{\s*first_name\s*\}\}/gi, firstName?.trim() || 'there');
+}
+
 /**
  * The typing bar at the bottom of a chat. Enter sends, Shift+Enter adds a line. When replying
  * is not allowed (window closed, opted out) it shows why instead of a text box.
@@ -25,26 +46,41 @@ export function WaComposer({
   attachAction,
   locked,
   windowNote,
+  noteAction,
+  savedReplies = [],
+  firstName,
 }: {
   action: (prev: FormState, form: FormData) => Promise<FormState>;
   /** Sends a photo or PDF (field `file`) with an optional caption (`text`). */
   attachAction?: (prev: FormState, form: FormData) => Promise<FormState>;
   locked?: string | null;
   windowNote?: string | null;
+  /** Team inbox: saves an internal note (field `text`). Works even when replying is locked. */
+  noteAction?: (prev: FormState, form: FormData) => Promise<FormState>;
+  /** Picked with "/" or the saved-replies button; `{{first_name}}` is filled in. */
+  savedReplies?: ComposerSavedReply[];
+  firstName?: string | null;
 }) {
   const [textState, textAction, textPending] = useActionState(action, {});
   const [mediaState, mediaAction, mediaPending] = useActionState(
     attachAction ?? (async () => ({ error: 'Attachments are not available here.' })),
     {},
   );
-  const pending = textPending || mediaPending;
+  const [noteState, noteSubmit, notePending] = useActionState(
+    noteAction ?? (async () => ({ error: 'Notes are not available here.' })),
+    {},
+  );
+  const pending = textPending || mediaPending || notePending;
+  const [mode, setMode] = useState<'reply' | 'note'>('reply');
+  const [savedId, setSavedId] = useState<string | null>(null);
+  const [picker, setPicker] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   // The latest result of either action decides what to show.
-  const [last, setLast] = useState<'text' | 'media'>('text');
-  const state = last === 'media' ? mediaState : textState;
+  const [last, setLast] = useState<'text' | 'media' | 'note'>('text');
+  const state = last === 'media' ? mediaState : last === 'note' ? noteState : textState;
   const [text, setText] = useState('');
   const [emoji, setEmoji] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -55,7 +91,15 @@ export function WaComposer({
   const [seenText, setSeenText] = useState(textState);
   if (textState !== seenText) {
     setSeenText(textState);
-    if (textState.ok) setText('');
+    if (textState.ok) {
+      setText('');
+      setSavedId(null);
+    }
+  }
+  const [seenNote, setSeenNote] = useState(noteState);
+  if (noteState !== seenNote) {
+    setSeenNote(noteState);
+    if (noteState.ok) setText('');
   }
   const [seenMedia, setSeenMedia] = useState(mediaState);
   if (mediaState !== seenMedia) {
@@ -89,6 +133,13 @@ export function WaComposer({
     if (pending) return;
     const fd = new FormData();
     fd.set('text', text);
+    if (mode === 'note') {
+      if (!text.trim()) return;
+      setLast('note');
+      startTransition(() => noteSubmit(fd));
+      return;
+    }
+    if (savedId) fd.set('savedReplyId', savedId);
     if (file) {
       fd.set('file', file);
       setLast('media');
@@ -105,16 +156,65 @@ export function WaComposer({
     el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
   }, [text]);
 
-  if (locked)
+  const slash =
+    mode === 'reply' && /^\/[a-z0-9_-]*$/i.test(text) ? text.slice(1).toLowerCase() : null;
+  const matches =
+    slash !== null || picker
+      ? savedReplies
+          .filter(
+            (r) =>
+              slash === null ||
+              r.shortcut.startsWith(slash) ||
+              r.title.toLowerCase().includes(slash),
+          )
+          .slice(0, 8)
+      : [];
+  const pick = (r: ComposerSavedReply) => {
+    setText(fillSavedReply(r.body, firstName));
+    setSavedId(r.id);
+    setPicker(false);
+    ref.current?.focus();
+  };
+  const tabs = noteAction ? (
+    <div className="mb-2 flex gap-1 text-sm" role="tablist" aria-label="Reply or note">
+      {(['reply', 'note'] as const).map((m) => (
+        <button
+          key={m}
+          type="button"
+          role="tab"
+          aria-selected={mode === m}
+          onClick={() => {
+            setMode(m);
+            setPicker(false);
+            setLast(m === 'note' ? 'note' : 'text');
+          }}
+          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors ${mode === m ? (m === 'note' ? 'bg-warning-bg font-medium text-warning' : 'bg-wa-accent/15 font-medium text-[#008069] dark:text-wa-accent') : 'text-wa-meta hover:bg-black/5'}`}
+        >
+          {m === 'note' ? (
+            <StickyNote aria-hidden className="size-3.5" />
+          ) : (
+            <SendHorizontal aria-hidden className="size-3.5" />
+          )}
+          {m === 'note' ? 'Internal note' : 'Reply'}
+        </button>
+      ))}
+    </div>
+  ) : null;
+
+  if (locked && mode === 'reply')
     return (
-      <div className="flex items-center justify-center gap-2 bg-wa-panel px-4 py-3 text-center text-sm text-wa-meta">
-        <Lock aria-hidden className="size-4 shrink-0" />
-        {locked}
+      <div className="bg-wa-panel px-3 py-2">
+        {tabs}
+        <div className="flex items-center justify-center gap-2 px-1 py-1 text-center text-sm text-wa-meta">
+          <Lock aria-hidden className="size-4 shrink-0" />
+          {locked}
+        </div>
       </div>
     );
 
   return (
-    <div className="bg-wa-panel px-3 py-2">
+    <div className={`px-3 py-2 ${mode === 'note' ? 'bg-warning-bg/60' : 'bg-wa-panel'}`}>
+      {tabs}
       {localError || state.error ? (
         <p role="alert" className="mb-2 rounded-md bg-danger-bg px-3 py-2 text-sm text-danger">
           {localError ?? state.error}
@@ -152,6 +252,37 @@ export function WaComposer({
           </button>
         </div>
       ) : null}
+      {matches.length ? (
+        <ul
+          className="mb-2 max-h-56 overflow-y-auto rounded-lg border border-border bg-bg shadow-md"
+          aria-label="Saved replies"
+          data-testid="saved-reply-picker"
+        >
+          {matches.map((r) => (
+            <li key={r.id}>
+              <button
+                type="button"
+                onClick={() => pick(r)}
+                className="flex w-full items-start gap-3 px-3 py-2 text-left hover:bg-wa-selected"
+              >
+                <span className="shrink-0 rounded bg-surface-2 px-1.5 font-mono text-xs text-fg-muted">
+                  /{r.shortcut}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-medium">{r.title}</span>
+                  <span className="block truncate text-xs text-fg-muted">
+                    {fillSavedReply(r.body, firstName)}
+                  </span>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : picker && mode === 'reply' ? (
+        <p className="mb-2 rounded-lg bg-bg px-3 py-2 text-sm text-fg-muted">
+          No saved replies yet. Add them under “Team inbox” below the chats.
+        </p>
+      ) : null}
       {emoji ? (
         <div className="mb-2 flex gap-1" role="group" aria-label="Add an emoji">
           {QUICK.map((e) => (
@@ -186,7 +317,18 @@ export function WaComposer({
         >
           <Smile aria-hidden className="size-6" />
         </button>
-        {attachAction ? (
+        {mode === 'reply' ? (
+          <button
+            type="button"
+            aria-label="Saved replies"
+            aria-pressed={picker}
+            onClick={() => setPicker((v) => !v)}
+            className="grid size-10 shrink-0 place-items-center rounded-full text-wa-meta hover:bg-black/5"
+          >
+            <MessageSquareText aria-hidden className="size-5" />
+          </button>
+        ) : null}
+        {attachAction && mode === 'reply' ? (
           <>
             <button
               type="button"
@@ -217,27 +359,42 @@ export function WaComposer({
           name="text"
           rows={1}
           value={text}
-          maxLength={file ? 1024 : 4096}
-          placeholder={file ? 'Add a caption' : 'Type a message'}
-          onChange={(e) => setText(e.target.value)}
+          maxLength={mode === 'note' ? 2000 : file ? 1024 : 4096}
+          placeholder={
+            mode === 'note'
+              ? 'Write a note for your team. The customer never sees it.'
+              : file
+                ? 'Add a caption'
+                : savedReplies.length
+                  ? 'Type a message, or / for saved replies'
+                  : 'Type a message'
+          }
+          onChange={(e) => {
+            setText(e.target.value);
+            if (!e.target.value) setSavedId(null);
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               if ((text.trim() || file) && !pending) formRef.current?.requestSubmit();
             }
           }}
-          className="max-h-36 min-h-10 flex-1 resize-none rounded-lg border-0 bg-wa-in px-3 py-2 text-[0.9375rem] text-wa-text outline-none placeholder:text-wa-meta focus:ring-2 focus:ring-wa-accent"
+          className={`max-h-36 min-h-10 flex-1 resize-none rounded-lg border-0 px-3 py-2 text-[0.9375rem] outline-none placeholder:text-wa-meta focus:ring-2 ${mode === 'note' ? 'bg-bg text-fg focus:ring-warning' : 'bg-wa-in text-wa-text focus:ring-wa-accent'}`}
         />
         <button
           type="submit"
-          aria-label="Send"
+          aria-label={mode === 'note' ? 'Save note' : 'Send'}
           disabled={pending || (!text.trim() && !file)}
-          className="grid size-10 shrink-0 place-items-center rounded-full bg-wa-accent text-white shadow-sm transition hover:brightness-95 disabled:opacity-50"
+          className={`grid size-10 shrink-0 place-items-center rounded-full text-white shadow-sm transition hover:brightness-95 disabled:opacity-50 ${mode === 'note' ? 'bg-warning' : 'bg-wa-accent'}`}
         >
-          <SendHorizontal aria-hidden className="size-5" />
+          {mode === 'note' ? (
+            <StickyNote aria-hidden className="size-5" />
+          ) : (
+            <SendHorizontal aria-hidden className="size-5" />
+          )}
         </button>
       </form>
-      {windowNote ? (
+      {windowNote && mode === 'reply' ? (
         <p className="mt-1 text-center text-[0.6875rem] text-wa-meta">{windowNote}</p>
       ) : null}
     </div>

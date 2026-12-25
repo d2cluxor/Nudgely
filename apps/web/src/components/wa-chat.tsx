@@ -19,6 +19,7 @@ import {
   ShoppingBag,
   Smartphone,
   Sparkles,
+  StickyNote,
   UserRound,
   Zap,
   type LucideIcon,
@@ -589,11 +590,14 @@ export function WaConversation({
   items,
   empty,
   mediaBase,
+  noteActions,
 }: {
   items: TimelineItem[];
   empty?: React.ReactNode;
   /** Where files are served from, e.g. /w/acme/media. */
   mediaBase?: string;
+  /** Team inbox: controls shown on an internal note (e.g. delete). */
+  noteActions?: (note: Extract<TimelineItem, { kind: 'note' }>) => React.ReactNode;
 }) {
   const sorted = [...items].sort(
     (a, b) => a.at.getTime() - b.at.getTime() || a.id.localeCompare(b.id),
@@ -712,6 +716,22 @@ export function WaConversation({
             {it.payment === 'cod' ? ' · Cash on delivery' : ''}
             {it.cancelled ? ' · Cancelled' : ''}
           </WaNote>,
+        );
+      else if (it.kind === 'note')
+        out.push(
+          <div key={it.id} className="my-2 flex justify-center" data-testid="wa-internal-note">
+            <div className="w-full max-w-md rounded-lg border border-dashed border-warning/50 bg-warning-bg px-3 py-2 text-sm text-fg shadow-sm">
+              <div className="mb-0.5 flex items-center gap-1.5 text-xs font-medium text-warning">
+                <StickyNote aria-hidden className="size-3.5" />
+                <span className="flex-1">
+                  Internal note by {it.author} · only your team sees this
+                </span>
+                <span className="font-normal text-fg-subtle">{chatTime(it.at)}</span>
+                {noteActions ? noteActions(it) : null}
+              </div>
+              <p className="whitespace-pre-wrap break-words">{it.body}</p>
+            </div>
+          </div>,
         );
       else if (it.kind === 'cod_decision')
         out.push(

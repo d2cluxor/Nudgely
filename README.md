@@ -593,6 +593,24 @@ utility and login templates are not affected.
   Embedded Signup configuration, and Marketing API access. Not confirmed yet: whether Meta wants
   `partner_agent` (we send `nudgely`) and any limit on how old a click id may be.
 
+## Team inbox
+
+- **Owners and closing** (migration 055, `conversation_states`): anyone who can reply can give a
+  chat to a teammate (header menu) or close it. A closed chat reopens when the customer writes
+  again. The list shows who owns each chat and how long the customer has waited (amber, or red
+  past the reply target). Filters: Mine, Unassigned, Waiting, Overdue, Closed.
+- **Auto-assignment** (Inbox → Team inbox, owners/admins, off by default): each new chat goes to
+  the available teammate who got a chat longest ago (round-robin). The next message goes back to
+  the same owner while they are available. People set themselves "Away" in the chat list
+  (`inbox_agents`); an opt-out keyword alone assigns nobody.
+- **Internal notes** (`conversation_notes`): the composer's "Internal note" tab, also when the
+  24-hour window is closed. Only the team sees them; the author or an owner/admin can delete one.
+- **Saved replies** (`saved_replies`): `/shortcut` in the message box, or the button next to it.
+  `{{first_name}}` is filled in; uses are counted.
+- **Report** (Analytics → Team inbox): waiting, overdue and unassigned now; per teammate open
+  chats, replies, chats answered, closed, typical (median) first reply and share within the target
+  (default 15 minutes). AI and journey replies are not counted.
+
 ## Shopify app notes
 
 - **Set-up** (once per server): create an app in the Shopify Partner Dashboard, then set

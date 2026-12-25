@@ -17,7 +17,7 @@ interface Actor {
 }
 const ctx = (a: Actor) => ({ workspaceId: a.workspaceId, userId: a.userId, actorType: 'user' as const });
 
-export const CONVERSATION_FILTERS = ['all', 'unread', 'needs_human', 'stop', 'buttons', 'free_text'] as const;
+export const CONVERSATION_FILTERS = ['all', 'mine', 'unassigned', 'waiting', 'overdue', 'needs_human', 'unread', 'closed', 'stop', 'buttons', 'free_text'] as const;
 export type ConversationFilter = (typeof CONVERSATION_FILTERS)[number];
 
 /** WhatsApp's customer-service window. */
@@ -40,6 +40,14 @@ export interface ConversationRow {
   windowEndsAt: Date | null;
   /** The AI assistant handed this chat over and nobody on the team has replied since. */
   needsHuman: boolean;
+  /** Team inbox: who owns the chat. */
+  assignee: { userId: string; name: string } | null;
+  /** Closed until the customer writes again. */
+  closed: boolean;
+  /** The customer's first message we have not answered yet (open chats inside the 24-hour window). */
+  waitingSince: Date | null;
+  /** Waiting longer than the first-reply target. */
+  overdue: boolean;
 }
 
 export class InboxError extends Error {
@@ -68,6 +76,7 @@ export async function listConversations(
       in_at: Date | null; in_body: string | null; in_intent: InboundIntent | null; in_payload: Record<string, unknown> | null;
       out_at: Date | null; out_text: string | null; out_status: string | null; unread: number; needs_human: boolean;
       in_media_kind: string | null; in_media_voice: boolean | null; in_media_filename: string | null;
+      assignee_id: string | null; assignee_name: string | null; closed: boolean; waiting_since: Date | null; overdue: boolean;
     }>(
       `with li as (
          select distinct on (contact_id) contact_id, received_at, body, intent, payload, media_file_id
@@ -84,30 +93,50 @@ export async function listConversations(
          select s.contact_id from ai_chat_state s
           where s.handoff_at is not null and s.paused_until > now()
             and not exists (select 1 from messages m where m.contact_id = s.contact_id
-                              and m.idempotency_key like 'auto:agent:%' and m.created_at > s.handoff_at))
+                              and m.idempotency_key like 'auto:agent:%' and m.created_at > s.handoff_at)),
+       target as (select coalesce((select inbox_first_reply_minutes from workspace_settings limit 1), 15) as minutes),
+       base as (
        select c.id as contact_id, c.first_name, c.last_name, c.phone_e164,
               li.received_at as in_at, li.body as in_body, li.intent as in_intent, li.payload as in_payload,
               lo.at as out_at, lo.text as out_text, lo.status as out_status,
               lf.kind as in_media_kind, lf.voice as in_media_voice, lf.filename as in_media_filename,
               (select count(*) from inbound_messages i where i.contact_id = c.id and not (i.payload ? 'imported')
                  and i.received_at > coalesce(lo.at, '-infinity'))::int as unread,
-              (hh.contact_id is not null) as needs_human
+              (hh.contact_id is not null) as needs_human,
+              cs.assigned_user_id as assignee_id, coalesce(nullif(trim(au.name), ''), split_part(au.email::text, '@', 1)) as assignee_name,
+              (cs.closed_at is not null and cs.closed_at >= coalesce(li.received_at, '-infinity')) as closed,
+              (select min(i.received_at) from inbound_messages i where i.contact_id = c.id and not (i.payload ? 'imported')
+                 and i.received_at > coalesce(lo.at, '-infinity') and i.received_at > now() - interval '24 hours') as waiting_since,
+              li.received_at as li_at, lo.at as lo_at
          from ids join contacts c on c.id = ids.contact_id and c.deleted_at is null
          left join li on li.contact_id = c.id
          left join media_files lf on lf.id = li.media_file_id
          left join lo on lo.contact_id = c.id
          left join hh on hh.contact_id = c.id
+         left join conversation_states cs on cs.contact_id = c.id
+         left join users au on au.id = cs.assigned_user_id
+       )
+       select b.*, (b.waiting_since is not null and not b.closed
+                    and b.waiting_since < now() - make_interval(mins => (select minutes from target))) as overdue
+         from base b
         where ($1 = 'all'
-               or ($1 = 'needs_human' and hh.contact_id is not null)
-               or ($1 = 'unread' and li.received_at > coalesce(lo.at, '-infinity'))
-               or ($1 = 'stop' and li.intent = 'stop')
-               or ($1 = 'buttons' and li.intent in ('button_reply', 'quick_reply'))
-               or ($1 = 'free_text' and li.intent in ('free_text', 'other')))
-          and ($2 = '' or lower(coalesce(c.first_name, '') || ' ' || coalesce(c.last_name, '')) like '%' || $2 || '%'
-               or ($4 and coalesce(c.phone_e164, '') like '%' || $2 || '%'))
-        order by greatest(coalesce(li.received_at, '-infinity'), coalesce(lo.at, '-infinity')) desc
+               or ($1 = 'mine' and b.assignee_id = $5 and not b.closed)
+               or ($1 = 'unassigned' and b.assignee_id is null and not b.closed)
+               or ($1 = 'waiting' and b.waiting_since is not null and not b.closed)
+               or ($1 = 'overdue' and b.waiting_since is not null and not b.closed
+                   and b.waiting_since < now() - make_interval(mins => (select minutes from target)))
+               or ($1 = 'closed' and b.closed)
+               or ($1 = 'needs_human' and b.needs_human)
+               or ($1 = 'unread' and b.li_at > coalesce(b.lo_at, '-infinity'))
+               or ($1 = 'stop' and b.in_intent = 'stop')
+               or ($1 = 'buttons' and b.in_intent in ('button_reply', 'quick_reply'))
+               or ($1 = 'free_text' and b.in_intent in ('free_text', 'other')))
+          and ($2 = '' or lower(coalesce(b.first_name, '') || ' ' || coalesce(b.last_name, '')) like '%' || $2 || '%'
+               or ($4 and coalesce(b.phone_e164, '') like '%' || $2 || '%'))
+        order by case when $1 in ('waiting', 'overdue') then b.waiting_since end asc nulls last,
+                 greatest(coalesce(b.li_at, '-infinity'), coalesce(b.lo_at, '-infinity')) desc
         limit $3`,
-      [filter, search, limit, pii],
+      [filter, search, limit, pii, actor.userId],
     );
     return r.rows.map((x) => {
       const inAt = x.in_at?.getTime() ?? -Infinity;
@@ -137,6 +166,10 @@ export async function listConversations(
         unread: x.unread,
         windowEndsAt: windowEnd > Date.now() ? new Date(windowEnd) : null,
         needsHuman: x.needs_human,
+        assignee: x.assignee_id ? { userId: x.assignee_id, name: x.assignee_name ?? 'Teammate' } : null,
+        closed: x.closed,
+        waitingSince: x.closed ? null : x.waiting_since,
+        overdue: x.overdue,
       };
     });
   });

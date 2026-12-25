@@ -8,6 +8,7 @@ import {
   Flag,
   Play,
   ShoppingBag,
+  StickyNote,
   type LucideIcon,
 } from 'lucide-react';
 import type { TimelineItem } from '@nudgely/db';
@@ -259,6 +260,17 @@ function Item({ item, slug }: { item: TimelineItem; slug: string }) {
               COD orders
             </Link>
           </p>
+        </Row>
+      );
+    case 'note':
+      return (
+        <Row
+          icon={StickyNote}
+          tone="bg-warning-bg text-warning"
+          title={`Internal note by ${item.author}`}
+          at={item.at}
+        >
+          <p className="whitespace-pre-wrap text-fg-muted">{item.body}</p>
         </Row>
       );
     case 'order':
