@@ -36,6 +36,11 @@ export interface TaskServices {
   ai?: AiResponder;
   /** Tests swap in a fake; the worker uses Razorpay. */
   paymentGateway?: PaymentGatewayProvider;
+  /** Tests swap in a fake Web Push sender; the worker reads VAPID keys from its environment. */
+  pushSender?: (
+    target: { endpoint: string; p256dh: string; auth: string },
+    payload: { title: string; body: string; url: string; tag: string },
+  ) => Promise<{ status: number; error?: string }>;
   /** Tests swap in a fake media download; the worker uses the provider's adapter. */
   mediaDownloader?: (
     provider: string,

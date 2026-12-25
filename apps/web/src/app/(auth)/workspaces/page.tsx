@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { redirect } from 'next/navigation';
 import { listMyWorkspaces } from '@nudgely/db';
 import { createWorkspaceAction } from '@/app/actions';
 import { CreateWorkspaceForm } from '@/components/forms';
@@ -10,12 +11,20 @@ import { currentStaff } from '@/lib/staff';
 
 export const metadata: Metadata = { title: 'Workspaces' };
 
-export default async function WorkspacesPage() {
+export default async function WorkspacesPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ source?: string; go?: string }>;
+}) {
+  const sp = await searchParams;
   const user = await requireUser('/workspaces');
   const [workspaces, staff] = await Promise.all([
     listMyWorkspaces(appPool(), user.id),
     currentStaff(),
   ]);
+  // Opened from the installed app: with one brand, go straight in (the inbox for that shortcut).
+  if ((sp.source === 'app' || sp.go === 'inbox') && workspaces.length === 1 && !staff)
+    redirect(`/w/${workspaces[0]!.slug}${sp.go === 'inbox' ? '/inbox' : ''}`);
 
   return (
     <>

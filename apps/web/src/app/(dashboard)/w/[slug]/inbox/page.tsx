@@ -325,7 +325,7 @@ export default async function InboxPage({
     <>
       <TopBar title="Inbox" />
       <main className="space-y-6 p-3 lg:p-5">
-        <div className="flex h-[calc(100dvh-8.5rem)] min-h-[560px] overflow-hidden rounded-xl border border-border bg-bg shadow-md">
+        <div className="flex h-[calc(100dvh-12.5rem-env(safe-area-inset-bottom))] min-h-[420px] overflow-hidden rounded-xl border border-border bg-bg shadow-md lg:h-[calc(100dvh-8.5rem)] lg:min-h-[560px]">
           {/* Chat list */}
           <aside
             aria-label="Chats"
@@ -409,7 +409,7 @@ export default async function InboxPage({
           {/* Open chat */}
           <section
             aria-label="Chat"
-            className={`min-w-0 flex-1 flex-col ${selected ? 'flex' : 'hidden md:flex'}`}
+            className={`min-w-0 flex-1 flex-col ${selected ? 'flex max-md:fixed max-md:inset-0 max-md:z-40 max-md:bg-bg max-md:pt-[env(safe-area-inset-top)] max-md:pb-[env(safe-area-inset-bottom)]' : 'hidden md:flex'}`}
           >
             {selected && timeline ? (
               <>
@@ -429,7 +429,7 @@ export default async function InboxPage({
                       : (contact?.phone ?? undefined)
                   }
                   right={
-                    <span className="flex flex-wrap items-center justify-end gap-2">
+                    <span className="flex items-center gap-2 max-sm:w-full max-sm:overflow-x-auto max-sm:pb-0.5 sm:flex-wrap sm:justify-end">
                       {canReply ? (
                         <AssignSelect
                           key={`${selected}:${chatState?.assignee?.userId ?? ''}`}

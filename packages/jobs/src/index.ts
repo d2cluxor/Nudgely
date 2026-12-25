@@ -57,6 +57,7 @@ import {
   waPaymentsWork,
 } from './tasks/payments';
 import { mediaDownload, mediaSweep } from './tasks/media';
+import { pushNotify, pushNotifySweep } from './tasks/push';
 import {
   emailDomainCheck,
   emailDomainsSweep,
@@ -90,6 +91,7 @@ export const ALL_TASKS: AnyTask[] = [
   paymentLinksWork,
   waPaymentsWork,
   mediaDownload,
+  pushNotify,
   emailEventsProcess,
   emailDomainCheck,
   billingPaymentsCheck,
@@ -123,6 +125,7 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   paymentLinksSweep,
   waPaymentsSweep,
   mediaSweep,
+  pushNotifySweep,
 ];
 /** Local concurrency per queue (doc 04 §7 lists the hosted limits). */
 export const DEFAULT_QUEUES: Record<string, number> = {
@@ -133,4 +136,5 @@ export const DEFAULT_QUEUES: Record<string, number> = {
   journeys: 4,
   webhooks: 4,
   privacy: 1,
+  notify: 2,
 };

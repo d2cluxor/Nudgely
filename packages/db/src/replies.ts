@@ -24,6 +24,7 @@ import {
 import type { AdReferral } from '@nudgely/core/ports';
 import { prepareAdContact, recordAdClick } from './ads';
 import { autoAssignConversation } from './team-inbox';
+import { queuePushForInbound } from './push';
 import { queueAiTask } from './ai';
 import { exitContactEnrollments, routeJourneyReply } from './journeys';
 import { attachSimulatedMedia, recordInboundMedia } from './media';
@@ -329,6 +330,8 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
     // Team inbox: give the chat to its owner or the next available teammate (if switched on).
     // An opt-out keyword alone needs nobody.
     if (contactId && !cls.action) await autoAssignConversation(db, workspaceId, contactId);
+    // Phone notifications for the team (B10): only when someone has them switched on.
+    if (contactId && !cls.action) await queuePushForInbound(db, workspaceId, { inboundId: id, contactId, aiQueued });
     await db.query(`update inbound_messages set processed_at = now() where id = $1`, [id]);
     return {
       duplicate: false, intent: cls.intent, action: cls.action, contactId, consentChanged, journey, confirmationQueued, journeysEnded, aiQueued, menu,

@@ -64,8 +64,8 @@ so nothing waits on paperwork.
 | B7  | **Campaigns**: A/B tests, recurring and drip, send to a CSV — ✅ Done                                                     | M      | No                  |
 | B8  | **WhatsApp Flows** (in-chat forms): static first, then dynamic with an encrypted endpoint per brand — ✅ Done             | M / L  | Meta app            |
 | B9  | **Pay inside WhatsApp**: payment-link templates, then "review and pay" order messages with Razorpay or UPI — ✅ Done      | S → M  | Razorpay; Meta      |
-| B10 | **Phone-friendly inbox** (installable web app with notifications) — **Next**                                              | M      | No                  |
-| B11 | **Visual journey editor** (build step 9)                                                                                  | L      | No                  |
+| B10 | **Phone-friendly inbox** (installable web app with notifications) — ✅ Done                                               | M      | No                  |
+| B11 | **Visual journey editor** (build step 9) — **Next**                                                                       | L      | No                  |
 
 ### Phase C: April 2027 onward
 

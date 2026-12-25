@@ -1,5 +1,6 @@
 import { WORKSPACE_ROLES, assertCan, can, type WorkspaceRole } from '@nudgely/core';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
+import { queuePushForAssignment } from './push';
 
 /**
  * Team inbox (BUILD-PLAN B3): who owns each chat, closing chats, internal notes, saved replies,
@@ -106,6 +107,7 @@ export async function assignConversation(pool: Pool, actor: Actor, contactId: st
       [actor.workspaceId, contactId, userId, actor.userId],
     );
     await audit(db, actor, userId ? 'inbox.assigned' : 'inbox.unassigned', contactId, { assigned_user_id: userId, previous: before.rows[0]?.assigned_user_id ?? null });
+    if (userId) await queuePushForAssignment(db, actor.workspaceId, contactId, userId, actor.userId);
   });
 }
 

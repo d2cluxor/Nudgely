@@ -814,6 +814,17 @@ Agents send an order card with a **Review and pay** button from any chat. The cu
 - **Test number**: "Simulate: customer pays / payment fails" stands in for Meta, so the whole flow can be tried without a gateway.
 - **Before go-live** [EXT-VERIFY]: check field names against a live account, in particular the import fields for items not in a catalog, and `partially_shipped` vs `partially-shipped`. The payment configuration must be approved in WhatsApp Manager.
 
+## Nudgely on your phone (Settings → Phone and notifications)
+
+The team inbox works as an installable web app with push notifications, with no app store involved. The code is in migration 064, `packages/crypto/src/web-push.ts`, `packages/core/src/push.ts`, `packages/db/src/push.ts` and `apps/web/public/sw.js`.
+
+- **Install**: `app/manifest.ts`, icons in `public/icons`, and a service worker that only shows notifications and an offline page (it caches no app data). Android and desktop Chrome/Edge get an "Install the Nudgely app" button. iPhone gets the Safari → Share → Add to Home Screen steps: on iPhone, notifications only work in the installed app. Opened from the home screen with one brand, the app goes straight into it, and its Inbox shortcut opens the inbox.
+- **Phone layout**: below the large breakpoint there is a bottom tab bar (Inbox, Home, Campaigns, Audience, More). An open chat fills the screen and hides the tabs. The message box keeps its tools behind a + button.
+- **Setup**: run `pnpm vapid:keys` and put `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` on both the web app and the worker. Without them the page says notifications are not set up, and the worker clears the queue without sending anything.
+- **Per member, per brand**: turn it on per device (at most 10), send a test, and remove devices. Choose which chats ping you: your own chats (on), chats nobody has yet (on), every message (off), only while "Taking chats" (on), and message text on the lock screen (off: only the customer's name shows).
+- **How a push is sent**: the customer message and the push event are written in the same transaction, and only when someone in the brand has a device. The worker runs `push-notify` right after processing incoming messages, again 25 s later, and every minute. When the AI assistant may answer, the push waits for it, and is dropped if the assistant answered without handing over. It is also dropped if a teammate already replied. One push per chat per burst, then 30 s of quiet. Assigning a chat to someone pings them.
+- **Security**: messages are encrypted for the device (RFC 8291 aes128gcm) and signed with VAPID (RFC 8292), using only `node:crypto`; the RFC 8291 test example is in the tests. The worker only posts to the push services browsers use (Google, Mozilla, Apple, Microsoft), never follows redirects, and drops devices the service says are gone (404/410) or that failed 8 times in a row.
+
 ## Back in stock, price drop, birthday and custom event journeys
 
 - **Back in stock / Price drop.** When a Shopify product update shows a variant going from sold

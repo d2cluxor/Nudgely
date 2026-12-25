@@ -164,6 +164,9 @@ importers:
       '@nudgely/core':
         specifier: workspace:*
         version: link:../core
+      '@nudgely/crypto':
+        specifier: workspace:*
+        version: link:../crypto
     devDependencies:
       vitest:
         specifier: ^5.1.2

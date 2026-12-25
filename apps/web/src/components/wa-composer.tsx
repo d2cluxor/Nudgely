@@ -6,6 +6,7 @@ import {
   Lock,
   MessageSquareText,
   Paperclip,
+  Plus,
   SendHorizontal,
   Smile,
   StickyNote,
@@ -95,6 +96,8 @@ export function WaComposer({
   const state = last === 'media' ? mediaState : last === 'note' ? noteState : textState;
   const [text, setText] = useState('');
   const [emoji, setEmoji] = useState(false);
+  // Phones: the tool buttons fold behind a + so the message box keeps its width.
+  const [tools, setTools] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
 
@@ -324,7 +327,7 @@ export function WaComposer({
           e.preventDefault();
           submit();
         }}
-        className="flex items-end gap-2"
+        className="flex flex-wrap items-end gap-2 sm:flex-nowrap"
       >
         <button
           type="button"
@@ -338,58 +341,77 @@ export function WaComposer({
         {mode === 'reply' ? (
           <button
             type="button"
-            aria-label="Saved replies"
-            aria-pressed={picker}
-            onClick={() => setPicker((v) => !v)}
-            className="grid size-10 shrink-0 place-items-center rounded-full text-wa-meta hover:bg-black/5"
+            aria-label={tools ? 'Hide tools' : 'More tools'}
+            aria-expanded={tools}
+            onClick={() => setTools((v) => !v)}
+            className="grid size-10 shrink-0 place-items-center rounded-full text-wa-meta hover:bg-black/5 sm:hidden"
           >
-            <MessageSquareText aria-hidden className="size-5" />
+            <Plus
+              aria-hidden
+              className={`size-6 transition-transform ${tools ? 'rotate-45' : ''}`}
+            />
           </button>
         ) : null}
-        {products && mode === 'reply' ? (
-          <button
-            type="button"
-            aria-label="Send products"
-            aria-pressed={shop}
-            onClick={() => setShop((v) => !v)}
-            className="grid size-10 shrink-0 place-items-center rounded-full text-wa-meta hover:bg-black/5"
-          >
-            <ShoppingBag aria-hidden className="size-5" />
-          </button>
-        ) : null}
-        {forms && mode === 'reply' ? (
-          <button
-            type="button"
-            aria-label="Send a form"
-            aria-pressed={formOpen}
-            onClick={() => setFormOpen((v) => !v)}
-            className="grid size-10 shrink-0 place-items-center rounded-full text-wa-meta hover:bg-black/5"
-          >
-            <ClipboardList aria-hidden className="size-5" />
-          </button>
-        ) : null}
-        {attachAction && mode === 'reply' ? (
-          <>
+        <div
+          className={`items-center gap-2 sm:contents ${tools ? 'order-first flex w-full' : 'hidden'}`}
+          data-testid="composer-tools"
+        >
+          {mode === 'reply' ? (
             <button
               type="button"
-              aria-label="Attach a photo or PDF"
-              onClick={() => fileRef.current?.click()}
+              aria-label="Saved replies"
+              aria-pressed={picker}
+              onClick={() => setPicker((v) => !v)}
               className="grid size-10 shrink-0 place-items-center rounded-full text-wa-meta hover:bg-black/5"
             >
-              <Paperclip aria-hidden className="size-5" />
+              <MessageSquareText aria-hidden className="size-5" />
             </button>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/jpeg,image/png,application/pdf"
-              className="sr-only"
-              tabIndex={-1}
-              aria-hidden
-              data-testid="wa-attach-input"
-              onChange={(e) => choose(e.target.files?.[0] ?? null)}
-            />
-          </>
-        ) : null}
+          ) : null}
+          {products && mode === 'reply' ? (
+            <button
+              type="button"
+              aria-label="Send products"
+              aria-pressed={shop}
+              onClick={() => setShop((v) => !v)}
+              className="grid size-10 shrink-0 place-items-center rounded-full text-wa-meta hover:bg-black/5"
+            >
+              <ShoppingBag aria-hidden className="size-5" />
+            </button>
+          ) : null}
+          {forms && mode === 'reply' ? (
+            <button
+              type="button"
+              aria-label="Send a form"
+              aria-pressed={formOpen}
+              onClick={() => setFormOpen((v) => !v)}
+              className="grid size-10 shrink-0 place-items-center rounded-full text-wa-meta hover:bg-black/5"
+            >
+              <ClipboardList aria-hidden className="size-5" />
+            </button>
+          ) : null}
+          {attachAction && mode === 'reply' ? (
+            <>
+              <button
+                type="button"
+                aria-label="Attach a photo or PDF"
+                onClick={() => fileRef.current?.click()}
+                className="grid size-10 shrink-0 place-items-center rounded-full text-wa-meta hover:bg-black/5"
+              >
+                <Paperclip aria-hidden className="size-5" />
+              </button>
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/jpeg,image/png,application/pdf"
+                className="sr-only"
+                tabIndex={-1}
+                aria-hidden
+                data-testid="wa-attach-input"
+                onChange={(e) => choose(e.target.files?.[0] ?? null)}
+              />
+            </>
+          ) : null}
+        </div>
         <label className="sr-only" htmlFor="wa-reply">
           Type a message
         </label>
@@ -419,7 +441,7 @@ export function WaComposer({
               if ((text.trim() || file) && !pending) formRef.current?.requestSubmit();
             }
           }}
-          className={`max-h-36 min-h-10 flex-1 resize-none rounded-lg border-0 px-3 py-2 text-[0.9375rem] outline-none placeholder:text-wa-meta focus:ring-2 ${mode === 'note' ? 'bg-bg text-fg focus:ring-warning' : 'bg-wa-in text-wa-text focus:ring-wa-accent'}`}
+          className={`max-h-36 min-h-10 min-w-0 flex-1 resize-none rounded-lg border-0 px-3 py-2 text-[0.9375rem] outline-none placeholder:text-wa-meta focus:ring-2 ${mode === 'note' ? 'bg-bg text-fg focus:ring-warning' : 'bg-wa-in text-wa-text focus:ring-wa-accent'}`}
         />
         <button
           type="submit"

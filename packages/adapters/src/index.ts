@@ -149,3 +149,4 @@ export function emailContext(workspaceId: string, channelAccountId: string): Ada
     credentials: { use: () => Promise.reject(new Error('email uses the platform key')) },
   };
 }
+export * from './web-push';

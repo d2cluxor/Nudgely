@@ -15,6 +15,7 @@ import { defineTask, uuidPayload, type ScheduleDef } from '../task';
 import { aiReplies } from './ai';
 import { journeysAdvance } from './journeys';
 import { mediaDownload } from './media';
+import { pushNotify } from './push';
 
 /** `normalize-inbound` for WhatsApp: delivery receipts, replies, template and account updates. */
 export const whatsappEventsProcess = defineTask<{ workspaceId: string }>({
@@ -46,6 +47,9 @@ export const whatsappEventsProcess = defineTask<{ workspaceId: string }>({
       enqueue(mediaDownload, { workspaceId: p.workspaceId });
       // Customer messages the AI assistant may answer: after the burst window.
       enqueue(aiReplies, { workspaceId: p.workspaceId }, { delayMs: 9_000 });
+      // Phone notifications for the team: now, and again after the assistant had its turn.
+      enqueue(pushNotify, { workspaceId: p.workspaceId });
+      enqueue(pushNotify, { workspaceId: p.workspaceId }, { delayMs: 25_000 });
     }
     if (total.processed + total.ignored + total.failed)
       log(total.failed ? 'warn' : 'info', 'whatsapp events processed', {

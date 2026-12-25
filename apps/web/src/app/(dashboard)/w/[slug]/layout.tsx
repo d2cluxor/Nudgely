@@ -1,5 +1,8 @@
 import Link from 'next/link';
+import { Suspense } from 'react';
 import { resendVerificationAction } from '@/app/actions';
+import { MobileNav } from '@/components/mobile-nav';
+import { ServiceWorkerRegister } from '@/components/pwa';
 import { Sidebar } from '@/components/sidebar';
 import { VerifyBanner } from '@/components/verify-banner';
 import { staffMe, workspaceSendStanding } from '@nudgely/db';
@@ -93,8 +96,17 @@ export default async function WorkspaceLayout({
             </Link>
           </div>
         ) : null}
-        {children}
+        <div
+          className="flex flex-1 flex-col pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:pb-0"
+          data-mobile-pad
+        >
+          {children}
+        </div>
       </div>
+      <ServiceWorkerRegister />
+      <Suspense fallback={null}>
+        <MobileNav workspaceSlug={slug} workspaceName={membership.name} />
+      </Suspense>
     </div>
   );
 }
