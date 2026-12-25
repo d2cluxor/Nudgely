@@ -1,9 +1,18 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { BadgeCheck, Gauge, MessageCircle, Signal, Webhook } from 'lucide-react';
+import {
+  BadgeCheck,
+  Gauge,
+  History,
+  MessageCircle,
+  Signal,
+  Smartphone,
+  Webhook,
+} from 'lucide-react';
 import {
   billingCurrencyState,
   can,
+  COEXISTENCE_LIMITS,
   daysUntilInrDeadline,
   FREE_SERVICE_MESSAGES_PER_MONTH,
   serviceUsage,
@@ -18,9 +27,12 @@ import {
 import { addSandboxChannelAction } from '@/app/campaign-actions';
 import {
   checkChannelAction,
+  completeSignupAction,
   connectWhatsAppAction,
   disconnectChannelAction,
+  signupAbandonedAction,
 } from '@/app/channel-actions';
+import { EmbeddedSignup } from '@/components/embedded-signup';
 import { CheckChannelButton, ConnectWhatsAppForm, CopyField } from '@/components/channel-forms';
 import { EmailChannelSection } from '@/components/email-channel';
 import { ActionButton } from '@/components/forms';
@@ -28,7 +40,7 @@ import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { sandboxChannelEnabled } from '@/lib/flags';
 import { requireMembership } from '@/lib/session';
-import { metaWebhookSetup } from '@/lib/whatsapp';
+import { embeddedSignupConfig, metaWebhookSetup } from '@/lib/whatsapp';
 
 export const metadata: Metadata = { title: 'Channels' };
 
@@ -80,6 +92,76 @@ function relative(d: Date | null): string {
   if (mins < 60) return `${mins} min ago`;
   const h = Math.round(mins / 60);
   return h < 24 ? `${h} h ago` : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+}
+
+const SYNC: Record<string, string> = {
+  pending: 'Asking Meta…',
+  requested: 'Requested, waiting for Meta',
+  importing: 'Importing',
+  done: 'Imported',
+  declined: 'Not shared (declined in the app)',
+  failed: 'Meta refused the request',
+  expired: 'Not requested in time (24-hour limit)',
+};
+
+function AppSyncPanel({ a }: { a: ChannelAccount }) {
+  const c = a.coexistence;
+  if (!c) return null;
+  const pct = c.history === 'done' ? 100 : (c.historyProgress ?? 0);
+  return (
+    <div
+      className="mt-3 rounded-md border border-[#25D366]/40 bg-[#25D366]/5 p-3"
+      data-testid="coexistence-panel"
+    >
+      <p className="flex items-center gap-1.5 text-sm font-semibold">
+        <Smartphone aria-hidden className="size-4 text-[#128C7E]" /> Also on the WhatsApp Business
+        app
+      </p>
+      <p className="mt-1 text-xs text-fg-muted">
+        Replies you type in the app show up in the inbox, and the AI assistant stays quiet in that
+        chat for 2 hours.
+      </p>
+      <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
+        <div>
+          <dt className="text-xs font-medium text-fg-muted">Contacts from the app</dt>
+          <dd data-testid="coex-contacts">
+            {SYNC[c.contacts ?? 'pending']} · {c.contactsImported.toLocaleString('en-IN')} added
+          </dd>
+        </div>
+        <div>
+          <dt className="flex items-center gap-1 text-xs font-medium text-fg-muted">
+            <History aria-hidden className="size-3.5" /> Chat history (up to 6 months)
+          </dt>
+          <dd data-testid="coex-history">
+            {SYNC[c.history ?? 'pending']} · {c.messagesImported.toLocaleString('en-IN')} messages
+          </dd>
+          {c.history === 'importing' || c.history === 'done' ? (
+            <div
+              className="mt-1 h-1.5 overflow-hidden rounded-full bg-border"
+              role="progressbar"
+              aria-label="History imported"
+              aria-valuenow={pct}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <div className="h-full bg-[#25D366]" style={{ width: `${pct}%` }} />
+            </div>
+          ) : null}
+        </div>
+      </dl>
+      <p className="mt-2 text-xs text-fg-muted">
+        Imported contacts have no marketing consent: send them promotions only after they opt in.
+      </p>
+      <details className="mt-2 text-xs text-fg-muted">
+        <summary className="cursor-pointer font-medium">What changes in the app</summary>
+        <ul className="mt-1 list-disc space-y-0.5 pl-4">
+          {COEXISTENCE_LIMITS.map((l) => (
+            <li key={l}>{l}</li>
+          ))}
+        </ul>
+      </details>
+    </div>
+  );
 }
 
 function NumberCard({
@@ -191,6 +273,7 @@ function NumberCard({
           </p>
         </div>
       ) : null}
+      {a.status !== 'disconnected' ? <AppSyncPanel a={a} /> : null}
       {billing !== 'ok' && a.status !== 'disconnected' ? (
         <div
           role="alert"
@@ -269,6 +352,7 @@ export default async function ChannelsPage({
     !accounts.some((a) => a.sandbox) &&
     realLive.length === 0;
   const hook = metaWebhookSetup();
+  const signup = embeddedSignupConfig();
 
   return (
     <>
@@ -334,7 +418,25 @@ export default async function ChannelsPage({
             {canManage && realLive.length === 0 ? (
               <div>
                 <h3 className="mb-3 font-semibold">Connect your WhatsApp Business number</h3>
-                <ConnectWhatsAppForm action={connectWhatsAppAction.bind(null, slug)} />
+                {signup ? (
+                  <>
+                    <EmbeddedSignup
+                      config={signup}
+                      complete={completeSignupAction.bind(null, slug)}
+                      abandoned={signupAbandonedAction.bind(null, slug)}
+                    />
+                    <details className="mt-4">
+                      <summary className="cursor-pointer text-sm font-medium text-fg-muted">
+                        Already have a Meta app and token? Connect by hand
+                      </summary>
+                      <div className="mt-3">
+                        <ConnectWhatsAppForm action={connectWhatsAppAction.bind(null, slug)} />
+                      </div>
+                    </details>
+                  </>
+                ) : (
+                  <ConnectWhatsAppForm action={connectWhatsAppAction.bind(null, slug)} />
+                )}
               </div>
             ) : null}
             {!canManage && whatsapp.length === 0 ? (
@@ -371,9 +473,13 @@ export default async function ChannelsPage({
             <p className="mt-1 text-sm text-fg-muted">
               In your Meta app, open <strong>WhatsApp → Configuration → Webhook</strong>, paste
               these two values, and subscribe to the <code className="text-xs">messages</code>,{' '}
-              <code className="text-xs">message_template_status_update</code> and{' '}
-              <code className="text-xs">phone_number_quality_update</code> fields. Without this, you
-              won’t see delivered, read or replies.
+              <code className="text-xs">message_template_status_update</code>,{' '}
+              <code className="text-xs">phone_number_quality_update</code> and{' '}
+              <code className="text-xs">account_update</code> fields (plus{' '}
+              <code className="text-xs">smb_message_echoes</code>,{' '}
+              <code className="text-xs">history</code> and{' '}
+              <code className="text-xs">smb_app_state_sync</code> for numbers kept on the WhatsApp
+              Business app). Without this, you won’t see delivered, read or replies.
             </p>
             {hook.url && hook.verifyToken ? (
               <div className="mt-4 grid gap-3 sm:grid-cols-2">

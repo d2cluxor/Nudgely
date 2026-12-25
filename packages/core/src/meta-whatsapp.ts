@@ -66,6 +66,50 @@ export function routeMetaWebhook(payload: unknown): MetaRouteSlice[] {
               slice: { type: 'status', status: s },
             });
         }
+      } else if (field === 'smb_message_echoes') {
+        // Coexistence: a message the brand typed in the WhatsApp Business app.
+        const phoneNumberId = str(obj(value.metadata)?.phone_number_id);
+        if (!phoneNumberId) continue;
+        for (const m of arr(value.message_echoes)) {
+          const id = str(obj(m)?.id);
+          if (id)
+            out.push({
+              externalAccountId: phoneNumberId,
+              dedupeKey: `echo:${id}`,
+              topic: 'smb_message_echoes',
+              slice: { type: 'echo', message: m },
+            });
+        }
+      } else if (field === 'history') {
+        // Coexistence: past 1:1 chats from the app, in chunks.
+        const phoneNumberId = str(obj(value.metadata)?.phone_number_id);
+        if (!phoneNumberId) continue;
+        arr(value.history).forEach((h, i) => {
+          const meta = obj(obj(h)?.metadata);
+          const key = `${String(meta?.phase ?? '')}:${String(meta?.chunk_order ?? i)}:${arr(obj(h)?.errors).length ? 'err' : ''}`;
+          out.push({
+            externalAccountId: phoneNumberId,
+            dedupeKey: `history:${phoneNumberId}:${key}`.slice(0, 200),
+            topic: 'history',
+            slice: { type: 'history', chunk: h },
+          });
+        });
+      } else if (field === 'smb_app_state_sync') {
+        // Coexistence: the app's contacts (added or removed).
+        const phoneNumberId = str(obj(value.metadata)?.phone_number_id);
+        if (!phoneNumberId) continue;
+        for (const it of arr(value.state_sync)) {
+          const item = obj(it);
+          const phone = str(obj(item?.contact)?.phone_number) ?? '';
+          const stamp = String(obj(item?.metadata)?.timestamp ?? '');
+          out.push({
+            externalAccountId: phoneNumberId,
+            dedupeKey:
+              `contact:${phoneNumberId}:${phone}:${str(item?.action) ?? ''}:${stamp}`.slice(0, 200),
+            topic: 'smb_app_state_sync',
+            slice: { type: 'state_sync', item: it },
+          });
+        }
       } else if (
         wabaId &&
         (field === 'message_template_status_update' ||

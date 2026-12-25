@@ -1,6 +1,7 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { contextForAccount } from '@nudgely/adapters';
+import { META_GRAPH_VERSION_DEFAULT } from '@nudgely/core';
 import type { AdapterContext } from '@nudgely/core/ports';
 import { sendAccount } from '@nudgely/db';
 import { appPool } from './db';
@@ -38,5 +39,29 @@ export function metaWebhookSetup(): {
     url: base ? `${base}/webhooks/whatsapp` : null,
     verifyToken,
     ready: Boolean(base && verifyToken && process.env.META_APP_SECRET_SET !== '0'),
+  };
+}
+
+/**
+ * Embedded Signup (Meta's "Connect with Facebook" popup). Needs a Meta app that is a Tech
+ * Provider, with META_APP_ID, META_APP_SECRET and the Embedded Signup configuration id.
+ */
+export function embeddedSignupConfig(): {
+  appId: string;
+  configId: string;
+  version: 'v4' | 'v5';
+  graphVersion: string;
+  sdkUrl: string;
+} | null {
+  const appId = process.env.META_APP_ID;
+  const configId = process.env.META_ES_CONFIG_ID;
+  if (!appId || !configId || !process.env.META_APP_SECRET) return null;
+  return {
+    appId,
+    configId,
+    version: process.env.META_ES_VERSION === 'v4' ? 'v4' : 'v5',
+    graphVersion: process.env.META_GRAPH_VERSION || META_GRAPH_VERSION_DEFAULT,
+    // Overridable for tests only; production always loads Meta's SDK.
+    sdkUrl: process.env.META_SDK_URL || 'https://connect.facebook.net/en_US/sdk.js',
   };
 }

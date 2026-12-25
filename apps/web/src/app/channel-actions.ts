@@ -6,7 +6,11 @@ import { contextForAccount, metaProvider } from '@nudgely/adapters';
 import { ProviderError } from '@nudgely/core/ports';
 import {
   ChannelError,
+  SignupError,
   applyTemplateStatuses,
+  completeEmbeddedSignup,
+  recordSignupAbandoned,
+  requestCoexistenceSync,
   connectMetaWhatsApp,
   disconnectChannel,
   recordChannelHealth,
@@ -158,4 +162,86 @@ export async function disconnectChannelAction(
   }
   revalidatePath(`/w/${slug}/settings/channels`);
   return { ok: true };
+}
+
+export interface SignupResult {
+  ok?: boolean;
+  error?: string;
+  redirectTo?: string;
+}
+
+/**
+ * Embedded Signup: the browser sends the code and ids from Meta's popup. We swap the code for
+ * the business token, subscribe to the account's webhooks, register a new number (not a number
+ * kept on the WhatsApp Business app), save it, and for coexistence ask for the app's contacts
+ * and chat history right away (the worker retries within the 24-hour window).
+ */
+export async function completeSignupAction(
+  slug: string,
+  input: {
+    code: string;
+    wabaId: string;
+    phoneNumberId: string | null;
+    businessId: string | null;
+    coexistence: boolean;
+    from?: string;
+  },
+): Promise<SignupResult> {
+  const blocked = await verificationBlock(slug);
+  if (blocked) return { error: blocked };
+  const actor = await actorFor(slug);
+  const meta = metaProvider();
+  let account;
+  try {
+    account = await completeEmbeddedSignup(appPool(), credentialVault(), actor, meta, {
+      code: String(input.code ?? ''),
+      wabaId: String(input.wabaId ?? ''),
+      phoneNumberId: input.phoneNumberId ? String(input.phoneNumberId) : null,
+      businessId: input.businessId ? String(input.businessId) : null,
+      coexistence: Boolean(input.coexistence),
+    });
+  } catch (err) {
+    if (err instanceof SignupError) return { error: err.message };
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
+  if (account.coexistence) {
+    try {
+      await requestCoexistenceSync(
+        appPool(),
+        credentialVault(),
+        actor.workspaceId,
+        account.id,
+        meta,
+      );
+    } catch {
+      // The worker asks again every minute until the 24-hour window closes.
+    }
+  }
+  revalidatePath(`/w/${slug}/settings/channels`);
+  revalidatePath(`/w/${slug}`);
+  return {
+    ok: true,
+    redirectTo:
+      input.from === 'setup'
+        ? `/w/${slug}/setup?step=whatsapp`
+        : `/w/${slug}/settings/channels?connected=1`,
+  };
+}
+
+/** The popup was closed or failed: keep a note in the audit log. */
+export async function signupAbandonedAction(
+  slug: string,
+  outcome: { kind: 'cancel' | 'error'; detail: string },
+): Promise<void> {
+  const actor = await actorFor(slug);
+  try {
+    await recordSignupAbandoned(appPool(), actor, {
+      kind: outcome.kind === 'error' ? 'error' : 'cancel',
+      detail: String(outcome.detail ?? '').slice(0, 300),
+    });
+  } catch {
+    // Roles without channel access get nothing to record.
+  }
 }

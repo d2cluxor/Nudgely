@@ -17,6 +17,7 @@ import {
   Play,
   Reply,
   ShoppingBag,
+  Smartphone,
   Sparkles,
   UserRound,
   Zap,
@@ -452,6 +453,13 @@ function sourceLabel(m: Extract<TimelineItem, { kind: 'sent' }>): React.ReactNod
       <>
         <UserRound aria-hidden className="size-3" />
         Team reply
+      </>
+    );
+  if (m.source.type === 'app')
+    return (
+      <>
+        <Smartphone aria-hidden className="size-3" />
+        {m.source.name === 'imported' ? 'Business app · imported' : 'Business app'}
       </>
     );
   if (m.source.type === 'auto_reply')

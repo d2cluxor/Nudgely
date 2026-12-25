@@ -495,7 +495,8 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
   permanent system-user token. The token is checked with Meta (number details), stored encrypted in
   the credential vault (`meta_cloud` / `system_user_token`), and the app is subscribed to the WABA's
   webhooks. A phone number ID can be live in one workspace only. **Disconnect** stops sending and
-  revokes the token; history stays. Embedded Signup replaces the manual form once Meta approves our app.
+  revokes the token; history stays. With Embedded Signup set up, the manual form moves under a
+  "Connect by hand" link (see the next section).
 - **Sending**: campaigns, journeys and replies go through `MetaCloudWhatsAppProvider`
   (`packages/adapters`). The worker reads each number's token from the vault once per run and keeps
   it in memory for five minutes. Meta error codes map to our error kinds (`metaErrorKind`):
@@ -511,8 +512,34 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 - **Health**: `whatsapp-account-check` runs hourly per number (quality, limit, template statuses) and
   on **Check now**. A refused token marks the number "Needs attention".
 - **Lag**: webhooks are applied by the minute sweep, so delivered/read/replies show within about a
-  minute. Not yet: Embedded Signup, media messages, interactive (list) messages, per-number pacing
+  minute. Not yet: per-number pacing
   beyond the 80/s default, pricing from status webhooks into message charges (billing).
+
+## Embedded Signup and the WhatsApp Business app (coexistence)
+
+- **Connect with Facebook** (Settings → Channels and the setup wizard) opens Meta's Embedded Signup
+  popup when `META_APP_ID`, `META_APP_SECRET` and `META_ES_CONFIG_ID` are set (v5 by default,
+  `META_ES_VERSION=v4` to fall back). The brand picks "my WhatsApp Business app number" (default) or
+  "a new number". The popup posts the WABA and phone ids (only `facebook.com` origins are read,
+  `parseSignupMessage`) and `FB.login` returns a code that lives about five minutes.
+- **Server side** (`completeEmbeddedSignup`): swap the code for the business token, find the number
+  when Meta sends only the WABA id, subscribe our app to the WABA, then for a **new number** register
+  it with a random 6-digit two-step PIN (stored encrypted, `two_step_pin`). A number kept on the app
+  is **not** registered (it already is). Saved with `onboarding_method`; any Meta failure leaves
+  nothing behind and shows a plain message. Cancel and errors in the popup go to the audit log.
+- **Coexistence** (migration 051): 20 messages a second, and within 24 hours we ask Meta once each
+  for the app's contacts and up to 6 months of chats (`smb_app_data`; right after connecting, then
+  the `whatsapp-app-sync` minute sweep until it works or the window closes). The webhooks
+  `smb_app_state_sync`, `history` and `smb_message_echoes` are imported by `applyCoexistenceSlice`:
+  contacts are created with source `whatsapp_business_app` and tag `whatsapp-app` and **no
+  consent**; history lands in the inbox without unread badges, opt-out keywords, journeys or AI
+  replies; replies typed in the app show as "Business app" and keep the AI assistant quiet in that
+  chat for 2 hours. None of it counts towards plan usage. The Channels card shows the import
+  progress and what stops working in the app (groups, broadcast lists, calls, labels, quick and
+  away replies; Windows and Wear OS companions are unlinked).
+- **Not confirmed yet**: that Meta allows coexistence for Indian numbers, and the exact webhook
+  payloads of `history`, `smb_app_state_sync` and `smb_message_echoes` (our parser follows the
+  published examples; check with a real number before launch).
 
 ## Shopify app notes
 

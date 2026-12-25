@@ -42,6 +42,20 @@ export interface ChannelAccount {
   billingCurrency: string | null;
   /** Service (customer-care) replies sent from this number this calendar month (UTC). */
   serviceRepliesThisMonth: number;
+  /** How it was connected: pasted ids, Meta's popup, or the popup keeping the Business app. */
+  onboarding: 'manual' | 'embedded_signup' | 'coexistence' | 'sandbox' | null;
+  /** Coexistence: the number also works in the WhatsApp Business app. */
+  coexistence: AppSync | null;
+}
+
+export interface AppSync {
+  dueAt: Date | null;
+  contacts: 'pending' | 'requested' | 'done' | 'failed' | 'expired' | null;
+  history: 'pending' | 'requested' | 'importing' | 'done' | 'declined' | 'failed' | 'expired' | null;
+  historyProgress: number | null;
+  messagesImported: number;
+  contactsImported: number;
+  error: string | null;
 }
 
 const SANDBOX_PHONE = '+910000000000';
@@ -61,8 +75,19 @@ type Row = {
   last_error: string | null;
   billing_currency: string | null;
   service_month: number;
+  onboarding_method: ChannelAccount['onboarding'];
+  coexistence: boolean;
+  app_sync_due_at: Date | null;
+  contacts_sync_status: AppSync['contacts'];
+  history_sync_status: AppSync['history'];
+  history_progress: number | null;
+  app_messages_imported: number;
+  app_contacts_imported: number;
+  app_sync_error: string | null;
 };
 const COLS = `id, channel::text as channel, provider, display_name, status, phone_e164, quality_rating, messaging_limit_tier, throughput_mps, connected_at, last_health_check_at, config->>'last_error' as last_error, billing_currency,
+  onboarding_method, coexistence, app_sync_due_at, contacts_sync_status, history_sync_status, history_progress,
+  app_messages_imported, app_contacts_imported, app_sync_error,
   (select count(*)::int from messages m where m.channel_account_id = channel_accounts.id and m.pricing_category = 'service'
      and m.sent_at is not null and m.created_at >= date_trunc('month', now() at time zone 'UTC') at time zone 'UTC') as service_month`;
 const toAccount = (r: Row): ChannelAccount => ({
@@ -81,6 +106,18 @@ const toAccount = (r: Row): ChannelAccount => ({
   lastError: r.last_error,
   billingCurrency: r.billing_currency,
   serviceRepliesThisMonth: r.service_month ?? 0,
+  onboarding: r.onboarding_method ?? null,
+  coexistence: r.coexistence
+    ? {
+        dueAt: r.app_sync_due_at,
+        contacts: r.contacts_sync_status,
+        history: r.history_sync_status,
+        historyProgress: r.history_progress,
+        messagesImported: r.app_messages_imported ?? 0,
+        contactsImported: r.app_contacts_imported ?? 0,
+        error: r.app_sync_error,
+      }
+    : null,
 });
 
 export async function listChannelAccounts(pool: Pool, actor: Actor): Promise<ChannelAccount[]> {
@@ -89,6 +126,12 @@ export async function listChannelAccounts(pool: Pool, actor: Actor): Promise<Cha
     const r = await db.query<Row>(`select ${COLS} from channel_accounts where channel = 'whatsapp' order by created_at`);
     return r.rows.map(toAccount);
   });
+}
+
+/** One account by id, inside a workspace transaction. */
+export async function channelAccountById(db: Queryable, id: string): Promise<ChannelAccount | null> {
+  const r = await db.query<Row>(`select ${COLS} from channel_accounts where id = $1`, [id]);
+  return r.rows[0] ? toAccount(r.rows[0]) : null;
 }
 
 /** Active WhatsApp accounts, for pickers. Usable inside another withWorkspace transaction. */

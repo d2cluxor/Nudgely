@@ -34,6 +34,8 @@ import { webhooksDeliver, webhooksSweep } from './tasks/webhooks';
 import {
   whatsappAccountCheck,
   whatsappAccountsSweep,
+  whatsappAppSync,
+  whatsappAppSyncSweep,
   whatsappEventsProcess,
   whatsappEventsSweep,
 } from './tasks/whatsapp';
@@ -74,6 +76,7 @@ export const ALL_TASKS: AnyTask[] = [
   erasuresRun,
   whatsappEventsProcess,
   whatsappAccountCheck,
+  whatsappAppSync,
   shopifyStoreSync,
   aiReplies,
   paymentLinksWork,
@@ -96,6 +99,7 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   erasuresSweep,
   whatsappEventsSweep,
   whatsappAccountsSweep,
+  whatsappAppSyncSweep,
   emailEventsSweep,
   emailDomainsSweep,
   billingPaymentsSweep,

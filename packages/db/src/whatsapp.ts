@@ -1,7 +1,8 @@
-import { assertCan, metaTemplateStatus, parseMetaSlice, type WorkspaceRole } from '@nudgely/core';
+import { COEXISTENCE_SYNC_HOURS, COEXISTENCE_THROUGHPUT_MPS, assertCan, metaTemplateStatus, parseMetaSlice, type WorkspaceRole } from '@nudgely/core';
 import type { CredentialVault } from './credentials';
 import { recordMessageStatus } from './campaigns';
-import { ChannelError, type ChannelAccount } from './channels';
+import { ChannelError, channelAccountById, type ChannelAccount } from './channels';
+import { applyCoexistenceSlice } from './embedded-signup';
 import { activateReadyJourneys } from './journeys';
 import { processInboundMessage, type InboundOptions } from './replies';
 import { MAX_INBOUND_ATTEMPTS } from './shopify-sync';
@@ -34,6 +35,10 @@ export interface ConnectMetaInput {
   verifiedName: string;
   qualityRating?: string;
   messagingLimitTier?: string;
+  /** Embedded Signup: how it was connected, the two-step PIN set, the business portfolio. */
+  method?: 'manual' | 'embedded_signup' | 'coexistence';
+  pin?: string;
+  businessId?: string | null;
 }
 
 const META_ID = /^\d{5,30}$/;
@@ -54,16 +59,23 @@ export async function connectMetaWhatsApp(pool: Pool, vault: CredentialVault, ac
     const mine = await db.query(`select 1 from channel_accounts where phone_number_id = $1 and status <> 'disconnected'`, [phoneNumberId]);
     if (mine.rowCount) throw new ChannelError('exists', 'This number is already connected here.');
     const cred = await vault.store(db, actor.workspaceId, { provider: 'meta_cloud', purpose: 'system_user_token', secret: input.accessToken.trim() });
+    const pin = input.pin ? await vault.store(db, actor.workspaceId, { provider: 'meta_cloud', purpose: 'two_step_pin', secret: input.pin }) : null;
+    const method = input.method ?? 'manual';
+    const coex = method === 'coexistence';
     let id: string;
     try {
       const r = await db.query<{ id: string }>(
         `insert into channel_accounts (workspace_id, channel, provider, display_name, status, credential_id, whatsapp_billing_mode,
                                        waba_id, phone_number_id, phone_e164, quality_rating, messaging_limit_tier, throughput_mps,
-                                       connected_at, last_health_check_at, config)
-         values ($1, 'whatsapp', 'meta_cloud', $2, 'active', $3, 'merchant_direct_meta', $4, $5, $6, $7, $8, 80, now(), now(), '{}')
+                                       connected_at, last_health_check_at, config, onboarding_method, coexistence, pin_credential_id,
+                                       business_portfolio_id, app_sync_due_at, contacts_sync_status, history_sync_status)
+         values ($1, 'whatsapp', 'meta_cloud', $2, 'active', $3, 'merchant_direct_meta', $4, $5, $6, $7, $8, $9, now(), now(), '{}', $10, $11, $12, $13,
+                 case when $11 then now() + interval '${COEXISTENCE_SYNC_HOURS} hours' end,
+                 case when $11 then 'pending' end, case when $11 then 'pending' end)
          returning id`,
         [actor.workspaceId, (input.verifiedName || input.phoneE164 || 'WhatsApp number').slice(0, 120), cred.id, wabaId, phoneNumberId,
-         input.phoneE164 || null, input.qualityRating ?? null, input.messagingLimitTier ?? null],
+         input.phoneE164 || null, input.qualityRating ?? null, input.messagingLimitTier ?? null, coex ? COEXISTENCE_THROUGHPUT_MPS : 80,
+         method, coex, pin?.id ?? null, input.businessId ?? null],
       );
       id = r.rows[0]!.id;
     } catch (err) {
@@ -73,27 +85,11 @@ export async function connectMetaWhatsApp(pool: Pool, vault: CredentialVault, ac
     await db.query(
       `insert into audit_logs (workspace_id, actor_type, actor_id, actor_label, action, target_type, target_id, after)
        values ($1, 'user', $2, (select email::text from users where id = $2), 'channel.whatsapp_connected', 'channel_accounts', $3, $4)`,
-      [actor.workspaceId, actor.userId, id, { phone: input.phoneE164, waba_id: wabaId, phone_number_id: phoneNumberId }],
+      [actor.workspaceId, actor.userId, id, { phone: input.phoneE164, waba_id: wabaId, phone_number_id: phoneNumberId, method }],
     );
-    const a = await db.query<{ id: string }>(`select id from channel_accounts where id = $1`, [id]);
-    if (!a.rowCount) throw new ChannelError('not_found', 'Connection failed.');
-    return {
-      id,
-      channel: 'whatsapp',
-      provider: 'meta_cloud',
-      displayName: input.verifiedName || input.phoneE164,
-      status: 'active',
-      phone: input.phoneE164 || null,
-      qualityRating: input.qualityRating ?? null,
-      messagingLimitTier: input.messagingLimitTier ?? null,
-      throughputMps: 80,
-      sandbox: false,
-      connectedAt: new Date(),
-      lastCheckAt: new Date(),
-      lastError: null,
-      billingCurrency: null,
-      serviceRepliesThisMonth: 0,
-    };
+    const a = await channelAccountById(db, id);
+    if (!a) throw new ChannelError('not_found', 'Connection failed.');
+    return a;
   });
 }
 
@@ -102,14 +98,18 @@ export async function disconnectChannel(pool: Pool, vault: CredentialVault, acto
   assertCan(actor.role, 'channels.manage');
   if (!isUuid(id)) throw new ChannelError('not_found', 'Number not found.');
   await withWorkspace(pool, { workspaceId: actor.workspaceId, userId: actor.userId, actorType: 'user' }, async (db) => {
-    const r = await db.query<{ credential_id: string | null; phone_e164: string | null; provider: string }>(
-      `update channel_accounts set status = 'disconnected', updated_at = now() where id = $1 and status <> 'disconnected'
-       returning credential_id, phone_e164, provider`,
+    const r = await db.query<{ credential_id: string | null; pin_credential_id: string | null; phone_e164: string | null; provider: string }>(
+      `update channel_accounts set status = 'disconnected', updated_at = now(),
+              contacts_sync_status = case when contacts_sync_status = 'pending' then 'expired' else contacts_sync_status end,
+              history_sync_status = case when history_sync_status = 'pending' then 'expired' else history_sync_status end
+        where id = $1 and status <> 'disconnected'
+       returning credential_id, pin_credential_id, phone_e164, provider`,
       [id],
     );
     const row = r.rows[0];
     if (!row) throw new ChannelError('not_found', 'Number not found.');
     if (row.credential_id) await vault.revoke(db, row.credential_id);
+    if (row.pin_credential_id) await vault.revoke(db, row.pin_credential_id);
     await db.query(
       `insert into audit_logs (workspace_id, actor_type, actor_id, actor_label, action, target_type, target_id, after)
        values ($1, 'user', $2, (select email::text from users where id = $2), 'channel.disconnected', 'channel_accounts', $3, $4)`,
@@ -278,7 +278,11 @@ export async function processWhatsAppEvents(pool: Pool, workspaceId: string, lim
     let note: string | null = null;
     try {
       const parsed = parseMetaSlice(ev.payload);
-      if (!parsed.length) status = 'ignored';
+      if (!parsed.length) {
+        // Coexistence: messages typed in the WhatsApp Business app, chat history, app contacts.
+        const coex = await applyCoexistenceSlice(pool, workspaceId, ev.external_account_id, ev.payload, opts.hasher ? { hasher: opts.hasher } : {});
+        if (coex.ignored) status = 'ignored';
+      }
       for (const p of parsed) {
         if (p.kind === 'message_status') {
           await recordMessageStatus(pool, workspaceId, p);

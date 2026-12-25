@@ -231,3 +231,77 @@ describe('Meta Cloud API adapter', () => {
     expect(seen).toHaveLength(1);
   });
 });
+
+describe('Meta Embedded Signup calls', () => {
+  it('swaps the code, subscribes, registers with the PIN, and lists the app number', async () => {
+    const f = fakeFetch([
+      { body: { access_token: 'EAAGbiz-token', token_type: 'bearer' } },
+      { body: { success: true } },
+      { body: { success: true } },
+      {
+        body: {
+          data: [
+            {
+              id: '106540352242922',
+              display_phone_number: '+91 98111 22233',
+              verified_name: 'Chai Co',
+              is_on_biz_app: true,
+            },
+            { id: 'bad', display_phone_number: '1' },
+          ],
+        },
+      },
+    ]);
+    const meta = new MetaCloudWhatsAppProvider({
+      fetch: f.fn,
+      graphVersion: 'v23.0',
+      appId: '123',
+      appSecret: 's3cret',
+    });
+    expect(await meta.exchangeCode('CODE1')).toBe('EAAGbiz-token');
+    expect(f.calls[0]!.url).toContain(
+      '/v23.0/oauth/access_token?client_id=123&client_secret=s3cret&code=CODE1',
+    );
+    await meta.subscribeWaba('EAAGbiz-token', '102290129340398');
+    expect(f.calls[1]).toMatchObject({
+      method: 'POST',
+      url: expect.stringContaining('/102290129340398/subscribed_apps'),
+    });
+    expect(f.calls[1]!.headers.Authorization ?? f.calls[1]!.headers.authorization).toBe(
+      'Bearer EAAGbiz-token',
+    );
+    await meta.registerNumber('EAAGbiz-token', '106540352242922', '123456');
+    expect(f.calls[2]!.body).toEqual({ messaging_product: 'whatsapp', pin: '123456' });
+    expect(await meta.wabaNumbers('EAAGbiz-token', '102290129340398')).toEqual([
+      {
+        id: '106540352242922',
+        phoneE164: '+919811122233',
+        verifiedName: 'Chai Co',
+        onBizApp: true,
+      },
+    ]);
+  });
+
+  it('refuses the code swap without app keys, and treats "already requested" syncs as done', async () => {
+    await expect(
+      new MetaCloudWhatsAppProvider({ fetch: fakeFetch([]).fn }).exchangeCode('X'),
+    ).rejects.toMatchObject({
+      providerCode: 'meta_app_not_configured',
+    });
+    const f = fakeFetch([
+      { body: { request_id: 'r1' } },
+      { status: 400, body: { error: { code: 135000, message: 'Generic user error' } } },
+    ]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn });
+    expect(await meta.requestAppSync('EAAGbiz', '106540352242922', 'smb_app_state_sync')).toBe(
+      'requested',
+    );
+    expect(f.calls[0]!.body).toEqual({
+      messaging_product: 'whatsapp',
+      sync_type: 'smb_app_state_sync',
+    });
+    expect(await meta.requestAppSync('EAAGbiz', '106540352242922', 'history')).toBe(
+      'already_requested',
+    );
+  });
+});

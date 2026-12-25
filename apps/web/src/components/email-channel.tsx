@@ -233,13 +233,13 @@ export function EmailChannelSection({
           ) : null}
           <EmailDomainForm action={addEmailDomainAction.bind(null, slug)} configured={configured} />
           {sandboxEnabled && !hasSandbox ? (
-            <p className="mt-3 text-sm text-fg-muted">
-              Just trying things out?{' '}
+            <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-fg-muted">
+              <span>Just trying things out?</span>
               <ActionButton
                 action={addSandboxEmailAction.bind(null, slug)}
                 label="Use a test sender"
               />
-            </p>
+            </div>
           ) : null}
         </div>
       ) : null}

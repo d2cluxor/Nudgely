@@ -135,6 +135,85 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
     return { wabaId: '', phoneNumberId: '', phoneE164: '', credentialSecret: token };
   }
 
+  /** Embedded Signup: swaps the popup's code (valid about 5 minutes) for the business token. */
+  async exchangeCode(code: string): Promise<string> {
+    return (await this.completeSignup(code)).credentialSecret;
+  }
+
+  /** Lets our app receive the WABA's webhooks (with the business token from the signup). */
+  async subscribeWaba(token: string, wabaId: string): Promise<void> {
+    await this.#call(
+      null,
+      'POST',
+      `/${encodeURIComponent(wabaId)}/subscribed_apps`,
+      undefined,
+      token,
+    );
+  }
+
+  /** Registers a new number for the Cloud API with a 6-digit two-step PIN (not for coexistence). */
+  async registerNumber(token: string, phoneNumberId: string, pin: string): Promise<void> {
+    await this.#call(
+      null,
+      'POST',
+      `/${encodeURIComponent(phoneNumberId)}/register`,
+      { messaging_product: 'whatsapp', pin },
+      token,
+    );
+  }
+
+  /** The numbers on a WABA (coexistence finishes with only the WABA id). */
+  async wabaNumbers(
+    token: string,
+    wabaId: string,
+  ): Promise<Array<{ id: string; phoneE164: string; verifiedName: string; onBizApp: boolean }>> {
+    const r = await this.#call(
+      null,
+      'GET',
+      `/${encodeURIComponent(wabaId)}/phone_numbers?fields=id,display_phone_number,verified_name,is_on_biz_app,platform_type`,
+      undefined,
+      token,
+    );
+    return (Array.isArray(r.data) ? r.data : []).flatMap((x) => {
+      const n = (x ?? {}) as Json;
+      const id = typeof n.id === 'string' ? n.id : '';
+      if (!/^\d{5,30}$/.test(id)) return [];
+      const digits = String(n.display_phone_number ?? '').replace(/\D/g, '');
+      return [
+        {
+          id,
+          phoneE164: digits ? `+${digits}` : '',
+          verifiedName: String(n.verified_name ?? ''),
+          onBizApp: n.is_on_biz_app === true,
+        },
+      ];
+    });
+  }
+
+  /**
+   * Coexistence: asks Meta to send the app's contacts or chat history by webhook. Each can be
+   * asked once; Meta's "already requested" error counts as done.
+   */
+  async requestAppSync(
+    token: string,
+    phoneNumberId: string,
+    syncType: 'smb_app_state_sync' | 'history',
+  ): Promise<'requested' | 'already_requested'> {
+    try {
+      await this.#call(
+        null,
+        'POST',
+        `/${encodeURIComponent(phoneNumberId)}/smb_app_data`,
+        { messaging_product: 'whatsapp', sync_type: syncType },
+        token,
+      );
+      return 'requested';
+    } catch (err) {
+      if (err instanceof ProviderError && err.providerCode === '135000') return 'already_requested';
+      throw err;
+    }
+  }
+
   /** Checks a token and ids before saving them: returns the number's details. */
   async describeNumber(
     token: string,
@@ -145,11 +224,12 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
     qualityRating?: string;
     messagingLimitTier?: string;
     status: string;
+    onBizApp: boolean;
   }> {
     const r = await this.#call(
       null,
       'GET',
-      `/${encodeURIComponent(phoneNumberId)}?fields=display_phone_number,verified_name,quality_rating,messaging_limit_tier,status,code_verification_status`,
+      `/${encodeURIComponent(phoneNumberId)}?fields=display_phone_number,verified_name,quality_rating,messaging_limit_tier,status,code_verification_status,is_on_biz_app,platform_type`,
       undefined,
       token,
     );
@@ -161,6 +241,7 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
       messagingLimitTier:
         typeof r.messaging_limit_tier === 'string' ? r.messaging_limit_tier : undefined,
       status: typeof r.status === 'string' ? r.status : 'CONNECTED',
+      onBizApp: r.is_on_biz_app === true,
     };
   }
 

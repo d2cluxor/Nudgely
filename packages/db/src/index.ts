@@ -40,4 +40,5 @@ export * from './ai';
 export * from './payments';
 export * from './staff';
 export * from './billing';
+export * from './embedded-signup';
 export * from './email';

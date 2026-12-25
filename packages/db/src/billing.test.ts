@@ -17,6 +17,8 @@ import {
   settlePayment,
   startCheckout,
   workspaceSendStanding,
+  workspacesForBilling,
+  workspacesWithOpenPayments,
   type CheckoutDeps,
   type Membership,
   type Supplier,
@@ -148,6 +150,9 @@ describe.skipIf(!url)('billing against Postgres', () => {
     const id = r.kind === 'redirect' ? r.paymentId : '';
     expect(created).toEqual([id]);
     expect(await settlePayment(pool, ws.workspaceId, id, deps)).toBe('pending');
+    // The worker's sweeps find this brand (they run as the definer role, not inside the workspace).
+    expect(await workspacesWithOpenPayments(pool)).toContain(ws.workspaceId);
+    await expect(workspacesForBilling(pool, 1000)).resolves.toBeInstanceOf(Array);
     // A test payment cannot settle a Razorpay payment.
     expect(await paySandboxPayment(pool, actor(), id, supplier)).toBe('failed');
     status = 'paid';

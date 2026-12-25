@@ -89,7 +89,7 @@ export async function listConversations(
               li.received_at as in_at, li.body as in_body, li.intent as in_intent, li.payload as in_payload,
               lo.at as out_at, lo.text as out_text, lo.status as out_status,
               lf.kind as in_media_kind, lf.voice as in_media_voice, lf.filename as in_media_filename,
-              (select count(*) from inbound_messages i where i.contact_id = c.id
+              (select count(*) from inbound_messages i where i.contact_id = c.id and not (i.payload ? 'imported')
                  and i.received_at > coalesce(lo.at, '-infinity'))::int as unread,
               (hh.contact_id is not null) as needs_human
          from ids join contacts c on c.id = ids.contact_id and c.deleted_at is null

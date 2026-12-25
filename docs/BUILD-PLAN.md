@@ -14,7 +14,8 @@ Built and tested, running on the sandbox WhatsApp number and the test store:
   browse abandonment, order status, plus playbook updates
 - The Shopify order and customer normaliser, the Shopify webhook endpoint, outbound webhooks
 - The background worker, analytics and the health page
-- Real WhatsApp on the Meta Cloud API (step 2)
+- Real WhatsApp on the Meta Cloud API (step 2), with Embedded Signup and the WhatsApp Business app
+  on the same number (coexistence, A9)
 - The Shopify app: OAuth install, webhook set-up, 12-month import, 15-minute check, COD order
   tags, mark-as-paid, and the storefront web pixel (steps 3 and 4)
 - WhatsApp-style inbox with team replies; a library of 45 ready-made templates (Hindi and Hinglish
@@ -48,13 +49,13 @@ so nothing waits on paperwork.
 | A6  | **Onboarding wizard**: store → WhatsApp number → first playbook, with live Meta status                                                                                                                         | M      | No                                     | ✅ Done |
 | A7  | **Marketing email** (build step 6)                                                                                                                                                                             | L      | Resend + domain                        | ✅ Done |
 | A8  | **Billing and wallet** (build step 8), with Meta's fee, our fee and GST shown on separate lines                                                                                                                | L      | Razorpay; Shopify Partner              | ✅ Done |
-| A9  | **Embedded Signup v4 and coexistence** (WhatsApp Business app and API on the same number)                                                                                                                      | M      | Meta Tech Provider (owner applies now) | Next    |
+| A9  | **Embedded Signup v4 and coexistence** (WhatsApp Business app and API on the same number)                                                                                                                      | M      | Meta Tech Provider (owner applies now) | ✅ Done |
 
 ### Phase B: January to March 2027
 
 | #   | Gap                                                                                                             | Effort | Needs an account    |
 | --- | --------------------------------------------------------------------------------------------------------------- | ------ | ------------------- |
-| B1  | **Marketing Messages API** send path (required for new accounts from 13 April 2027)                             | M      | Meta app            |
+| B1  | **Marketing Messages API** send path (required for new accounts from 13 April 2027) — **Next**                  | M      | Meta app            |
 | B2  | **Click-to-WhatsApp ads**: store the ad click, send purchases back to Meta (Conversions API), ad revenue report | M      | Meta app + dataset  |
 | B3  | **Team inbox**: auto-assignment, saved replies, internal notes, SLA timers, agent report                        | M      | No                  |
 | B4  | **Catalog and product messages**; carousel, limited-time-offer and coupon templates                             | M–L    | Meta app            |

@@ -21,6 +21,7 @@ export * from './chat-menu';
 export * from './media';
 export * from './entry-points';
 export * from './onboarding';
+export * from './embedded-signup';
 export * from './billing';
 export * from './shopify-app';
 export * from './ai';

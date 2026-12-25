@@ -2,6 +2,8 @@ import { contextForAccount, metaProvider } from '@nudgely/adapters';
 import { ProviderError } from '@nudgely/core/ports';
 import {
   applyTemplateStatuses,
+  coexistenceSyncsDue,
+  requestCoexistenceSync,
   metaAccountsToCheck,
   processWhatsAppEvents,
   recordChannelHealth,
@@ -112,5 +114,43 @@ export const whatsappAccountsSweep: ScheduleDef = {
   catchUpMinutes: 15,
   async run({ pool, enqueue }) {
     for (const a of await metaAccountsToCheck(pool, 500)) enqueue(whatsappAccountCheck, a);
+  },
+};
+
+/** Coexistence: ask Meta for the WhatsApp Business app's contacts and chat history (once each). */
+export const whatsappAppSync = defineTask<{ workspaceId: string; accountId: string }>({
+  name: 'whatsapp-app-sync',
+  queue: 'default',
+  retries: 1,
+  concurrencyKey: (p) => p.accountId,
+  idempotencyKey: (p) => `whatsapp-app-sync:${p.accountId}`,
+  parse: uuidPayload('workspaceId', 'accountId'),
+  async run(p, { pool, log, services }) {
+    if (!services.vault) return;
+    const r = await requestCoexistenceSync(
+      pool,
+      services.vault,
+      p.workspaceId,
+      p.accountId,
+      metaProvider(),
+    );
+    if (r.contacts || r.history)
+      log('info', 'whatsapp app sync', {
+        workspaceId: p.workspaceId,
+        accountId: p.accountId,
+        contacts: r.contacts ?? '',
+        history: r.history ?? '',
+      });
+  },
+});
+
+/** Every minute: coexistence numbers whose app sync is still to be requested (24-hour limit). */
+export const whatsappAppSyncSweep: ScheduleDef = {
+  name: 'whatsapp-app-sync-sweep',
+  cron: '* * * * *',
+  offsetMinutes: 0,
+  catchUpMinutes: 5,
+  async run({ pool, enqueue }) {
+    for (const d of await coexistenceSyncsDue(pool, 200)) enqueue(whatsappAppSync, d);
   },
 };

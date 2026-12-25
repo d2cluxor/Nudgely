@@ -21,7 +21,14 @@ import {
 } from '@nudgely/core';
 import { getOnboarding } from '@nudgely/db';
 import { addSandboxChannelAction } from '@/app/campaign-actions';
-import { checkChannelAction, connectWhatsAppAction } from '@/app/channel-actions';
+import {
+  checkChannelAction,
+  completeSignupAction,
+  connectWhatsAppAction,
+  signupAbandonedAction,
+} from '@/app/channel-actions';
+import { EmbeddedSignup } from '@/components/embedded-signup';
+import { embeddedSignupConfig } from '@/lib/whatsapp';
 import {
   armJourneyAction,
   enableOrderUpdatesAction,
@@ -283,10 +290,19 @@ export default async function SetupPage({
                     </div>
                   ) : o.can.channels ? (
                     <>
-                      <ConnectWhatsAppForm
-                        action={connectWhatsAppAction.bind(null, slug)}
-                        from="setup"
-                      />
+                      {embeddedSignupConfig() ? (
+                        <EmbeddedSignup
+                          config={embeddedSignupConfig()!}
+                          complete={completeSignupAction.bind(null, slug)}
+                          abandoned={signupAbandonedAction.bind(null, slug)}
+                          from="setup"
+                        />
+                      ) : (
+                        <ConnectWhatsAppForm
+                          action={connectWhatsAppAction.bind(null, slug)}
+                          from="setup"
+                        />
+                      )}
                       {sandbox ? (
                         <div className="rounded-md bg-surface-2 p-3 text-sm">
                           <p className="mb-2 text-fg-muted">
