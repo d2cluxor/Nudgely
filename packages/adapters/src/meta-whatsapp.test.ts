@@ -392,6 +392,57 @@ describe('Marketing Messages API', () => {
     expect(f.calls[1]!.body).not.toHaveProperty('message_send_ttl_seconds');
   });
 
+  it('uploads media header samples with the Resumable Upload API before submitting', async () => {
+    const f = fakeFetch([
+      { body: { id: 'upload:MTphdHRhY2htZW50' } },
+      { body: { h: '4::aW1hZ2U=:ARb' } },
+      { body: { id: '9', status: 'PENDING' } },
+    ]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn, appId: '1234567890' });
+    const fileId = '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a51';
+    await meta.submitTemplate(ctx, {
+      name: 'diwali',
+      language: 'en',
+      category: 'marketing',
+      components: [
+        { type: 'HEADER', format: 'IMAGE', nudgely_media_file_id: fileId },
+        { type: 'BODY', text: 'Sale!' },
+      ],
+      media: {
+        [fileId]: {
+          bytes: new Uint8Array([0xff, 0xd8, 0xff, 1]),
+          mime: 'image/jpeg',
+          filename: 'diwali banner.jpg',
+        },
+      },
+    });
+    expect(f.calls[0]!.url).toMatch(
+      /\/1234567890\/uploads\?file_name=diwali_banner\.jpg&file_length=4&file_type=image%2Fjpeg$/,
+    );
+    expect(f.calls[1]!.url).toMatch(/\/upload:MTphdHRhY2htZW50$/);
+    expect(f.calls[1]!.headers).toMatchObject({
+      authorization: 'OAuth EAAG-test-token',
+      file_offset: '0',
+    });
+    expect(f.calls[2]!.body).toMatchObject({
+      components: [
+        { type: 'HEADER', format: 'IMAGE', example: { header_handle: ['4::aW1hZ2U=:ARb'] } },
+        { type: 'BODY', text: 'Sale!' },
+      ],
+    });
+    expect(JSON.stringify(f.calls[2]!.body)).not.toContain('nudgely');
+    // Without the file, nothing goes to Meta.
+    await expect(
+      meta.submitTemplate(ctx, {
+        name: 'x',
+        language: 'en',
+        category: 'marketing',
+        components: [{ type: 'HEADER', format: 'IMAGE', nudgely_media_file_id: fileId }],
+      }),
+    ).rejects.toMatchObject({ providerCode: 'missing_template_media' });
+    expect(f.calls).toHaveLength(3);
+  });
+
   it('reads the sign-up state and sends the onboarding request (a repeat counts as sent)', async () => {
     const f = fakeFetch([
       { body: { marketing_messages_onboarding_status: 'ELIGIBLE', id: '102290129340398' } },

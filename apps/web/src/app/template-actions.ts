@@ -11,12 +11,14 @@ import {
 import { whatsAppProviderFor } from '@nudgely/adapters';
 import {
   TemplateError,
+  TemplateMediaError,
   createTemplate,
   deleteTemplate,
   listChannelAccounts,
   saveTemplate,
   setTemplateTtl,
   submitTemplate,
+  uploadTemplateMedia,
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { accountContext } from '@/lib/whatsapp';
@@ -175,4 +177,31 @@ export async function setTemplateTtlAction(
   }
   revalidatePath(`/w/${slug}/templates/${id}`);
   return { ok: true };
+}
+
+/** Header or carousel-card file for a template; returns its id for the draft. */
+export async function uploadTemplateMediaAction(
+  slug: string,
+  form: FormData,
+): Promise<{ id?: string; error?: string }> {
+  const actor = await actorFor(slug);
+  const kind = String(form.get('kind') ?? '');
+  const file = form.get('file');
+  if (kind !== 'image' && kind !== 'video' && kind !== 'document')
+    return { error: 'Choose an image, video or PDF.' };
+  if (!(file instanceof File) || !file.size) return { error: 'Choose a file.' };
+  if (file.size > 16 * 1024 * 1024)
+    return { error: 'That file is too big. WhatsApp allows 16 MB.' };
+  try {
+    const r = await uploadTemplateMedia(appPool(), actor, kind, {
+      bytes: new Uint8Array(await file.arrayBuffer()),
+      name: file.name,
+    });
+    return { id: r.id };
+  } catch (err) {
+    if (err instanceof TemplateMediaError) return { error: err.message };
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
 }

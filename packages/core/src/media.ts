@@ -108,6 +108,53 @@ export function checkOutgoingMedia(file: {
   return { ok: true, mime, kind: spec.kind, filename };
 }
 
+/** Header and carousel files for templates, as WhatsApp accepts them [EXT-VERIFY]. */
+export const TEMPLATE_MEDIA = {
+  image: {
+    mimes: ['image/jpeg', 'image/png'],
+    maxBytes: 5 * 1024 * 1024,
+    label: 'a JPG or PNG image',
+  },
+  video: { mimes: ['video/mp4'], maxBytes: 16 * 1024 * 1024, label: 'an MP4 video' },
+  document: { mimes: ['application/pdf'], maxBytes: 16 * 1024 * 1024, label: 'a PDF' },
+} as const;
+
+/** MP4 (ISO base media): "ftyp" at byte 4. */
+function isMp4(b: Uint8Array): boolean {
+  return b.length >= 12 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70;
+}
+
+/** Checks a template header or carousel file by its bytes. */
+export function checkTemplateMedia(
+  file: { bytes: Uint8Array; name?: string | null },
+  kind: keyof typeof TEMPLATE_MEDIA,
+): { ok: true; mime: string; filename: string } | { ok: false; error: string } {
+  const spec = TEMPLATE_MEDIA[kind];
+  if (!file.bytes.length) return { ok: false, error: 'Choose a file.' };
+  const mime = isMp4(file.bytes) ? 'video/mp4' : sniffMime(file.bytes);
+  if (!mime || !(spec.mimes as readonly string[]).includes(mime))
+    return { ok: false, error: `Upload ${spec.label}.` };
+  if (file.bytes.length > spec.maxBytes)
+    return {
+      ok: false,
+      error: `That file is too big. WhatsApp allows ${spec.maxBytes / 1024 / 1024} MB here.`,
+    };
+  const ext =
+    mime === 'video/mp4'
+      ? 'mp4'
+      : mime === 'application/pdf'
+        ? 'pdf'
+        : mime === 'image/png'
+          ? 'png'
+          : 'jpg';
+  const base = safeFilename(file.name, `sample.${ext}`);
+  return {
+    ok: true,
+    mime,
+    filename: base.toLowerCase().endsWith(`.${ext}`) ? base : `${base}.${ext}`,
+  };
+}
+
 /** Text that stands for a media message in chat lists and notifications. */
 export function mediaLabel(
   kind: MediaKind | string,

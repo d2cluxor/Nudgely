@@ -5,6 +5,7 @@ import {
   SandboxWhatsAppProvider,
   whatsAppProviderFor,
 } from '@nudgely/adapters';
+import { hasSendMedia, resolveSendMedia } from '@nudgely/core';
 import { ProviderError, type AdapterContext } from '@nudgely/core/ports';
 import {
   channelAccountForMessage,
@@ -24,6 +25,7 @@ import {
   type SendStanding,
   type SendOutcome,
   type SendRequest,
+  templateMediaForSend,
 } from '@nudgely/db';
 import { defineTask, uuidPayload, type ScheduleDef } from '../task';
 
@@ -104,11 +106,30 @@ export function providerSend(workspaceId: string, deps?: SendDeps) {
   return async (provider: string, req: SendRequest): Promise<SendOutcome> => {
     try {
       const ctx = await ctxFor(provider, req.messageId);
-      const r = await whatsAppProviderFor(provider).sendTemplate(ctx, {
+      const p = whatsAppProviderFor(provider);
+      // Header and carousel files: upload once per number, then send by Meta media id.
+      let components = req.components;
+      if (hasSendMedia(components)) {
+        const pool = deps?.pool;
+        if (!pool) throw new ProviderError('bad_request', false, 'media_missing');
+        components = await resolveSendMedia(components, (fileId) =>
+          templateMediaForSend(
+            pool,
+            workspaceId,
+            ctx.channelAccountId,
+            fileId,
+            async (file) => (await p.uploadMedia(ctx, file)).mediaId,
+          ).catch((err: unknown) => {
+            if (err instanceof ProviderError) throw err;
+            throw new ProviderError('bad_request', false, 'media_missing');
+          }),
+        );
+      }
+      const r = await p.sendTemplate(ctx, {
         to: req.to,
         templateName: req.templateName,
         language: req.language,
-        components: req.components,
+        components,
         clientReference: req.messageId,
         ...(req.category ? { category: req.category } : {}),
       });

@@ -9,6 +9,7 @@ import {
   addLanguageAction,
   deleteTemplateAction,
   saveTemplateAction,
+  uploadTemplateMediaAction,
   setTemplateTtlAction,
   submitTemplateAction,
 } from '@/app/template-actions';
@@ -133,6 +134,8 @@ export default async function TemplatePage({
           linkBase={linkBase()}
           businessName={membership.name}
           save={saveTemplateAction.bind(null, slug, t.id)}
+          uploadMedia={uploadTemplateMediaAction.bind(null, slug)}
+          mediaBase={`/w/${slug}/media`}
         />
 
         <div className="grid gap-6 md:grid-cols-2">

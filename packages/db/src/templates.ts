@@ -3,6 +3,7 @@ import {
   fromMetaComponents,
   lintTemplate,
   slugTemplateName,
+  templateMediaIds,
   toMetaComponents,
   variableSlots,
   type TemplateCategory,
@@ -12,6 +13,7 @@ import {
   MARKETING_TTL_MAX,
   MARKETING_TTL_MIN,
 } from '@nudgely/core';
+import { templateMediaFiles } from './template-media';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -321,6 +323,9 @@ export async function submitTemplate(
     const draft = fromMetaComponents(row.components, row.variable_bindings, row);
     const errors = lintTemplate(draft).filter((i) => i.severity === 'error');
     if (errors.length) throw new TemplateError('invalid', `Fix ${errors.length === 1 ? 'this problem' : `${errors.length} problems`} first: ${errors[0]!.message}`);
+    const mediaIds = templateMediaIds(row.components);
+    const media = await templateMediaFiles(db, mediaIds);
+    if (mediaIds.some((m) => !media[m])) throw new TemplateError('invalid', 'An image or video of this template is missing. Upload it again.');
     const acc = await db.query(`select 1 from channel_accounts where id = $1 and channel = 'whatsapp' and status = 'active'`, [channelAccountId]);
     if (!acc.rowCount) throw new TemplateError('not_found', 'That WhatsApp number is not connected.');
     try {
@@ -339,6 +344,7 @@ export async function submitTemplate(
         category: row.category,
         components: toMetaComponents(draft),
         ...(row.category === 'marketing' && row.message_ttl_seconds ? { messageTtlSeconds: row.message_ttl_seconds } : {}),
+        media,
       },
     };
   });

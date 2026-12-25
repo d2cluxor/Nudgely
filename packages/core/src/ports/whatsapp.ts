@@ -7,6 +7,11 @@ export interface WhatsAppTemplateInput {
   components: unknown[]; // header/body/footer/buttons (Graph API shape)
   /** Marketing only: stop delivering after this many seconds (12 h to 30 days; MM API only). */
   messageTtlSeconds?: number;
+  /**
+   * Files the components point at (header and carousel cards), by media file id. The adapter
+   * uploads each as a review sample and puts the returned handle in `example.header_handle`.
+   */
+  media?: Record<string, { bytes: Uint8Array; mime: string; filename: string }>;
 }
 
 export type WhatsAppBillingMode = 'merchant_direct_meta' | 'platform_wallet';

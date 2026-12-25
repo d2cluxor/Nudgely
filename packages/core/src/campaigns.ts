@@ -1,4 +1,5 @@
 import {
+  MEDIA_REF_PREFIX,
   variablesIn,
   type BindingSource,
   type TemplateDraft,
@@ -184,6 +185,8 @@ export function broadcastBindingProblems(d: TemplateDraft): string[] {
 }
 
 export interface SendValues {
+  /** Send time (limited-time offers count down from it). Defaults to now. */
+  now?: Date;
   firstName?: string | null;
   fullName?: string | null;
   shopName?: string | null;
@@ -305,11 +308,55 @@ export function buildSendComponents(
         if (!text) missing.push(`${prefix}.${n}`);
         return { type: 'text', text };
       });
+  const media = (
+    kind: 'image' | 'video' | 'document',
+    fileId: string | undefined,
+    slot: string,
+  ) => {
+    if (!fileId) missing.push(slot);
+    return { type: kind, [kind]: { id: `${MEDIA_REF_PREFIX}${fileId ?? ''}` } };
+  };
   if (d.header.type === 'text' && variablesIn(d.header.text).length)
     components.push({ type: 'header', parameters: params('header', d.header.text) });
+  if (d.header.type === 'image' || d.header.type === 'video' || d.header.type === 'document')
+    components.push({
+      type: 'header',
+      parameters: [media(d.header.type, d.header.mediaFileId, 'header.media')],
+    });
+  if (d.offer?.hasExpiration) {
+    const now = (v.now ?? new Date()).getTime();
+    components.push({
+      type: 'limited_time_offer',
+      parameters: [
+        {
+          type: 'limited_time_offer',
+          limited_time_offer: { expiration_time_ms: now + d.offer.hours * 3_600_000 },
+        },
+      ],
+    });
+  }
   const body = params('body', d.body);
   if (body.length) components.push({ type: 'body', parameters: body });
+  if (d.carousel) {
+    const format = d.carousel.format;
+    components.push({
+      type: 'carousel',
+      cards: d.carousel.cards.map((k, ci) => ({
+        card_index: ci,
+        components: [
+          { type: 'header', parameters: [media(format, k.mediaFileId, `card.${ci}.media`)] },
+        ],
+      })),
+    });
+  }
   d.buttons.forEach((b, i) => {
+    if (b.type === 'copy_code')
+      components.push({
+        type: 'button',
+        sub_type: 'copy_code',
+        index: String(i),
+        parameters: [{ type: 'coupon_code', coupon_code: b.example.trim() }],
+      });
     if (b.type === 'url' && variablesIn(b.url).length) {
       const text = valueFor(d, `button.${i}.1`, v);
       if (!text) missing.push(`button.${i}.1`);

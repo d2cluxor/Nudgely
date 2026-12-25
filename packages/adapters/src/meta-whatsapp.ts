@@ -1,4 +1,6 @@
 import {
+  templateMediaIds,
+  toSubmissionComponents,
   META_GRAPH_VERSION_DEFAULT,
   MM_API_FALLBACK_CODES,
   marketingMessagesStatus,
@@ -290,12 +292,66 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
 
   // -- templates --------------------------------------------------------------------------
 
+  /**
+   * Resumable Upload API: a review sample for a media header. Returns the handle that goes in
+   * `example.header_handle`. Needs the Meta app id.
+   */
+  async uploadTemplateSample(
+    ctx: AdapterContext,
+    file: { bytes: Uint8Array; mime: string; filename: string },
+  ): Promise<string> {
+    if (!this.#appId) throw new ProviderError('bad_request', false, 'missing_app_id');
+    const q = new URLSearchParams({
+      file_name: file.filename.replace(/[^\w.-]+/g, '_').slice(0, 100) || 'sample',
+      file_length: String(file.bytes.length),
+      file_type: file.mime,
+    });
+    const session = await this.#call(
+      ctx,
+      'POST',
+      `/${encodeURIComponent(this.#appId)}/uploads?${q}`,
+    );
+    const id = String(session.id ?? '');
+    if (!/^upload:[\w=:-]{1,500}$/.test(id))
+      throw new ProviderError('provider_unavailable', true, 'bad_upload_session');
+    return ctx.credentials.use(async (secret) => {
+      let res: Response;
+      try {
+        res = await this.#fetch(`${this.#base}/${id}`, {
+          method: 'POST',
+          headers: { authorization: `OAuth ${secret.toString('utf8')}`, file_offset: '0' },
+          body: new Blob([new Uint8Array(file.bytes)], { type: file.mime }),
+          signal: AbortSignal.timeout(this.#timeout * 4),
+        });
+      } catch {
+        throw new ProviderError('provider_unavailable', true, 'network');
+      }
+      const data = (await res.json().catch(() => ({}))) as Json;
+      if (!res.ok || typeof data.h !== 'string' || !data.h) {
+        const code = (data.error as { code?: number } | undefined)?.code;
+        const { kind, retryable } = metaErrorKind(code, res.status);
+        throw new ProviderError(
+          kind,
+          retryable,
+          code !== undefined ? String(code) : `http_${res.status}`,
+        );
+      }
+      return data.h;
+    });
+  }
+
   async submitTemplate(ctx: AdapterContext, t: WhatsAppTemplateInput) {
+    const handles: Record<string, string> = {};
+    for (const id of templateMediaIds(t.components)) {
+      const file = t.media?.[id];
+      if (!file) throw new ProviderError('bad_request', false, 'missing_template_media');
+      handles[id] = await this.uploadTemplateSample(ctx, file);
+    }
     const r = await this.#call(ctx, 'POST', `/${this.#waba(ctx)}/message_templates`, {
       name: t.name,
       language: t.language,
       category: t.category.toUpperCase(),
-      components: t.components,
+      components: toSubmissionComponents(t.components, handles),
       ...(t.category === 'marketing' && t.messageTtlSeconds
         ? { message_send_ttl_seconds: t.messageTtlSeconds }
         : {}),

@@ -788,7 +788,17 @@ export function WaTemplateBubble({
           <WaText tokens={formatWhatsApp(fillVariables(h.text, 'header', draft, 'samples'))} />
         </div>
       ) : null}
+      {draft.offer ? (
+        <div className="mb-1 rounded-md bg-black/5 px-2 py-1 font-semibold dark:bg-white/10">
+          🎁 {draft.offer.text || 'Limited-time offer'}
+        </div>
+      ) : null}
       <WaText tokens={formatWhatsApp(fillVariables(draft.body, 'body', draft, 'samples'))} />
+      {draft.carousel ? (
+        <div className="mt-1 text-[0.8125rem] text-wa-meta">
+          + {draft.carousel.cards.length} scrolling cards
+        </div>
+      ) : null}
       {draft.footer ? (
         <div className="mt-1 text-[0.8125rem] text-wa-meta">{draft.footer}</div>
       ) : null}

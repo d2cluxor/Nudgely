@@ -197,8 +197,30 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
   [EXT-VERIFY] against Meta's docs before submission ships.
 - Fixed in migration 016: 004's template name check used `{1,512}`, which Postgres rejects (regex
   repeat limit 255), so no template could ever be inserted.
-- Not built yet: submission and status sync (needs the WhatsApp account), media upload (needs
-  storage), WABA import, email templates (T4).
+- Submission and status sync, email templates and the template library were built later. WABA
+  import is not built.
+
+## Rich templates (images, offers, carousels)
+
+- Templates → Format: **Standard message**, **Limited-time offer** (offer line, optional
+  countdown, copy-code button, website button) or **Carousel** (2–10 cards, each with its own image
+  or video, short text and 1–2 buttons). Offers and carousels are Marketing only; the checks follow
+  Meta's limits (offer line 16 characters, offer body 600, card text 160, the same buttons on every
+  card, no footer).
+- Image, video and PDF headers are uploaded in the builder (`uploadTemplateMediaAction`, checked by
+  their bytes) and stored in `media_files` with `purpose = 'template'`, so chat-file retention
+  never clears them. Analysts can see them; chat files still need customer-data access.
+- **Submission:** Meta reviews a sample of every header file. The Meta adapter uploads each one
+  with the Resumable Upload API (`POST /{app-id}/uploads`, then `POST /upload:…` with
+  `Authorization: OAuth`) and sends the handle as `example.header_handle`. This needs
+  `META_APP_ID`. Stored components keep `nudgely_media_file_id`, which never reaches Meta.
+- **Sending:** send components carry a `nudgely-media:<file id>` placeholder. The worker uploads the
+  file to the number (`/{phone}/media`) once and reuses the media id for 25 days
+  (`template_media_uploads`, migration 056). Coupon codes are sent as `coupon_code`; the offer
+  countdown ends `hours` after each message is sent (`expiration_time_ms`, an absolute time:
+  [EXT-VERIFY] with a live test, as Meta's example reads like a duration).
+- Templates with an image header saved before this change have no file: they show "Upload the
+  image" and cannot be sent until one is added. Meta would have refused them anyway.
 
 ## Segment notes
 

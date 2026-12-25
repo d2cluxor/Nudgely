@@ -5,6 +5,7 @@ import {
   ArrowDown,
   ArrowUp,
   CircleAlert,
+  Upload,
   CircleCheck,
   Info,
   Plus,
@@ -20,12 +21,16 @@ import {
   slugTemplateName,
   variableSlots,
   variablesIn,
+  type CarouselCard,
   type LintIssue,
   type TemplateButton,
   type TemplateDraft,
   type TemplateHeader,
 } from '@nudgely/core/templates';
 import { WhatsAppPreview } from './whatsapp-preview';
+
+type UploadAction = (form: FormData) => Promise<{ id?: string; error?: string }>;
+type Format = 'standard' | 'offer' | 'carousel';
 
 type SaveAction = (
   draft: TemplateDraft,
@@ -56,7 +61,9 @@ function fieldId(field: string): string {
       body: 'tpl-body',
       footer: 'tpl-footer',
       buttons: 'tpl-add-button',
-    }[field] ?? 'tpl-body'
+      offer: 'tpl-offer-text',
+      carousel: 'tpl-format',
+    }[field] ?? (field.startsWith('card.') ? `tpl-card-${field.slice(5)}-body` : 'tpl-body')
   );
 }
 
@@ -81,10 +88,10 @@ function FieldIssues({ issues, field }: { issues: LintIssue[]; field: string }) 
   if (!mine.length) return null;
   return (
     <ul className="mt-1 space-y-0.5">
-      {mine.map((i) => {
+      {mine.map((i, n) => {
         const s = ISSUE_STYLE[i.severity];
         return (
-          <li key={i.code} className={`flex gap-1 text-xs ${s.className}`}>
+          <li key={`${i.code}-${n}`} className={`flex gap-1 text-xs ${s.className}`}>
             <s.icon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
             <span>
               <span className="sr-only">{s.word}: </span>
@@ -97,6 +104,100 @@ function FieldIssues({ issues, field }: { issues: LintIssue[]; field: string }) 
   );
 }
 
+/**
+ * Uploads the header (or card) file as soon as one is chosen. Meta reviews it with the template,
+ * and every message shows it.
+ */
+function MediaPicker({
+  id,
+  kind,
+  fileId,
+  upload,
+  mediaBase,
+  onChange,
+  disabled,
+}: {
+  id: string;
+  kind: 'image' | 'video' | 'document';
+  fileId: string | undefined;
+  upload: UploadAction | undefined;
+  mediaBase: string | undefined;
+  onChange: (fileId: string) => void;
+  disabled: boolean;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const accept =
+    kind === 'image' ? 'image/jpeg,image/png' : kind === 'video' ? 'video/mp4' : 'application/pdf';
+  const hint =
+    kind === 'image'
+      ? 'JPG or PNG, up to 5 MB'
+      : kind === 'video'
+        ? 'MP4, up to 16 MB'
+        : 'PDF, up to 16 MB';
+  if (!upload) return <p className="mt-1 text-xs text-fg-muted">Uploading needs a workspace.</p>;
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-3">
+      {fileId && mediaBase && kind === 'image' ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={`${mediaBase}/${fileId}`}
+          alt=""
+          className="size-16 rounded-md border border-border object-cover"
+        />
+      ) : null}
+      <label
+        htmlFor={id}
+        className={`inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-md border border-border-input px-3 text-sm hover:bg-surface-2 ${disabled || busy ? 'pointer-events-none opacity-60' : ''}`}
+      >
+        <Upload aria-hidden className="size-4" />
+        {busy ? 'Uploading…' : fileId ? `Replace ${kind}` : `Upload ${kind}`}
+      </label>
+      <input
+        id={id}
+        type="file"
+        accept={accept}
+        className="sr-only"
+        disabled={disabled || busy}
+        onChange={async (e) => {
+          const input = e.currentTarget;
+          const file = input.files?.[0];
+          if (!file) return;
+          setBusy(true);
+          setError(null);
+          const form = new FormData();
+          form.set('kind', kind);
+          form.set('file', file);
+          try {
+            const r = await upload(form);
+            if (r.id) onChange(r.id);
+            else setError(r.error ?? 'Upload failed.');
+          } catch {
+            setError('Upload failed. Try again.');
+          } finally {
+            input.value = '';
+            setBusy(false);
+          }
+        }}
+      />
+      <span className="text-xs text-fg-subtle">
+        {fileId ? 'Uploaded. ' : ''}
+        {hint}
+      </span>
+      {error ? (
+        <p role="alert" className="w-full text-xs text-danger">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+const newCard = (): CarouselCard => ({
+  body: '',
+  buttons: [{ type: 'url', text: 'Shop now', url: 'https://' }],
+});
+
 export function TemplateBuilder({
   initial,
   editable,
@@ -105,7 +206,13 @@ export function TemplateBuilder({
   newVersionNotice,
   linkBase,
   businessName,
+  uploadMedia,
+  mediaBase,
 }: {
+  /** Uploads a header or carousel file; omitted where uploads are not possible. */
+  uploadMedia?: UploadAction;
+  /** Where uploaded files are served, e.g. /w/<slug>/media. */
+  mediaBase?: string;
   /** Shown as the sender in the phone preview. */
   businessName?: string;
   initial: TemplateDraft;
@@ -135,6 +242,65 @@ export function TemplateBuilder({
     setStatus(null);
     setDraft((d) => ({ ...d, ...patch }));
   };
+  const format: Format = draft.carousel ? 'carousel' : draft.offer ? 'offer' : 'standard';
+  /** Switching format resets what the new format cannot have, so the checks stay meaningful. */
+  const setFormat = (f: Format) => {
+    setStatus(null);
+    setDraft((d) => {
+      const { offer: _o, carousel: _c, ...rest } = d;
+      if (f === 'standard') return rest;
+      if (f === 'offer')
+        return {
+          ...rest,
+          category: 'marketing',
+          footer: '',
+          header:
+            d.header.type === 'text' || d.header.type === 'document' ? { type: 'none' } : d.header,
+          buttons: [
+            { type: 'copy_code', example: '' },
+            {
+              type: 'url',
+              text: 'Shop now',
+              url: d.buttons.find((b) => b.type === 'url')?.url ?? 'https://',
+            },
+          ],
+          offer: { text: '', hasExpiration: true, hours: 48 },
+        };
+      return {
+        ...rest,
+        category: 'marketing',
+        footer: '',
+        header: { type: 'none' },
+        buttons: [],
+        carousel: { format: 'image', cards: [newCard(), newCard()] },
+      };
+    });
+  };
+  const setCard = (i: number, patch: Partial<CarouselCard>) =>
+    setDraft((d) =>
+      d.carousel
+        ? {
+            ...d,
+            carousel: {
+              ...d.carousel,
+              cards: d.carousel.cards.map((k, j) => (j === i ? { ...k, ...patch } : k)),
+            },
+          }
+        : d,
+    );
+  /** Every card must have the same buttons: adding or removing one does it on all cards. */
+  const setCardButtons = (fn: (b: CarouselCard['buttons']) => CarouselCard['buttons']) =>
+    setDraft((d) =>
+      d.carousel
+        ? {
+            ...d,
+            carousel: {
+              ...d.carousel,
+              cards: d.carousel.cards.map((k) => ({ ...k, buttons: fn(k.buttons) })),
+            },
+          }
+        : d,
+    );
   const setVar = (slot: string, patch: Partial<TemplateDraft['variables'][string]>) =>
     setDraft((d) => ({
       ...d,
@@ -266,51 +432,146 @@ export function TemplateBuilder({
         >
           <legend className="px-1 text-h4 font-semibold">Message</legend>
           <div>
-            <label htmlFor="tpl-header-type" className="block text-sm font-medium">
-              Header (optional)
+            <label htmlFor="tpl-format" className="block text-sm font-medium">
+              Format
             </label>
             <select
-              id="tpl-header-type"
-              value={draft.header.type}
-              onChange={(e) => {
-                const t = e.currentTarget.value as TemplateHeader['type'];
-                update({
-                  header:
-                    t === 'text' ? { type: 'text', text: '' } : ({ type: t } as TemplateHeader),
-                });
-              }}
+              id="tpl-format"
+              value={format}
+              onChange={(e) => setFormat(e.currentTarget.value as Format)}
               className={input}
             >
-              <option value="none">None</option>
-              <option value="text">Text</option>
-              <option value="image">Image</option>
-              <option value="video">Video</option>
-              <option value="document">Document</option>
+              <option value="standard">Standard message</option>
+              <option value="offer">Limited-time offer (code + countdown)</option>
+              <option value="carousel">Carousel (2–10 scrolling cards)</option>
             </select>
-            {draft.header.type === 'text' ? (
-              <div className="mt-2">
+            <p className="mt-1 text-xs text-fg-subtle">
+              {format === 'offer'
+                ? 'Marketing only. Shows a highlighted offer, an optional countdown and a copy-code button.'
+                : format === 'carousel'
+                  ? 'Marketing only. Each card has its own image or video, short text and buttons.'
+                  : 'Text with an optional header, footer and up to 10 buttons.'}
+            </p>
+            <FieldIssues issues={issues} field="carousel" />
+          </div>
+          {format !== 'carousel' ? (
+            <div>
+              <label htmlFor="tpl-header-type" className="block text-sm font-medium">
+                Header (optional)
+              </label>
+              <select
+                id="tpl-header-type"
+                value={draft.header.type}
+                onChange={(e) => {
+                  const t = e.currentTarget.value as TemplateHeader['type'];
+                  update({
+                    header:
+                      t === 'text' ? { type: 'text', text: '' } : ({ type: t } as TemplateHeader),
+                  });
+                }}
+                className={input}
+              >
+                <option value="none">None</option>
+                {format === 'standard' ? <option value="text">Text</option> : null}
+                <option value="image">Image</option>
+                <option value="video">Video</option>
+                {format === 'standard' ? <option value="document">Document</option> : null}
+              </select>
+              {draft.header.type === 'text' ? (
+                <div className="mt-2">
+                  <div className="flex items-end justify-between">
+                    <label htmlFor="tpl-header-text" className="text-sm">
+                      Header text
+                    </label>
+                    <Counter value={draft.header.text} max={WA_LIMITS.headerTextMax} />
+                  </div>
+                  <input
+                    id="tpl-header-text"
+                    value={draft.header.text}
+                    onChange={(e) =>
+                      update({ header: { type: 'text', text: e.currentTarget.value } })
+                    }
+                    className={input}
+                  />
+                </div>
+              ) : draft.header.type !== 'none' ? (
+                <MediaPicker
+                  id="tpl-header-file"
+                  kind={draft.header.type}
+                  fileId={draft.header.mediaFileId}
+                  upload={uploadMedia}
+                  mediaBase={mediaBase}
+                  disabled={disabled}
+                  onChange={(id) =>
+                    draft.header.type !== 'none' && draft.header.type !== 'text'
+                      ? update({ header: { type: draft.header.type, mediaFileId: id } })
+                      : undefined
+                  }
+                />
+              ) : null}
+              <FieldIssues issues={issues} field="header" />
+            </div>
+          ) : null}
+
+          {draft.offer ? (
+            <div className="space-y-3 rounded-md border border-border p-3">
+              <div>
                 <div className="flex items-end justify-between">
-                  <label htmlFor="tpl-header-text" className="text-sm">
-                    Header text
+                  <label htmlFor="tpl-offer-text" className="text-sm font-medium">
+                    Offer line
                   </label>
-                  <Counter value={draft.header.text} max={WA_LIMITS.headerTextMax} />
+                  <Counter value={draft.offer.text} max={WA_LIMITS.offerTextMax} />
                 </div>
                 <input
-                  id="tpl-header-text"
-                  value={draft.header.text}
+                  id="tpl-offer-text"
+                  value={draft.offer.text}
+                  placeholder="Flat 20% off"
                   onChange={(e) =>
-                    update({ header: { type: 'text', text: e.currentTarget.value } })
+                    update({ offer: { ...draft.offer!, text: e.currentTarget.value } })
                   }
                   className={input}
                 />
               </div>
-            ) : draft.header.type !== 'none' ? (
-              <p className="mt-1 text-xs text-fg-muted">
-                Media upload arrives with file storage. The preview shows a placeholder.
-              </p>
-            ) : null}
-            <FieldIssues issues={issues} field="header" />
-          </div>
+              <label className="flex min-h-11 items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={draft.offer.hasExpiration}
+                  onChange={(e) =>
+                    update({ offer: { ...draft.offer!, hasExpiration: e.currentTarget.checked } })
+                  }
+                  className="size-4"
+                />
+                Show a countdown
+              </label>
+              {draft.offer.hasExpiration ? (
+                <div>
+                  <label htmlFor="tpl-offer-hours" className="block text-sm">
+                    Offer ends after (hours from sending)
+                  </label>
+                  <input
+                    id="tpl-offer-hours"
+                    type="number"
+                    min={1}
+                    max={WA_LIMITS.offerHoursMax}
+                    value={draft.offer.hours}
+                    onChange={(e) =>
+                      update({
+                        offer: {
+                          ...draft.offer!,
+                          hours: Math.trunc(Number(e.currentTarget.value) || 0),
+                        },
+                      })
+                    }
+                    className={input + ' max-w-40'}
+                  />
+                  <p className="mt-1 text-xs text-fg-subtle">
+                    Each customer sees the countdown from the moment their message is sent.
+                  </p>
+                </div>
+              ) : null}
+              <FieldIssues issues={issues} field="offer" />
+            </div>
+          ) : null}
 
           <div>
             <div className="flex items-end justify-between">
@@ -365,165 +626,361 @@ export function TemplateBuilder({
             <FieldIssues issues={issues} field="body" />
           </div>
 
-          <div>
-            <div className="flex items-end justify-between">
-              <label htmlFor="tpl-footer" className="block text-sm font-medium">
-                Footer (optional)
-              </label>
-              <Counter value={draft.footer} max={WA_LIMITS.footerMax} />
+          {format === 'standard' ? (
+            <div>
+              <div className="flex items-end justify-between">
+                <label htmlFor="tpl-footer" className="block text-sm font-medium">
+                  Footer (optional)
+                </label>
+                <Counter value={draft.footer} max={WA_LIMITS.footerMax} />
+              </div>
+              <input
+                id="tpl-footer"
+                value={draft.footer}
+                onChange={(e) => update({ footer: e.currentTarget.value })}
+                className={input}
+              />
+              {draft.category === 'marketing' && !/stop|unsubscribe/i.test(draft.footer) ? (
+                <button
+                  type="button"
+                  onClick={() => update({ footer: 'Reply STOP to unsubscribe' })}
+                  className="mt-1 text-xs font-medium text-primary hover:underline"
+                >
+                  Use “Reply STOP to unsubscribe”
+                </button>
+              ) : null}
+              <FieldIssues issues={issues} field="footer" />
             </div>
-            <input
-              id="tpl-footer"
-              value={draft.footer}
-              onChange={(e) => update({ footer: e.currentTarget.value })}
-              className={input}
-            />
-            {draft.category === 'marketing' && !/stop|unsubscribe/i.test(draft.footer) ? (
-              <button
-                type="button"
-                onClick={() => update({ footer: 'Reply STOP to unsubscribe' })}
-                className="mt-1 text-xs font-medium text-primary hover:underline"
-              >
-                Use “Reply STOP to unsubscribe”
-              </button>
-            ) : null}
+          ) : (
             <FieldIssues issues={issues} field="footer" />
-          </div>
+          )}
         </fieldset>
 
-        <fieldset
-          className="space-y-3 rounded-lg border border-border bg-surface p-5"
-          disabled={disabled}
-        >
-          <legend className="px-1 text-h4 font-semibold">Buttons (optional)</legend>
-          {draft.buttons.map((b, i) => (
-            <div key={i} className="rounded-md border border-border p-3">
-              <div className="flex items-center gap-2">
-                <span className="flex-1 text-sm font-medium">{BUTTON_LABEL[b.type]}</span>
-                <button
-                  type="button"
-                  aria-label={`Move button ${i + 1} up`}
-                  disabled={i === 0}
-                  onClick={() => moveButton(i, -1)}
-                  className="grid size-9 place-items-center rounded-md hover:bg-surface-2 disabled:opacity-40"
-                >
-                  <ArrowUp aria-hidden className="size-4" />
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Move button ${i + 1} down`}
-                  disabled={i === draft.buttons.length - 1}
-                  onClick={() => moveButton(i, 1)}
-                  className="grid size-9 place-items-center rounded-md hover:bg-surface-2 disabled:opacity-40"
-                >
-                  <ArrowDown aria-hidden className="size-4" />
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Remove button ${i + 1}`}
-                  onClick={() => update({ buttons: draft.buttons.filter((_, j) => j !== i) })}
-                  className="grid size-9 place-items-center rounded-md text-danger hover:bg-surface-2"
-                >
-                  <Trash2 aria-hidden className="size-4" />
-                </button>
-              </div>
-              <div className="mt-2 grid gap-3 sm:grid-cols-2">
-                {b.type === 'copy_code' ? (
-                  <div>
-                    <label htmlFor={`tpl-button-${i}`} className="block text-sm">
-                      Example code
-                    </label>
-                    <input
-                      id={`tpl-button-${i}`}
-                      value={b.example}
-                      maxLength={20}
-                      onChange={(e) => setButton(i, { ...b, example: e.currentTarget.value })}
-                      className={input}
-                    />
-                  </div>
-                ) : (
-                  <div>
-                    <div className="flex items-end justify-between">
-                      <label htmlFor={`tpl-button-${i}`} className="text-sm">
-                        Label
-                      </label>
-                      <Counter value={b.text} max={WA_LIMITS.buttonTextMax} />
-                    </div>
-                    <input
-                      id={`tpl-button-${i}`}
-                      value={b.text}
-                      onChange={(e) => setButton(i, { ...b, text: e.currentTarget.value })}
-                      className={input}
-                    />
-                  </div>
-                )}
-                {b.type === 'url' ? (
-                  <div>
-                    <label htmlFor={`tpl-button-${i}-url`} className="block text-sm">
-                      Web address
-                    </label>
-                    <input
-                      id={`tpl-button-${i}-url`}
-                      value={b.url}
-                      placeholder="https://your-store.in/{{1}}"
-                      onChange={(e) => setButton(i, { ...b, url: e.currentTarget.value })}
-                      className={input + ' font-mono text-xs'}
-                    />
-                  </div>
-                ) : b.type === 'phone' ? (
-                  <div>
-                    <label htmlFor={`tpl-button-${i}-phone`} className="block text-sm">
-                      Phone number
-                    </label>
-                    <input
-                      id={`tpl-button-${i}-phone`}
-                      type="tel"
-                      value={b.phone}
-                      placeholder="+91 98765 43210"
-                      onChange={(e) => setButton(i, { ...b, phone: e.currentTarget.value })}
-                      className={input}
-                    />
-                  </div>
-                ) : null}
-              </div>
-              <FieldIssues issues={issues} field={`button.${i}`} />
+        {draft.carousel ? (
+          <fieldset
+            className="space-y-4 rounded-lg border border-border bg-surface p-5"
+            disabled={disabled}
+          >
+            <legend className="px-1 text-h4 font-semibold">Cards</legend>
+            <div className="flex flex-wrap items-center gap-3">
+              <label htmlFor="tpl-card-format" className="text-sm font-medium">
+                Cards show
+              </label>
+              <select
+                id="tpl-card-format"
+                value={draft.carousel.format}
+                onChange={(e) =>
+                  update({
+                    carousel: {
+                      format: e.currentTarget.value as 'image' | 'video',
+                      // A file of the other type cannot stay.
+                      cards: draft.carousel!.cards.map(({ mediaFileId: _m, ...k }) => k),
+                    },
+                  })
+                }
+                className="min-h-11 rounded-md border border-border-input bg-bg px-3"
+              >
+                <option value="image">Images</option>
+                <option value="video">Videos</option>
+              </select>
+              <span className="text-xs text-fg-subtle">
+                Every card has the same buttons. Card text has no variables.
+              </span>
             </div>
-          ))}
-          <div className="flex flex-wrap items-center gap-2">
-            <label htmlFor="tpl-add-button" className="text-sm font-medium">
-              Add a button
-            </label>
-            <select
-              id="tpl-add-button"
-              value=""
-              disabled={draft.buttons.length >= WA_LIMITS.buttonsMax || disabled}
-              onChange={(e) => {
-                const t = e.currentTarget.value as TemplateButton['type'];
-                const b: TemplateButton =
-                  t === 'url'
-                    ? { type: 'url', text: '', url: 'https://' }
-                    : t === 'phone'
-                      ? { type: 'phone', text: 'Call us', phone: '+91' }
-                      : t === 'copy_code'
-                        ? { type: 'copy_code', example: '' }
-                        : { type: 'quick_reply', text: '' };
-                update({ buttons: [...draft.buttons, b] });
-              }}
-              className="min-h-11 rounded-md border border-border-input bg-bg px-3"
-            >
-              <option value="">Choose type…</option>
-              {(Object.keys(BUTTON_LABEL) as TemplateButton['type'][]).map((t) => (
-                <option key={t} value={t}>
-                  {BUTTON_LABEL[t]}
-                </option>
-              ))}
-            </select>
-            {draft.buttons.length >= WA_LIMITS.buttonsMax ? (
-              <span className="text-xs text-fg-muted">Maximum {WA_LIMITS.buttonsMax} buttons.</span>
-            ) : null}
-          </div>
-          <FieldIssues issues={issues} field="buttons" />
-        </fieldset>
+            {draft.carousel.cards.map((k, i) => (
+              <div
+                key={i}
+                className="space-y-2 rounded-md border border-border p-3"
+                data-testid="tpl-card"
+              >
+                <div className="flex items-center gap-2">
+                  <span className="flex-1 text-sm font-medium">Card {i + 1}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove card ${i + 1}`}
+                    disabled={draft.carousel!.cards.length <= WA_LIMITS.carouselCardsMin}
+                    onClick={() =>
+                      update({
+                        carousel: {
+                          ...draft.carousel!,
+                          cards: draft.carousel!.cards.filter((_, j) => j !== i),
+                        },
+                      })
+                    }
+                    className="grid size-9 place-items-center rounded-md text-danger hover:bg-surface-2 disabled:opacity-40"
+                  >
+                    <Trash2 aria-hidden className="size-4" />
+                  </button>
+                </div>
+                <MediaPicker
+                  id={`tpl-card-${i}-file`}
+                  kind={draft.carousel!.format}
+                  fileId={k.mediaFileId}
+                  upload={uploadMedia}
+                  mediaBase={mediaBase}
+                  disabled={disabled}
+                  onChange={(id) => setCard(i, { mediaFileId: id })}
+                />
+                <div>
+                  <div className="flex items-end justify-between">
+                    <label htmlFor={`tpl-card-${i}-body`} className="text-sm">
+                      Card text
+                    </label>
+                    <Counter value={k.body} max={WA_LIMITS.cardBodyMax} />
+                  </div>
+                  <input
+                    id={`tpl-card-${i}-body`}
+                    value={k.body}
+                    onChange={(e) => setCard(i, { body: e.currentTarget.value })}
+                    className={input}
+                  />
+                </div>
+                {k.buttons.map((b, j) => (
+                  <div key={j} className="grid gap-2 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor={`tpl-card-${i}-btn-${j}`} className="block text-sm">
+                        {b.type === 'url' ? 'Website button' : 'Quick reply'} label
+                      </label>
+                      <input
+                        id={`tpl-card-${i}-btn-${j}`}
+                        value={b.text}
+                        onChange={(e) =>
+                          setCard(i, {
+                            buttons: k.buttons.map((x, m) =>
+                              m === j ? { ...x, text: e.currentTarget.value } : x,
+                            ),
+                          })
+                        }
+                        className={input}
+                      />
+                    </div>
+                    {b.type === 'url' ? (
+                      <div>
+                        <label htmlFor={`tpl-card-${i}-btn-${j}-url`} className="block text-sm">
+                          Web address
+                        </label>
+                        <input
+                          id={`tpl-card-${i}-btn-${j}-url`}
+                          value={b.url}
+                          onChange={(e) =>
+                            setCard(i, {
+                              buttons: k.buttons.map((x, m) =>
+                                m === j && x.type === 'url'
+                                  ? { ...x, url: e.currentTarget.value }
+                                  : x,
+                              ),
+                            })
+                          }
+                          className={input + ' font-mono text-xs'}
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+                <FieldIssues issues={issues} field={`card.${i}`} />
+              </div>
+            ))}
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={draft.carousel.cards.length >= WA_LIMITS.carouselCardsMax}
+                onClick={() =>
+                  update({
+                    carousel: {
+                      ...draft.carousel!,
+                      cards: [
+                        ...draft.carousel!.cards,
+                        // Same button layout as the others, ready to fill in.
+                        {
+                          body: '',
+                          buttons: (draft.carousel!.cards[0]?.buttons ?? newCard().buttons).map(
+                            (b) => ({ ...b }),
+                          ),
+                        },
+                      ],
+                    },
+                  })
+                }
+                className="inline-flex min-h-11 items-center gap-1 rounded-md border border-border-input px-3 text-sm hover:bg-surface-2 disabled:opacity-40"
+              >
+                <Plus aria-hidden className="size-4" /> Add card
+              </button>
+              {(draft.carousel.cards[0]?.buttons.length ?? 0) < WA_LIMITS.cardButtonsMax ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCardButtons((b) => [
+                        ...b,
+                        { type: 'quick_reply', text: 'Stop promotions' },
+                      ])
+                    }
+                    className="inline-flex min-h-11 items-center gap-1 rounded-md border border-border-input px-3 text-sm hover:bg-surface-2"
+                  >
+                    <Plus aria-hidden className="size-4" /> Quick reply on every card
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCardButtons((b) => [...b, { type: 'url', text: 'View', url: 'https://' }])
+                    }
+                    className="inline-flex min-h-11 items-center gap-1 rounded-md border border-border-input px-3 text-sm hover:bg-surface-2"
+                  >
+                    <Plus aria-hidden className="size-4" /> Website button on every card
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setCardButtons((b) => b.slice(0, -1))}
+                  className="inline-flex min-h-11 items-center gap-1 rounded-md border border-border-input px-3 text-sm hover:bg-surface-2"
+                >
+                  <Trash2 aria-hidden className="size-4" /> Remove last button from every card
+                </button>
+              )}
+            </div>
+          </fieldset>
+        ) : null}
+
+        {format !== 'carousel' ? (
+          <fieldset
+            className="space-y-3 rounded-lg border border-border bg-surface p-5"
+            disabled={disabled}
+          >
+            <legend className="px-1 text-h4 font-semibold">
+              {format === 'offer' ? 'Buttons' : 'Buttons (optional)'}
+            </legend>
+            {draft.buttons.map((b, i) => (
+              <div key={i} className="rounded-md border border-border p-3">
+                <div className="flex items-center gap-2">
+                  <span className="flex-1 text-sm font-medium">{BUTTON_LABEL[b.type]}</span>
+                  <button
+                    type="button"
+                    aria-label={`Move button ${i + 1} up`}
+                    disabled={i === 0}
+                    onClick={() => moveButton(i, -1)}
+                    className="grid size-9 place-items-center rounded-md hover:bg-surface-2 disabled:opacity-40"
+                  >
+                    <ArrowUp aria-hidden className="size-4" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Move button ${i + 1} down`}
+                    disabled={i === draft.buttons.length - 1}
+                    onClick={() => moveButton(i, 1)}
+                    className="grid size-9 place-items-center rounded-md hover:bg-surface-2 disabled:opacity-40"
+                  >
+                    <ArrowDown aria-hidden className="size-4" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Remove button ${i + 1}`}
+                    onClick={() => update({ buttons: draft.buttons.filter((_, j) => j !== i) })}
+                    className="grid size-9 place-items-center rounded-md text-danger hover:bg-surface-2"
+                  >
+                    <Trash2 aria-hidden className="size-4" />
+                  </button>
+                </div>
+                <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                  {b.type === 'copy_code' ? (
+                    <div>
+                      <label htmlFor={`tpl-button-${i}`} className="block text-sm">
+                        Example code
+                      </label>
+                      <input
+                        id={`tpl-button-${i}`}
+                        value={b.example}
+                        maxLength={20}
+                        onChange={(e) => setButton(i, { ...b, example: e.currentTarget.value })}
+                        className={input}
+                      />
+                    </div>
+                  ) : (
+                    <div>
+                      <div className="flex items-end justify-between">
+                        <label htmlFor={`tpl-button-${i}`} className="text-sm">
+                          Label
+                        </label>
+                        <Counter value={b.text} max={WA_LIMITS.buttonTextMax} />
+                      </div>
+                      <input
+                        id={`tpl-button-${i}`}
+                        value={b.text}
+                        onChange={(e) => setButton(i, { ...b, text: e.currentTarget.value })}
+                        className={input}
+                      />
+                    </div>
+                  )}
+                  {b.type === 'url' ? (
+                    <div>
+                      <label htmlFor={`tpl-button-${i}-url`} className="block text-sm">
+                        Web address
+                      </label>
+                      <input
+                        id={`tpl-button-${i}-url`}
+                        value={b.url}
+                        placeholder="https://your-store.in/{{1}}"
+                        onChange={(e) => setButton(i, { ...b, url: e.currentTarget.value })}
+                        className={input + ' font-mono text-xs'}
+                      />
+                    </div>
+                  ) : b.type === 'phone' ? (
+                    <div>
+                      <label htmlFor={`tpl-button-${i}-phone`} className="block text-sm">
+                        Phone number
+                      </label>
+                      <input
+                        id={`tpl-button-${i}-phone`}
+                        type="tel"
+                        value={b.phone}
+                        placeholder="+91 98765 43210"
+                        onChange={(e) => setButton(i, { ...b, phone: e.currentTarget.value })}
+                        className={input}
+                      />
+                    </div>
+                  ) : null}
+                </div>
+                <FieldIssues issues={issues} field={`button.${i}`} />
+              </div>
+            ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor="tpl-add-button" className="text-sm font-medium">
+                Add a button
+              </label>
+              <select
+                id="tpl-add-button"
+                value=""
+                disabled={draft.buttons.length >= WA_LIMITS.buttonsMax || disabled}
+                onChange={(e) => {
+                  const t = e.currentTarget.value as TemplateButton['type'];
+                  const b: TemplateButton =
+                    t === 'url'
+                      ? { type: 'url', text: '', url: 'https://' }
+                      : t === 'phone'
+                        ? { type: 'phone', text: 'Call us', phone: '+91' }
+                        : t === 'copy_code'
+                          ? { type: 'copy_code', example: '' }
+                          : { type: 'quick_reply', text: '' };
+                  update({ buttons: [...draft.buttons, b] });
+                }}
+                className="min-h-11 rounded-md border border-border-input bg-bg px-3"
+              >
+                <option value="">Choose type…</option>
+                {(Object.keys(BUTTON_LABEL) as TemplateButton['type'][]).map((t) => (
+                  <option key={t} value={t}>
+                    {BUTTON_LABEL[t]}
+                  </option>
+                ))}
+              </select>
+              {draft.buttons.length >= WA_LIMITS.buttonsMax ? (
+                <span className="text-xs text-fg-muted">
+                  Maximum {WA_LIMITS.buttonsMax} buttons.
+                </span>
+              ) : null}
+            </div>
+            <FieldIssues issues={issues} field="buttons" />
+          </fieldset>
+        ) : null}
 
         {slots.length ? (
           <fieldset
@@ -639,7 +1096,13 @@ export function TemplateBuilder({
             {theme === 'light' ? 'Light chat' : 'Dark chat'}
           </button>
         </div>
-        <WhatsAppPreview draft={draft} mode={mode} theme={theme} businessName={businessName} />
+        <WhatsAppPreview
+          draft={draft}
+          mode={mode}
+          theme={theme}
+          businessName={businessName}
+          {...(mediaBase ? { mediaBase } : {})}
+        />
 
         <section
           aria-labelledby="checks-title"
@@ -699,14 +1162,9 @@ export function TemplateBuilder({
                   (dirty ? <span className="text-fg-muted">Unsaved changes</span> : null)}
               </span>
             </div>
-            <button
-              type="button"
-              disabled
-              title="Connect WhatsApp to submit"
-              className="min-h-11 w-full rounded-md border border-border-input px-4 text-sm font-medium text-fg-muted"
-            >
-              Submit to Meta: connect WhatsApp first
-            </button>
+            <p className="text-xs text-fg-subtle">
+              Save, then use “Submit for approval” at the top of the page.
+            </p>
           </div>
         ) : (
           <p className="text-sm text-fg-muted">

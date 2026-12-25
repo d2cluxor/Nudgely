@@ -187,7 +187,7 @@ export async function purgeExpiredMedia(pool: Pool, workspaceId: string, limit =
       `update media_files set bytes = null, status = 'purged', error = null
         where id in (
           select f.id from media_files f
-           where f.status in ('stored', 'failed', 'too_large')
+           where f.status in ('stored', 'failed', 'too_large') and f.purpose is distinct from 'template'
              and f.created_at < now() - make_interval(days => coalesce((select media_retention_days from messaging_policies), 180))
            limit $1)`,
       [Math.min(Math.max(limit, 1), 5000)],
@@ -293,15 +293,18 @@ export interface MediaDownload {
 
 /** A file for the chat view. Needs permission to see customer details; null when not stored. */
 export async function getMediaFile(pool: Pool, actor: Actor, fileId: string): Promise<MediaDownload | null> {
-  assertCan(actor.role, 'contacts.read');
-  if (!can(actor.role, 'contacts.read_pii') || !isUuid(fileId)) return null;
+  // Chat files are customer data; template images are not (anyone who sees templates sees them).
+  const pii = can(actor.role, 'contacts.read') && can(actor.role, 'contacts.read_pii');
+  if (!pii) assertCan(actor.role, 'templates.read');
+  if (!isUuid(fileId)) return null;
   return withWorkspace(pool, ctx(actor), async (db) => {
-    const r = await db.query<{ bytes: Buffer | null; mime: string | null; filename: string | null; kind: MediaKind }>(
-      `select bytes, mime, filename, kind from media_files where id = $1 and status = 'stored'`,
+    const r = await db.query<{ bytes: Buffer | null; mime: string | null; filename: string | null; kind: MediaKind; purpose: string | null }>(
+      `select bytes, mime, filename, kind, purpose from media_files where id = $1 and status = 'stored'`,
       [fileId],
     );
     const row = r.rows[0];
     if (!row?.bytes) return null;
+    if (row.purpose !== 'template' && !pii) return null;
     const ext = row.mime?.split('/')[1]?.replace(/[^a-z0-9]/g, '').slice(0, 5) || 'bin';
     return {
       bytes: new Uint8Array(row.bytes),

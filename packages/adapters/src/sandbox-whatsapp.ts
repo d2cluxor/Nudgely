@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { templateMediaIds } from '@nudgely/core';
 import {
   ProviderError,
   type AdapterContext,
@@ -44,6 +45,9 @@ export class SandboxWhatsAppProvider implements WhatsAppProvider {
   }
 
   async submitTemplate(_ctx: AdapterContext, t: WhatsAppTemplateInput) {
+    // Like Meta: every media header needs its sample file.
+    for (const id of templateMediaIds(t.components))
+      if (!t.media?.[id]) throw new ProviderError('bad_request', false, 'missing_template_media');
     return {
       externalTemplateId: `sbx_${createHash('sha256').update(`${t.name}:${t.language}`).digest('hex').slice(0, 16)}`,
       status: 'APPROVED',

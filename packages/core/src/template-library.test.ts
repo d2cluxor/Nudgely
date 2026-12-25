@@ -14,7 +14,10 @@ describe('template library', () => {
 
   it.each(TEMPLATE_LIBRARY.map((t) => [t.key, t] as const))('%s lints clean', (_k, tpl) => {
     const d = libraryDraft(tpl.key, 'https://go.example.in')!;
-    const issues = lintTemplate(d).filter((i) => i.severity !== 'info');
+    // A media header needs the brand's own image before submission: that is the only gap allowed.
+    const issues = lintTemplate(d).filter(
+      (i) => i.severity !== 'info' && i.code !== 'header_media',
+    );
     // Utility templates must not read like promotions; marketing ones must say how to stop.
     expect(issues).toEqual([]);
     if (tpl.use === 'campaign') expect(broadcastBindingProblems(d)).toEqual([]);

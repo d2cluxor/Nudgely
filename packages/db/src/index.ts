@@ -44,4 +44,5 @@ export * from './embedded-signup';
 export * from './marketing-messages';
 export * from './ads';
 export * from './team-inbox';
+export * from './template-media';
 export * from './email';

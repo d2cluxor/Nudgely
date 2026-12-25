@@ -18,6 +18,13 @@ export const WA_LIMITS = {
   buttonTextMax: 25,
   urlMax: 2000,
   sampleMax: 200,
+  offerTextMax: 16,
+  offerBodyMax: 600,
+  offerHoursMax: 720,
+  carouselCardsMin: 2,
+  carouselCardsMax: 10,
+  cardBodyMax: 160,
+  cardButtonsMax: 2,
 } as const;
 
 export const TEMPLATE_CATEGORIES = ['marketing', 'utility', 'authentication'] as const;
@@ -31,13 +38,39 @@ export const TEMPLATE_LANGUAGES = [
 ] as const;
 
 export type TemplateHeader =
-  { type: 'none' } | { type: 'text'; text: string } | { type: 'image' | 'video' | 'document' };
+  | { type: 'none' }
+  | { type: 'text'; text: string }
+  /** `mediaFileId`: the uploaded file Meta reviews and every send shows (media_files). */
+  | { type: 'image' | 'video' | 'document'; mediaFileId?: string };
 
 export type TemplateButton =
   | { type: 'quick_reply'; text: string }
   | { type: 'url'; text: string; url: string }
   | { type: 'phone'; text: string; phone: string }
   | { type: 'copy_code'; example: string };
+
+/** A card of a media carousel (marketing): its own image or video, short text and 1–2 buttons. */
+export interface CarouselCard {
+  mediaFileId?: string;
+  body: string;
+  buttons: Array<Extract<TemplateButton, { type: 'quick_reply' | 'url' }>>;
+}
+
+/**
+ * Limited-time offer (marketing): a highlighted offer line, optionally with a countdown that
+ * ends `hours` after each message is sent.
+ */
+export interface TemplateOffer {
+  text: string;
+  hasExpiration: boolean;
+  hours: number;
+}
+
+/** Internal keys kept in stored components; replaced or dropped before submission. */
+const MEDIA_KEY = 'nudgely_media_file_id';
+const HOURS_KEY = 'nudgely_expiry_hours';
+/** Send-time placeholder for a stored file; the worker swaps it for a Meta media id. */
+export const MEDIA_REF_PREFIX = 'nudgely-media:';
 
 /** What fills a variable at send time (FR-TPL-004). */
 export const BINDING_SOURCES = [
@@ -82,6 +115,8 @@ export interface TemplateDraft {
   buttons: TemplateButton[];
   /** Keyed by slot: "header.1", "body.1".."body.n", "button.<index>.1". */
   variables: Record<string, VariableSpec>;
+  offer?: TemplateOffer;
+  carousel?: { format: 'image' | 'video'; cards: CarouselCard[] };
 }
 
 export function emptyDraft(
@@ -400,6 +435,19 @@ export function lintTemplate(d: TemplateDraft): LintIssue[] {
     }
   });
 
+  if (
+    (d.header.type === 'image' || d.header.type === 'video' || d.header.type === 'document') &&
+    !d.header.mediaFileId
+  )
+    issues.push({
+      code: 'header_media',
+      severity: 'error',
+      field: 'header',
+      message: `Upload the ${d.header.type} for the header. Meta reviews it and every message shows it.`,
+    });
+  if (d.offer) lintOffer(d, d.offer, issues);
+  if (d.carousel) lintCarousel(d, d.carousel, issues);
+
   // Variables: samples and mapping
   for (const { slot, label } of variableSlots(d)) {
     const v = d.variables[slot];
@@ -463,8 +511,12 @@ export function lintTemplate(d: TemplateDraft): LintIssue[] {
   }
   const optOut =
     OPT_OUT_RE.test(d.footer) ||
-    d.buttons.some((b) => b.type === 'quick_reply' && OPT_OUT_RE.test(b.text));
-  if (d.category === 'marketing' && !optOut) {
+    d.buttons.some((b) => b.type === 'quick_reply' && OPT_OUT_RE.test(b.text)) ||
+    !!d.carousel?.cards.some((k) =>
+      k.buttons.some((b) => b.type === 'quick_reply' && OPT_OUT_RE.test(b.text)),
+    );
+  // Offers and carousels cannot have a footer; the warning would only confuse.
+  if (d.category === 'marketing' && !optOut && !d.offer && !d.carousel) {
     issues.push({
       code: 'no_opt_out',
       severity: 'warning',
@@ -483,6 +535,109 @@ export function lintTemplate(d: TemplateDraft): LintIssue[] {
     });
   }
   return issues;
+}
+
+function isHttps(url: string): boolean {
+  try {
+    return new URL(url).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function lintOffer(d: TemplateDraft, o: TemplateOffer, issues: LintIssue[]) {
+  const L = WA_LIMITS;
+  const err = (code: string, field: string, message: string) =>
+    issues.push({ code, severity: 'error', field, message });
+  if (d.category !== 'marketing')
+    err('offer_category', 'offer', 'Limited-time offers must be Marketing templates.');
+  if (!o.text.trim()) err('offer_text', 'offer', 'Write the offer line, e.g. “Flat 20% off”.');
+  else if (len(o.text) > L.offerTextMax)
+    err('offer_text_long', 'offer', `The offer line can be up to ${L.offerTextMax} characters.`);
+  if (variablesIn(o.text).length)
+    err('offer_vars', 'offer', 'The offer line cannot have variables.');
+  if (o.hasExpiration && (!Number.isInteger(o.hours) || o.hours < 1 || o.hours > L.offerHoursMax))
+    err('offer_hours', 'offer', 'The countdown can run from 1 hour to 30 days.');
+  if (d.footer.trim()) err('offer_footer', 'footer', 'Limited-time offers cannot have a footer.');
+  if (d.header.type === 'text' || d.header.type === 'document')
+    err(
+      'offer_header',
+      'header',
+      'A limited-time offer can have an image or video header, or none.',
+    );
+  if (len(d.body) > L.offerBodyMax)
+    err('offer_body_long', 'body', `Offer messages can be up to ${L.offerBodyMax} characters.`);
+  if (!d.buttons.some((b) => b.type === 'url'))
+    err('offer_url', 'buttons', 'Add a website button so customers can use the offer.');
+  if (d.buttons.some((b) => b.type !== 'url' && b.type !== 'copy_code'))
+    err(
+      'offer_buttons',
+      'buttons',
+      'A limited-time offer takes an offer-code button and a website button only.',
+    );
+  const code = d.buttons.findIndex((b) => b.type === 'copy_code');
+  if (code > 0) err('offer_code_first', 'buttons', 'Put the offer-code button first.');
+  if (d.carousel)
+    err('offer_carousel', 'offer', 'A template is either an offer or a carousel, not both.');
+}
+
+function lintCarousel(
+  d: TemplateDraft,
+  c: NonNullable<TemplateDraft['carousel']>,
+  issues: LintIssue[],
+) {
+  const L = WA_LIMITS;
+  const err = (code: string, field: string, message: string) =>
+    issues.push({ code, severity: 'error', field, message });
+  if (d.category !== 'marketing')
+    err('carousel_category', 'carousel', 'Carousels must be Marketing templates.');
+  if (d.header.type !== 'none')
+    err(
+      'carousel_header',
+      'header',
+      'A carousel has no header: each card has its own image or video.',
+    );
+  if (d.footer.trim()) err('carousel_footer', 'footer', 'A carousel cannot have a footer.');
+  if (d.buttons.length)
+    err('carousel_buttons', 'buttons', 'Put buttons on the cards, not under the message.');
+  if (c.cards.length < L.carouselCardsMin || c.cards.length > L.carouselCardsMax)
+    err('carousel_count', 'carousel', `Use ${L.carouselCardsMin} to ${L.carouselCardsMax} cards.`);
+  const withBody = c.cards.filter((k) => k.body.trim()).length;
+  if (withBody && withBody !== c.cards.length)
+    err('card_body_all', 'carousel', 'Give every card a text, or none of them.');
+  const shape = (k: CarouselCard) => k.buttons.map((b) => b.type).join(',');
+  if (c.cards.some((k) => shape(k) !== shape(c.cards[0]!)))
+    err('card_buttons_same', 'carousel', 'Every card needs the same buttons, in the same order.');
+  c.cards.forEach((k, i) => {
+    const field = `card.${i}`;
+    const n = i + 1;
+    if (!k.mediaFileId) err('card_media', field, `Card ${n}: upload its ${c.format}.`);
+    if (len(k.body) > L.cardBodyMax)
+      err('card_body_long', field, `Card ${n}: text can be up to ${L.cardBodyMax} characters.`);
+    if (variablesIn(k.body).length)
+      err('card_vars', field, `Card ${n}: card text cannot have variables.`);
+    if (!k.buttons.length || k.buttons.length > L.cardButtonsMax)
+      err('card_buttons', field, `Card ${n}: add 1 or 2 buttons.`);
+    k.buttons.forEach((b, j) => {
+      if (!b.text.trim())
+        err('card_button_text', field, `Card ${n}: button ${j + 1} needs a label.`);
+      if (len(b.text) > L.buttonTextMax)
+        err(
+          'card_button_long',
+          field,
+          `Card ${n}: button ${j + 1} label is over ${L.buttonTextMax} characters.`,
+        );
+      if (b.type === 'url') {
+        const ok = isHttps(b.url);
+        if (!ok || variablesIn(b.url).length)
+          err(
+            'card_url',
+            field,
+            `Card ${n}: button ${j + 1} needs a full https:// link (no variables).`,
+          );
+      }
+    });
+  });
 }
 
 export function hasErrors(issues: LintIssue[]): boolean {
@@ -512,14 +667,44 @@ export function toMetaComponents(d: TemplateDraft): Component[] {
       ...(ex.length ? { example: { header_text: ex } } : {}),
     });
   } else if (d.header.type !== 'none') {
-    out.push({ type: 'HEADER', format: d.header.type.toUpperCase() });
+    out.push({
+      type: 'HEADER',
+      format: d.header.type.toUpperCase(),
+      ...(d.header.mediaFileId ? { [MEDIA_KEY]: d.header.mediaFileId } : {}),
+    });
   }
+  if (d.offer)
+    out.push({
+      type: 'LIMITED_TIME_OFFER',
+      limited_time_offer: { text: d.offer.text, has_expiration: d.offer.hasExpiration },
+      ...(d.offer.hasExpiration ? { [HOURS_KEY]: d.offer.hours } : {}),
+    });
   const bodyEx = samplesFor(d, 'body', d.body);
   out.push({
     type: 'BODY',
     text: d.body,
     ...(bodyEx.length ? { example: { body_text: [bodyEx] } } : {}),
   });
+  if (d.carousel) {
+    const format = d.carousel.format.toUpperCase();
+    out.push({
+      type: 'CAROUSEL',
+      cards: d.carousel.cards.map((k) => ({
+        components: [
+          { type: 'HEADER', format, ...(k.mediaFileId ? { [MEDIA_KEY]: k.mediaFileId } : {}) },
+          ...(k.body.trim() ? [{ type: 'BODY', text: k.body }] : []),
+          {
+            type: 'BUTTONS',
+            buttons: k.buttons.map((b) =>
+              b.type === 'quick_reply'
+                ? { type: 'QUICK_REPLY', text: b.text }
+                : { type: 'URL', text: b.text, url: b.url },
+            ),
+          },
+        ],
+      })),
+    });
+  }
   if (d.footer.trim()) out.push({ type: 'FOOTER', text: d.footer });
   if (d.buttons.length) {
     out.push({
@@ -552,6 +737,72 @@ export function toMetaComponents(d: TemplateDraft): Component[] {
     });
   }
   return out;
+}
+
+/** Files the stored components point at (header and carousel cards), in order, unique. */
+export function templateMediaIds(components: unknown): string[] {
+  const ids: string[] = [];
+  const walk = (v: unknown) => {
+    if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === 'object') {
+      const o = v as Record<string, unknown>;
+      const id = o[MEDIA_KEY];
+      if (typeof id === 'string' && !ids.includes(id)) ids.push(id);
+      Object.values(o).forEach(walk);
+    }
+  };
+  walk(components);
+  return ids;
+}
+
+/**
+ * Stored components → what Meta's message_templates endpoint takes: each file reference becomes
+ * `example.header_handle` (from the Resumable Upload API) and internal keys are dropped.
+ */
+export function toSubmissionComponents(
+  components: unknown[],
+  handles: Record<string, string>,
+): unknown[] {
+  const map = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(map);
+    if (!v || typeof v !== 'object') return v;
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+      if (k === HOURS_KEY) continue;
+      if (k === MEDIA_KEY) {
+        const h = typeof x === 'string' ? handles[x] : undefined;
+        if (h) out.example = { header_handle: [h] };
+        continue;
+      }
+      out[k] = map(x);
+    }
+    return out;
+  };
+  return components.map(map);
+}
+
+/** Replaces every `{ id: "nudgely-media:<file>" }` in send components with a Meta media id. */
+export async function resolveSendMedia(
+  components: unknown[],
+  resolve: (fileId: string) => Promise<string>,
+): Promise<unknown[]> {
+  const map = async (v: unknown): Promise<unknown> => {
+    if (Array.isArray(v)) return Promise.all(v.map(map));
+    if (!v || typeof v !== 'object') return v;
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v as Record<string, unknown>))
+      out[k] =
+        k === 'id' && typeof x === 'string' && x.startsWith(MEDIA_REF_PREFIX)
+          ? await resolve(x.slice(MEDIA_REF_PREFIX.length))
+          : await map(x);
+    return out;
+  };
+  return (await map(components)) as unknown[];
+}
+
+/** Whether send components still hold a file placeholder (needs `resolveSendMedia`). */
+export function hasSendMedia(components: unknown[]): boolean {
+  return JSON.stringify(components).includes(`"${MEDIA_REF_PREFIX}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -668,8 +919,45 @@ export function fromMetaComponents(
     if (type === 'HEADER') {
       const format = String(c.format ?? '').toUpperCase();
       if (format === 'TEXT') d.header = { type: 'text', text: String(c.text ?? '') };
-      else if (format === 'IMAGE' || format === 'VIDEO' || format === 'DOCUMENT')
-        d.header = { type: format.toLowerCase() as 'image' };
+      else if (format === 'IMAGE' || format === 'VIDEO' || format === 'DOCUMENT') {
+        const id = c[MEDIA_KEY];
+        d.header = {
+          type: format.toLowerCase() as 'image',
+          ...(typeof id === 'string' ? { mediaFileId: id } : {}),
+        };
+      }
+    } else if (type === 'LIMITED_TIME_OFFER') {
+      const o = (c.limited_time_offer ?? {}) as Record<string, unknown>;
+      const hours = Number(c[HOURS_KEY] ?? 48);
+      d.offer = {
+        text: String(o.text ?? ''),
+        hasExpiration: o.has_expiration === true,
+        hours: Number.isFinite(hours) ? hours : 48,
+      };
+    } else if (type === 'CAROUSEL' && Array.isArray(c.cards)) {
+      let format: 'image' | 'video' = 'image';
+      const cards = (c.cards as Component[]).map((card): CarouselCard => {
+        const comps = Array.isArray(card.components) ? (card.components as Component[]) : [];
+        const k: CarouselCard = { body: '', buttons: [] };
+        for (const x of comps) {
+          const t = String(x.type ?? '').toUpperCase();
+          if (t === 'HEADER') {
+            if (String(x.format ?? '').toUpperCase() === 'VIDEO') format = 'video';
+            if (typeof x[MEDIA_KEY] === 'string') k.mediaFileId = x[MEDIA_KEY] as string;
+          } else if (t === 'BODY') k.body = String(x.text ?? '');
+          else if (t === 'BUTTONS' && Array.isArray(x.buttons))
+            k.buttons = (x.buttons as Component[]).flatMap((b): CarouselCard['buttons'] => {
+              const bt = String(b.type ?? '').toUpperCase();
+              if (bt === 'QUICK_REPLY')
+                return [{ type: 'quick_reply', text: String(b.text ?? '') }];
+              if (bt === 'URL')
+                return [{ type: 'url', text: String(b.text ?? ''), url: String(b.url ?? '') }];
+              return [];
+            });
+        }
+        return k;
+      });
+      d.carousel = { format, cards };
     } else if (type === 'BODY') d.body = String(c.text ?? '');
     else if (type === 'FOOTER') d.footer = String(c.text ?? '');
     else if (type === 'BUTTONS' && Array.isArray(c.buttons)) {
@@ -721,9 +1009,10 @@ export function parseDraft(input: unknown): TemplateDraft | null {
     const text = str(h.text, 500);
     if (text === null) return null;
     header = { type: 'text', text };
-  } else if (h.type === 'image' || h.type === 'video' || h.type === 'document')
-    header = { type: h.type };
-  else return null;
+  } else if (h.type === 'image' || h.type === 'video' || h.type === 'document') {
+    if (h.mediaFileId !== undefined && !isFileId(h.mediaFileId)) return null;
+    header = { type: h.type, ...(isFileId(h.mediaFileId) ? { mediaFileId: h.mediaFileId } : {}) };
+  } else return null;
 
   if (!Array.isArray(o.buttons) || o.buttons.length > 20) return null;
   const buttons: TemplateButton[] = [];
@@ -758,5 +1047,63 @@ export function parseDraft(input: unknown): TemplateDraft | null {
       ...(fallback ? { fallback } : {}),
     };
   }
-  return { name, category, language, header, body, footer, buttons, variables };
+  let offer: TemplateOffer | undefined;
+  if (o.offer !== undefined && o.offer !== null) {
+    const x = o.offer as Record<string, unknown>;
+    const text = str(x.text, 100);
+    const hours = Number(x.hours ?? 48);
+    if (text === null || typeof x.hasExpiration !== 'boolean' || !Number.isFinite(hours))
+      return null;
+    offer = { text, hasExpiration: x.hasExpiration, hours: Math.trunc(hours) };
+  }
+  let carousel: TemplateDraft['carousel'];
+  if (o.carousel !== undefined && o.carousel !== null) {
+    const x = o.carousel as Record<string, unknown>;
+    if (
+      (x.format !== 'image' && x.format !== 'video') ||
+      !Array.isArray(x.cards) ||
+      x.cards.length > 12
+    )
+      return null;
+    const cards: CarouselCard[] = [];
+    for (const raw of x.cards as Array<Record<string, unknown>>) {
+      const cardBody = str(raw?.body ?? '', 500);
+      if (cardBody === null || !Array.isArray(raw.buttons) || raw.buttons.length > 3) return null;
+      if (raw.mediaFileId !== undefined && !isFileId(raw.mediaFileId)) return null;
+      const cb: CarouselCard['buttons'] = [];
+      for (const b of raw.buttons as Array<Record<string, unknown>>) {
+        const text = str(b?.text ?? '', 100);
+        if (text === null) return null;
+        if (b.type === 'quick_reply') cb.push({ type: 'quick_reply', text });
+        else if (b.type === 'url' && str(b.url, WA_LIMITS.urlMax) !== null)
+          cb.push({ type: 'url', text, url: b.url as string });
+        else return null;
+      }
+      cards.push({
+        body: cardBody,
+        buttons: cb,
+        ...(isFileId(raw.mediaFileId) ? { mediaFileId: raw.mediaFileId } : {}),
+      });
+    }
+    carousel = { format: x.format, cards };
+  }
+  return {
+    name,
+    category,
+    language,
+    header,
+    body,
+    footer,
+    buttons,
+    variables,
+    ...(offer ? { offer } : {}),
+    ...(carousel ? { carousel } : {}),
+  };
+}
+
+function isFileId(v: unknown): v is string {
+  return (
+    typeof v === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)
+  );
 }
