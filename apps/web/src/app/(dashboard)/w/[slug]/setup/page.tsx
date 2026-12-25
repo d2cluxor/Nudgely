@@ -12,7 +12,13 @@ import {
   Store,
   Workflow,
 } from 'lucide-react';
-import { messagingLimitLabel, qualityLabel, SETUP_STEPS, type SetupStepKey } from '@nudgely/core';
+import {
+  messagingLimitLabel,
+  qualityLabel,
+  SETUP_STEP_SHORT,
+  SETUP_STEPS,
+  type SetupStepKey,
+} from '@nudgely/core';
 import { getOnboarding } from '@nudgely/db';
 import { addSandboxChannelAction } from '@/app/campaign-actions';
 import { checkChannelAction, connectWhatsAppAction } from '@/app/channel-actions';
@@ -39,17 +45,16 @@ import { requireMembership } from '@/lib/session';
 export const metadata: Metadata = { title: 'Set up Nudgely' };
 export const dynamic = 'force-dynamic';
 
-const STEP: Record<SetupStepKey, { title: string; short: string; icon: typeof Store }> = {
-  store: { title: 'Connect your Shopify store', short: 'Store', icon: Store },
+const STEP: Record<SetupStepKey, { title: string; icon: typeof Store }> = {
+  store: { title: 'Connect your Shopify store', icon: Store },
   whatsapp: {
     title: 'Connect your WhatsApp number',
-    short: 'WhatsApp number',
     icon: MessageCircle,
   },
-  notice: { title: 'Publish your consent notice', short: 'Consent notice', icon: ShieldCheck },
-  journey: { title: 'Choose your first journey', short: 'First journey', icon: Workflow },
-  approval: { title: 'Meta approves your messages', short: 'Meta approval', icon: BadgeCheck },
-  live: { title: 'First message delivered', short: 'First message', icon: PartyPopper },
+  notice: { title: 'Publish your consent notice', icon: ShieldCheck },
+  journey: { title: 'Choose your first journey', icon: Workflow },
+  approval: { title: 'Meta approves your messages', icon: BadgeCheck },
+  live: { title: 'First message delivered', icon: PartyPopper },
 };
 
 const timeFmt = new Intl.DateTimeFormat('en-IN', {
@@ -131,7 +136,7 @@ export default async function SetupPage({
                           {i + 1}
                         </span>
                       )}
-                      {STEP[k].short}
+                      {SETUP_STEP_SHORT[k]}
                       <span className="sr-only">{done ? ' (done)' : ''}</span>
                     </Link>
                   </li>
@@ -523,7 +528,7 @@ export default async function SetupPage({
                   href={`${W}/setup?step=${prev}`}
                   className={`${btn} text-primary hover:bg-surface-2`}
                 >
-                  ← {STEP[prev].short}
+                  ← {SETUP_STEP_SHORT[prev]}
                 </Link>
               ) : (
                 <span />
@@ -534,7 +539,8 @@ export default async function SetupPage({
                   data-testid="next-step"
                   className={`${btn} ${stepDone(o.facts, o.current) ? 'bg-primary text-primary-fg hover:bg-primary-hover' : 'border border-border-input hover:bg-surface-2'}`}
                 >
-                  {stepDone(o.facts, o.current) ? 'Next' : 'Skip for now'}: {STEP[next].short} →
+                  {stepDone(o.facts, o.current) ? 'Next' : 'Skip for now'}: {SETUP_STEP_SHORT[next]}{' '}
+                  →
                 </Link>
               ) : (
                 <Link

@@ -28,6 +28,23 @@ export async function openBrandAction(
   _prev: FormState,
   form: FormData,
 ): Promise<FormState> {
+  return openBrandTo(workspaceId, form, '');
+}
+
+/** Same as opening the dashboard, but lands on the brand's guided setup. */
+export async function openBrandSetupAction(
+  workspaceId: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  return openBrandTo(workspaceId, form, '/setup');
+}
+
+async function openBrandTo(
+  workspaceId: string,
+  form: FormData,
+  path: '' | '/setup',
+): Promise<FormState> {
   const { user } = await requireStaff(['owner', 'developer', 'sales']);
   const reason = String(form.get('reason') ?? '');
   let slug: string;
@@ -36,7 +53,7 @@ export async function openBrandAction(
   } catch (err) {
     return { ...friendly(err), values: { reason } };
   }
-  redirect(`/w/${slug}`);
+  redirect(`/w/${slug}${path}`);
 }
 
 export async function leaveBrandAction(workspaceId: string): Promise<FormState> {

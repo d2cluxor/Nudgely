@@ -1,4 +1,6 @@
 import clsx from 'clsx';
+import { SETUP_STEP_SHORT, SETUP_STEPS } from '@nudgely/core';
+import type { BrandSetup } from '@nudgely/db';
 
 export function PageHead({
   title,
@@ -117,3 +119,35 @@ export const fmtTime = (d: string | null) =>
     : '—';
 export const inr = (n: number | null | undefined) =>
   n == null ? '—' : `₹${Number(n).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+
+/** Six dots, one per guided-setup step, plus "3/6 · Next: First journey". */
+export function SetupMeter({ setup, compact = false }: { setup: BrandSetup; compact?: boolean }) {
+  const label = setup.complete
+    ? 'Setup done'
+    : `${setup.done}/6 · Next: ${SETUP_STEP_SHORT[setup.next]}`;
+  return (
+    <div className="min-w-0" data-testid="setup-meter">
+      <div className="flex items-center gap-1" aria-hidden="true">
+        {SETUP_STEPS.map((k) => (
+          <span
+            key={k}
+            title={SETUP_STEP_SHORT[k]}
+            className={clsx(
+              'h-2 w-4 rounded-full',
+              setup.states[k] === 'done' ? 'bg-success' : 'bg-border',
+            )}
+          />
+        ))}
+      </div>
+      <span
+        className={clsx('mt-1 block text-xs', setup.complete ? 'text-success' : 'text-fg-muted')}
+      >
+        <span className="sr-only">Setup: </span>
+        {label}
+      </span>
+      {!compact && setup.waiting_meta ? (
+        <span className="block text-xs text-info">Waiting for Meta</span>
+      ) : null}
+    </div>
+  );
+}

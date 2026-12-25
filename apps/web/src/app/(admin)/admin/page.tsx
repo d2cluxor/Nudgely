@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { listBrands, platformOverview } from '@nudgely/db';
-import { BrandStatus, Card, PageHead, Stat, fmtDate, inr } from '@/components/admin-ui';
+import { BrandStatus, Card, PageHead, SetupMeter, Stat, fmtDate, inr } from '@/components/admin-ui';
 import { appPool } from '@/lib/db';
 import { can, requireStaff } from '@/lib/staff';
 
@@ -16,9 +16,10 @@ const TITLES = {
 
 export default async function AdminHome() {
   const { user, staff } = await requireStaff();
-  const [o, recent] = await Promise.all([
+  const [o, recent, stuck] = await Promise.all([
     platformOverview(appPool(), user.id),
     listBrands(appPool(), user.id, { limit: 8 }),
+    listBrands(appPool(), user.id, { filter: 'stuck', limit: 1 }),
   ]);
   const max = Math.max(1, ...o.signups.map((s) => s.n));
   const [title, subtitle] = TITLES[staff.level];
@@ -27,6 +28,22 @@ export default async function AdminHome() {
     <>
       <PageHead title={title} subtitle={subtitle} />
       <div className="space-y-6 p-4 lg:p-8">
+        {stuck.total > 0 ? (
+          <Link
+            href="/admin/brands?filter=stuck"
+            data-testid="stuck-banner"
+            className="flex min-h-12 items-center justify-between gap-3 rounded-xl border border-warning/30 bg-warning-bg px-4 py-3 text-sm text-warning hover:underline"
+          >
+            <span>
+              <span className="font-semibold">
+                {stuck.total.toLocaleString('en-IN')}{' '}
+                {stuck.total === 1 ? 'brand is' : 'brands are'} stuck in setup
+              </span>{' '}
+              (signed up more than three days ago, not sending yet)
+            </span>
+            <span className="shrink-0 font-medium">Help them →</span>
+          </Link>
+        ) : null}
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4" data-testid="overview-stats">
           <Stat
             label={staff.level === 'sales' ? 'My brands' : 'Brands'}
@@ -113,6 +130,11 @@ export default async function AdminHome() {
                 <li>{o.trials_ending_7d} trials end this week</li>
                 <li>{o.past_due} payments overdue</li>
                 <li>{o.suspended} suspended</li>
+                <li>
+                  <Link href="/admin/brands?filter=stuck" className="text-primary hover:underline">
+                    {stuck.total} stuck in setup
+                  </Link>
+                </li>
               </ul>
             </Card>
           )}
@@ -138,6 +160,9 @@ export default async function AdminHome() {
                       <span className="block truncate text-xs text-fg-subtle">
                         {b.owner_email} · joined {fmtDate(b.created_at)}
                       </span>
+                    </span>
+                    <span className="hidden w-44 sm:block">
+                      <SetupMeter setup={b.setup} compact />
                     </span>
                     <BrandStatus status={b.status} />
                   </Link>

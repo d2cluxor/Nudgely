@@ -1,3 +1,4 @@
+import { setupState, type SetupStepKey, type StepState } from '@nudgely/core';
 import { withRole, withUser, type Pool } from './with-workspace';
 
 /**
@@ -17,8 +18,61 @@ export const STAFF_LEVEL_INFO: Record<StaffLevel, { label: string; description: 
   support: { label: 'Support', description: 'All brands, read only.' },
 };
 
-export type BrandFilter = 'all' | 'trialing' | 'active' | 'past_due' | 'suspended' | 'unassigned' | 'trial_ending';
-export const BRAND_FILTERS: BrandFilter[] = ['all', 'trialing', 'active', 'past_due', 'suspended', 'trial_ending', 'unassigned'];
+export type BrandFilter =
+  | 'all'
+  | 'trialing'
+  | 'active'
+  | 'past_due'
+  | 'suspended'
+  | 'unassigned'
+  | 'trial_ending'
+  | 'setting_up'
+  | 'stuck';
+export const BRAND_FILTERS: BrandFilter[] = [
+  'all',
+  'setting_up',
+  'stuck',
+  'trialing',
+  'active',
+  'past_due',
+  'suspended',
+  'trial_ending',
+  'unassigned',
+];
+
+/** A brand's guided-setup facts (migration 049), the same six the brand's wizard uses. */
+export interface BrandSetupFacts {
+  store: boolean;
+  whatsapp: boolean;
+  notice: boolean;
+  journey: boolean;
+  live: boolean;
+  delivered: boolean;
+  first_delivered_at: string | null;
+  /** Done with a test store or test number: works, but sends nothing real. */
+  test_store: boolean;
+  test_number: boolean;
+  /** A journey is armed and waits for Meta to approve its templates. */
+  waiting_meta: boolean;
+  /** Whole days since sign-up. */
+  age_days: number;
+  /** Setup not finished three or more days after sign-up. */
+  stuck: boolean;
+  done: number;
+}
+
+export interface BrandSetup extends BrandSetupFacts {
+  /** The first unfinished step (or 'live' when everything is done). */
+  next: SetupStepKey;
+  states: Record<SetupStepKey, StepState>;
+  complete: boolean;
+}
+
+/** Adds the wizard's step states to the raw facts. */
+export function brandSetup(f: BrandSetupFacts): BrandSetup {
+  const s = setupState(f);
+  return { ...f, next: s.current, states: s.states, complete: f.done === 6 };
+}
 
 export class StaffError extends Error {
   constructor(
@@ -77,6 +131,7 @@ export interface BrandRow {
   store: string | null;
   assigned: string[];
   joined: boolean;
+  setup: BrandSetup;
 }
 
 export interface BrandDetail {
@@ -180,18 +235,26 @@ export function platformOverview(pool: Pool, userId: string): Promise<PlatformOv
   return call(pool, userId, 'app.staff_overview($1)', []);
 }
 
-export function listBrands(
+export async function listBrands(
   pool: Pool,
   userId: string,
   opts: { search?: string; filter?: BrandFilter; limit?: number; offset?: number } = {},
 ): Promise<{ total: number; rows: BrandRow[] }> {
   const filter = BRAND_FILTERS.includes(opts.filter ?? 'all') ? (opts.filter ?? 'all') : 'all';
-  return call(pool, userId, 'app.staff_brands($1, $2, $3, $4, $5)', [
-    (opts.search ?? '').slice(0, 100),
-    filter,
-    opts.limit ?? 50,
-    opts.offset ?? 0,
-  ]);
+  const r = await call<{ total: number; rows: Array<Omit<BrandRow, 'setup'> & { setup: BrandSetupFacts }> }>(
+    pool,
+    userId,
+    'app.staff_brands($1, $2, $3, $4, $5)',
+    [(opts.search ?? '').slice(0, 100), filter, opts.limit ?? 50, opts.offset ?? 0],
+  );
+  return { total: r.total, rows: r.rows.map((b) => ({ ...b, setup: brandSetup(b.setup) })) };
+}
+
+/** One brand's setup progress, or null when the caller cannot see the brand. */
+export async function brandSetupProgress(pool: Pool, userId: string, workspaceId: string): Promise<BrandSetup | null> {
+  if (!UUID_RE.test(workspaceId)) return null;
+  const f = await call<BrandSetupFacts | null>(pool, userId, 'app.staff_brand_setup($1, $2)', [workspaceId]);
+  return f ? brandSetup(f) : null;
 }
 
 export async function brandDetail(pool: Pool, userId: string, workspaceId: string): Promise<BrandDetail | null> {

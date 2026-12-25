@@ -46,10 +46,15 @@ function SegmentSelect({
   segments,
   defaultValue,
   disabled,
+  value,
+  onChange,
 }: {
   segments: SegmentOption[];
-  defaultValue: string;
+  defaultValue?: string;
   disabled?: boolean;
+  /** Controlled: keeps the choice after a save (React resets uncontrolled fields). */
+  value?: string;
+  onChange?: (v: string) => void;
 }) {
   return (
     <div>
@@ -59,7 +64,12 @@ function SegmentSelect({
       <select
         id="segmentId"
         name="segmentId"
-        defaultValue={defaultValue}
+        {...(value !== undefined
+          ? {
+              value,
+              onChange: (e: React.ChangeEvent<HTMLSelectElement>) => onChange?.(e.target.value),
+            }
+          : { defaultValue })}
         disabled={disabled}
         className={inputCls}
       >
@@ -178,6 +188,10 @@ export function CampaignEditor({
   const [state, formAction, pending] = useActionState(action, {});
   const v = state.values;
   const [sendAt, setSendAt] = useState<'now' | 'later'>(initial.sendAt);
+  // Controlled pickers: a successful save would otherwise reset them to the old defaults.
+  const [segmentId, setSegmentId] = useState(initial.segmentId);
+  const [templateId, setTemplateId] = useState(initial.templateId);
+  const [emailTemplateId, setEmailTemplateId] = useState(initial.emailTemplateId ?? '');
   const isEmail = initial.channel === 'email';
   const sendable = templates.filter((t) => t.sendable);
   const waiting = templates.filter((t) => !t.sendable);
@@ -200,7 +214,8 @@ export function CampaignEditor({
       <div className="grid gap-4 sm:grid-cols-2">
         <SegmentSelect
           segments={segments}
-          defaultValue={v?.segmentId ?? initial.segmentId}
+          value={segmentId}
+          onChange={setSegmentId}
           disabled={!editable}
         />
         {isEmail ? (
@@ -212,7 +227,8 @@ export function CampaignEditor({
               id="emailTemplateId"
               name="emailTemplateId"
               disabled={!editable}
-              defaultValue={v?.emailTemplateId ?? initial.emailTemplateId ?? ''}
+              value={emailTemplateId}
+              onChange={(e) => setEmailTemplateId(e.target.value)}
               aria-describedby="emailTemplateId-hint"
               className={inputCls}
             >
@@ -244,7 +260,8 @@ export function CampaignEditor({
               id="templateId"
               name="templateId"
               disabled={!editable}
-              defaultValue={v?.templateId ?? initial.templateId}
+              value={templateId}
+              onChange={(e) => setTemplateId(e.target.value)}
               aria-describedby="templateId-hint"
               className={inputCls}
             >

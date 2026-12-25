@@ -7,6 +7,16 @@
 export const SETUP_STEPS = ['store', 'whatsapp', 'notice', 'journey', 'approval', 'live'] as const;
 export type SetupStepKey = (typeof SETUP_STEPS)[number];
 
+/** Short step names, shared by the wizard and the platform console. */
+export const SETUP_STEP_SHORT: Record<SetupStepKey, string> = {
+  store: 'Store',
+  whatsapp: 'WhatsApp number',
+  notice: 'Consent notice',
+  journey: 'First journey',
+  approval: 'Meta approval',
+  live: 'First message',
+};
+
 export function isSetupStep(v: unknown): v is SetupStepKey {
   return typeof v === 'string' && (SETUP_STEPS as readonly string[]).includes(v);
 }

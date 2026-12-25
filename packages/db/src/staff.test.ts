@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  addSandboxWhatsApp,
   assignBrand,
   brandDetail,
+  brandSetupProgress,
+  connectTestStore,
+  publishStarterNotice,
   createPool,
   createWorkspace,
   listBrands,
@@ -104,6 +108,35 @@ describe.skipIf(!url)('platform console against Postgres', () => {
     expect((await listBrands(pool, u.owner.id, { search: run })).rows.find((r) => r.id === b.workspaceId)?.members).toBe(1);
     await leaveBrand(pool, u.dev.id, b.workspaceId);
     expect(await membershipBySlug(pool, u.dev.id, `kurta-${run}`)).toBeNull();
+  });
+
+  it('setup progress: the six wizard steps per brand, a stuck filter, and the same visibility rules', async () => {
+    const owner = { workspaceId: a.workspaceId, userId: u.brandA.id, role: 'owner' as const };
+    const fresh = await brandSetupProgress(pool, u.sales.id, a.workspaceId);
+    expect(fresh).toMatchObject({ done: 0, next: 'store', complete: false, store: false });
+    expect(fresh?.states.store).toBe('current');
+
+    await connectTestStore(pool, owner);
+    await addSandboxWhatsApp(pool, owner);
+    await publishStarterNotice(pool, owner);
+    const half = await brandSetupProgress(pool, u.sales.id, a.workspaceId);
+    expect(half).toMatchObject({ done: 3, next: 'journey', test_store: true, test_number: true, waiting_meta: false, age_days: 0, stuck: false });
+    expect(half?.states).toMatchObject({ store: 'done', whatsapp: 'done', notice: 'done', journey: 'current', live: 'todo' });
+
+    // The list carries the same facts; "setting up" holds both brands, "stuck" only brands older than three days.
+    const row = (await listBrands(pool, u.owner.id, { search: run })).rows.find((r) => r.id === a.workspaceId);
+    expect(row?.setup).toMatchObject({ done: 3, next: 'journey' });
+    const ids = async (filter: 'setting_up' | 'stuck') =>
+      (await listBrands(pool, u.owner.id, { search: run, filter })).rows.map((r) => r.id).sort();
+    expect(await ids('setting_up')).toEqual([a.workspaceId, b.workspaceId].sort());
+    expect(await ids('stuck')).toEqual([]);
+    await pool.query(`update workspaces set created_at = now() - interval '4 days' where id = $1`, [b.workspaceId]);
+    expect(await ids('stuck')).toEqual([b.workspaceId]);
+
+    // Sales sees only assigned brands; brand users are not staff.
+    expect(await brandSetupProgress(pool, u.sales.id, b.workspaceId)).toBeNull();
+    expect(await brandSetupProgress(pool, u.sales.id, 'not-a-uuid')).toBeNull();
+    await expect(brandSetupProgress(pool, u.brandA.id, a.workspaceId)).rejects.toMatchObject({ code: 'forbidden' });
   });
 
   it('only the owner suspends; a suspended brand cannot send until reactivated', async () => {
