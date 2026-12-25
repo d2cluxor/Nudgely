@@ -409,6 +409,36 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
     }
   }
 
+  /**
+   * The Conversions API dataset linked to the WABA (Click-to-WhatsApp ad events). Meta creates
+   * one if there is none and returns the existing one otherwise. Needs the
+   * whatsapp_business_manage_events permission on the token.
+   */
+  async adsDataset(ctx: AdapterContext): Promise<string> {
+    const waba = ctx.account?.wabaId;
+    if (!waba) throw new ProviderError('bad_request', false, 'waba_missing');
+    const r = await this.#call(ctx, 'POST', `/${encodeURIComponent(waba)}/dataset`);
+    const id = String(r.id ?? r.dataset_id ?? '');
+    if (!/^\d{5,30}$/.test(id)) throw new ProviderError('unknown', true, 'dataset_missing');
+    return id;
+  }
+
+  /** Sends up to 1,000 events to the dataset (`POST /<dataset>/events`); returns how many Meta took. */
+  async sendAdConversions(
+    ctx: AdapterContext,
+    datasetId: string,
+    events: Array<Record<string, unknown>>,
+  ): Promise<number> {
+    if (!/^\d{5,30}$/.test(datasetId))
+      throw new ProviderError('bad_request', false, 'dataset_missing');
+    if (!events.length) return 0;
+    const r = await this.#call(ctx, 'POST', `/${datasetId}/events`, {
+      data: events.slice(0, 1000),
+      partner_agent: 'nudgely',
+    });
+    return typeof r.events_received === 'number' ? r.events_received : events.length;
+  }
+
   async sendSessionMessage(
     ctx: AdapterContext,
     msg: {

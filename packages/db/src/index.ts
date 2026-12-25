@@ -42,4 +42,5 @@ export * from './staff';
 export * from './billing';
 export * from './embedded-signup';
 export * from './marketing-messages';
+export * from './ads';
 export * from './email';

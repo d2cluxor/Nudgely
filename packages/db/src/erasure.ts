@@ -270,6 +270,10 @@ async function eraseContact(db: Queryable, workspaceId: string, contactId: strin
     `update inbound_messages set from_address = null, body = null, payload = '{}'
       where contact_id = $1 and (from_address is not null or body is not null or payload <> '{}')`,
   );
+  // Ad clicks carry Meta's per-person click id: drop the id, keep the ad counts.
+  await n(`update ad_clicks set ctwa_clid = null where contact_id = $1 and ctwa_clid is not null`);
+  await n(`update ad_conversions set status = 'skipped', last_error = 'Contact erased'
+            where status = 'pending' and ad_click_id in (select id from ad_clicks where contact_id = $1)`);
   const checkouts = await n(
     `update checkouts set email = null, phone_e164 = null, recovery_url = null, updated_at = now()
       where contact_id = $1 and (email is not null or phone_e164 is not null or recovery_url is not null)`,

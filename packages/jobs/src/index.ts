@@ -27,6 +27,7 @@ import {
 } from './tasks/attribution';
 import { erasuresRun, erasuresSweep } from './tasks/erasure';
 import { campaignSend, campaignStart, campaignsDueSweep } from './tasks/campaigns';
+import { adConversions, adConversionsSweep } from './tasks/ads';
 import { journeysAdvance, journeysSweep } from './tasks/journeys';
 import { rfmCompute, rfmNightly } from './tasks/rfm';
 import { segmentRefresh, segmentsDueSweep } from './tasks/segments';
@@ -85,6 +86,7 @@ export const ALL_TASKS: AnyTask[] = [
   emailDomainCheck,
   billingPaymentsCheck,
   billingLifecycle,
+  adConversions,
 ];
 export const ALL_SCHEDULES: ScheduleDef[] = [
   segmentsDueSweep,
@@ -100,6 +102,7 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   whatsappEventsSweep,
   whatsappAccountsSweep,
   whatsappAppSyncSweep,
+  adConversionsSweep,
   emailEventsSweep,
   emailDomainsSweep,
   billingPaymentsSweep,

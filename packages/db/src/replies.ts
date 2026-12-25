@@ -19,6 +19,8 @@ import {
   checkOutgoingMedia,
   parseInteractive,
 } from '@nudgely/core';
+import type { AdReferral } from '@nudgely/core/ports';
+import { prepareAdContact, recordAdClick } from './ads';
 import { queueAiTask } from './ai';
 import { exitContactEnrollments, routeJourneyReply } from './journeys';
 import { attachSimulatedMedia, recordInboundMedia } from './media';
@@ -67,6 +69,8 @@ export interface InboundMessage {
   payload?: string | null;
   /** Provider id of the outbound message this replies to (button replies carry it). */
   contextProviderMessageId?: string | null;
+  /** The chat started from a Click-to-WhatsApp ad. */
+  referral?: AdReferral | null;
   receivedAt: Date;
   /** A photo, video, voice note, sticker or document, to download later by its media id. */
   media?: { kind: string; id: string; mime?: string | null; filename?: string | null; sha256?: string | null; voice?: boolean } | null;
@@ -118,6 +122,9 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
     throw new ReplyError('invalid', 'Malformed inbound message.');
   // Hashing needs the workspace key, so it happens before the transaction (only for "(ref: …)").
   const prepared = await prepareEntryContact(opts.hasher, workspaceId, { text: msg.text ?? null, from: phoneOk ? msg.from : null, profileName: msg.profileName ?? null });
+  const adPrepared = prepared
+    ? null
+    : await prepareAdContact(opts.hasher, workspaceId, { from: phoneOk ? msg.from : null, profileName: msg.profileName ?? null, referral: msg.referral ?? null });
   return withWorkspace(pool, { workspaceId, actorType: 'system' }, async (db) => {
     const rules = await activeRules(db);
     const cls = classifyInbound({ type: msg.type, text: msg.text, payload: msg.payload }, rules);
@@ -168,6 +175,16 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
       });
       if (!contactId && entryPoint.contactId) {
         contactId = entryPoint.contactId;
+        if (mediaFileId) await db.query(`update media_files set contact_id = $2 where id = $1 and contact_id is null`, [mediaFileId, contactId]);
+      }
+    }
+    // A chat from a Click-to-WhatsApp ad: keep the click (and create the contact if new).
+    if (msg.referral) {
+      const ad = await recordAdClick(db, workspaceId, {
+        contactId, prepared: adPrepared, channelAccountId: msg.channelAccountId, inboundId: id, referral: msg.referral, receivedAt: msg.receivedAt,
+      });
+      if (!contactId && ad.contactId) {
+        contactId = ad.contactId;
         if (mediaFileId) await db.query(`update media_files set contact_id = $2 where id = $1 and contact_id is null`, [mediaFileId, contactId]);
       }
     }

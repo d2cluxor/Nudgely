@@ -58,6 +58,19 @@ export interface SendResult {
   };
 }
 
+/** The Meta ad a chat started from (Click-to-WhatsApp), from the inbound message's `referral`. */
+export interface AdReferral {
+  adId: string;
+  sourceType: string;
+  sourceUrl?: string;
+  headline?: string;
+  body?: string;
+  mediaType?: 'image' | 'video';
+  mediaUrl?: string;
+  /** Meta's click id, sent back with Conversions API events. Missing for WhatsApp Status ads. */
+  ctwaClid?: string;
+}
+
 export type NormalizedEvent =
   | {
       kind: 'message_status';
@@ -82,6 +95,8 @@ export type NormalizedEvent =
       text?: string;
       buttonPayload?: string;
       contextProviderMessageId?: string;
+      /** The chat started from a Click-to-WhatsApp ad. */
+      referral?: AdReferral;
       /** A photo, video, voice note, sticker or document: Meta's media id, to download later. */
       media?: {
         kind: 'image' | 'video' | 'audio' | 'document' | 'sticker';

@@ -36,7 +36,8 @@ const userCtx = (a: Actor) => ({ workspaceId: a.workspaceId, userId: a.userId, a
 const sys = (workspaceId: string) => ({ workspaceId, actorType: 'system' as const });
 const isUuid = (v: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 
-function ctxFor(workspaceId: string, a: { id: string; wabaId: string | null; phoneNumberId: string | null; token: string | null }): AdapterContext {
+/** Adapter context for a Meta number from `sendAccount` (token handed over through `use`). */
+export function metaAccountContext(workspaceId: string, a: { id: string; wabaId: string | null; phoneNumberId: string | null; token: string | null }): AdapterContext {
   return {
     workspaceId,
     channelAccountId: a.id,
@@ -59,7 +60,7 @@ export async function refreshMarketingMessages(
   if (!isUuid(accountId)) return null;
   const a = await sendAccount(pool, vault, workspaceId, accountId);
   if (!a || a.provider !== 'meta_cloud' || !a.token || !a.wabaId) return null;
-  const status = await meta.marketingMessagesStatus(ctxFor(workspaceId, a));
+  const status = await meta.marketingMessagesStatus(metaAccountContext(workspaceId, a));
   await withWorkspace(pool, sys(workspaceId), (db) =>
     db.query(
       // A request we sent stays "requested" while Meta still says eligible, and the terms-signed
@@ -98,7 +99,7 @@ export async function requestMarketingMessages(
   if (row.mm_status === 'onboarded') return 'onboarded';
   const a = await sendAccount(pool, vault, actor.workspaceId, accountId);
   if (!a?.token) throw new MarketingMessagesError('not_found', 'Number not found.');
-  const ctx = ctxFor(actor.workspaceId, a);
+  const ctx = metaAccountContext(actor.workspaceId, a);
   // Already accepted in WhatsApp Manager? Then there is nothing to request.
   try {
     if ((await meta.marketingMessagesStatus(ctx)) === 'onboarded') {

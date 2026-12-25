@@ -309,6 +309,7 @@ export async function processWhatsAppEvents(pool: Pool, workspaceId: string, lim
             text: p.text ?? null,
             payload: p.buttonPayload ?? null,
             contextProviderMessageId: p.contextProviderMessageId ?? null,
+            referral: p.referral ?? null,
             receivedAt: p.occurredAt,
             media: p.media ?? null,
           }, opts);

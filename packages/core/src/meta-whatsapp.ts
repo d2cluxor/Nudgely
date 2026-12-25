@@ -1,4 +1,4 @@
-import type { NormalizedEvent, ProviderErrorKind } from './ports/common';
+import type { AdReferral, NormalizedEvent, ProviderErrorKind } from './ports/common';
 
 /**
  * Pure helpers for the WhatsApp Business Cloud API (Meta Graph API): webhook routing and parsing,
@@ -217,6 +217,7 @@ export function parseMetaSlice(slice: unknown): NormalizedEvent[] {
       ...(profileName ? { profileName } : {}),
       occurredAt: tsToDate(m.timestamp),
       ...(context ? { contextProviderMessageId: context } : {}),
+      ...(parseAdReferral(m.referral) ? { referral: parseAdReferral(m.referral)! } : {}),
     };
     if (kind === 'text') return [{ ...base, type: 'text', text: str(obj(m.text)?.body) ?? '' }];
     if (kind === 'button') {
@@ -473,3 +474,65 @@ export const MARKETING_TTL_OPTIONS: ReadonlyArray<{ seconds: number | null; labe
 ];
 export const MARKETING_TTL_MIN = 43_200;
 export const MARKETING_TTL_MAX = 2_592_000;
+
+const clip = (v: string | undefined, n: number) => (v ? v.slice(0, n) : undefined);
+const httpsUrl = (v: string | undefined, n: number) =>
+  v && /^https:\/\//i.test(v) && v.length <= n ? v : undefined;
+
+/**
+ * The `referral` on a message from a Click-to-WhatsApp ad: ad id, what the ad said, and the click
+ * id (`ctwa_clid`) Meta wants back with conversion events. Only ad referrals are kept.
+ */
+export function parseAdReferral(raw: unknown): AdReferral | null {
+  const r = obj(raw);
+  if (!r) return null;
+  const adId = str(r.source_id);
+  const sourceType = (str(r.source_type) ?? 'ad').toLowerCase();
+  if (!adId || !/^[A-Za-z0-9_-]{1,64}$/.test(adId) || sourceType !== 'ad') return null;
+  const mediaType = str(r.media_type);
+  const media = mediaType === 'video' ? str(r.video_url) : str(r.image_url);
+  const clid = str(r.ctwa_clid);
+  const out: AdReferral = { adId, sourceType };
+  const url = httpsUrl(str(r.source_url), 500);
+  if (url) out.sourceUrl = url;
+  const headline = clip(str(r.headline)?.trim(), 300);
+  if (headline) out.headline = headline;
+  const body = clip(str(r.body)?.trim(), 1000);
+  if (body) out.body = body;
+  if (mediaType === 'image' || mediaType === 'video') out.mediaType = mediaType;
+  const mediaUrl = httpsUrl(media, 1000);
+  if (mediaUrl) out.mediaUrl = mediaUrl;
+  if (clid && clid.length <= 512 && /^[\x21-\x7e]+$/.test(clid)) out.ctwaClid = clid;
+  return out;
+}
+
+/** Purchases and opt-ins count for an ad for this long after the click (Meta's window). */
+export const AD_ATTRIBUTION_DAYS = 7;
+
+export interface AdConversionInput {
+  eventName: 'Purchase' | 'LeadSubmitted';
+  eventTime: Date;
+  wabaId: string;
+  ctwaClid: string;
+  value?: number | null;
+  currency?: string | null;
+}
+
+/** One event for Meta's Conversions API for business messaging (`POST /<dataset>/events`). */
+export function adConversionEvent(e: AdConversionInput): Record<string, unknown> {
+  return {
+    event_name: e.eventName,
+    event_time: Math.floor(e.eventTime.getTime() / 1000),
+    action_source: 'business_messaging',
+    messaging_channel: 'whatsapp',
+    user_data: { whatsapp_business_account_id: e.wabaId, ctwa_clid: e.ctwaClid },
+    ...(e.value !== null && e.value !== undefined && e.currency
+      ? {
+          custom_data: {
+            currency: e.currency.toUpperCase(),
+            value: Math.round(e.value * 100) / 100,
+          },
+        }
+      : {}),
+  };
+}

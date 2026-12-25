@@ -570,6 +570,29 @@ utility and login templates are not affected.
 - **Not confirmed yet**: Meta's full list of onboarding status values (we read ELIGIBLE and
   ONBOARDED), and delivery to Indian numbers in practice (India is not on Meta's restricted list).
 
+## Click-to-WhatsApp ads
+
+- **Ad clicks** (migration 054): a message from a Click-to-WhatsApp ad carries Meta's `referral`
+  (ad id, headline, image, click id `ctwa_clid`; Status ads have no click id). It is kept in
+  `ad_clicks`; a new customer becomes a contact with source `whatsapp_ad` and tag `whatsapp-ad`,
+  **without consent** (writing from an ad is not a marketing opt-in). The chat shows "Started from
+  your ad …".
+- **Report** (Analytics → WhatsApp ads): chats, new contacts, opt-ins, orders and revenue per ad.
+  An order (not cancelled) or WhatsApp marketing opt-in counts for the latest ad chat in the 7 days
+  before it (`AD_ATTRIBUTION_DAYS`).
+- **Sending to Meta** (off until an owner or admin turns it on per number, on the same page): the
+  `ad-conversions` task (sweep every 5 minutes, `app.ad_conversions_due`) queues a `Purchase` for
+  prepaid orders and for COD orders once confirmed, and a `LeadSubmitted` for opt-ins, one per
+  order or opt-in, then sends them to Meta's Conversions API for business messaging:
+  `POST /<waba>/dataset` once (the dataset id is stored), then `POST /<dataset>/events` with
+  `action_source: business_messaging`, `messaging_channel: whatsapp`, the WABA id, the click id and
+  the order value. No name, phone or email is sent. Events older than 7 days are skipped; a refusal
+  is retried up to 5 times and its reason is shown on the page. Erasing a contact removes their
+  click ids.
+- **Needs**: the Meta app's `whatsapp_business_manage_events` permission (Advanced Access) in the
+  Embedded Signup configuration, and Marketing API access. Not confirmed yet: whether Meta wants
+  `partner_agent` (we send `nudgely`) and any limit on how old a click id may be.
+
 ## Shopify app notes
 
 - **Set-up** (once per server): create an app in the Shopify Partner Dashboard, then set

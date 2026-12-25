@@ -6,6 +6,7 @@ import { contextForAccount, metaProvider } from '@nudgely/adapters';
 import { ProviderError } from '@nudgely/core/ports';
 import {
   ChannelError,
+  AdsError,
   MarketingMessagesError,
   SignupError,
   applyTemplateStatuses,
@@ -13,6 +14,7 @@ import {
   recordSignupAbandoned,
   refreshMarketingMessages,
   requestMarketingMessages,
+  setAdConversions,
   setMarketingRoute,
   requestCoexistenceSync,
   connectMetaWhatsApp,
@@ -293,5 +295,25 @@ export async function setMarketingRouteAction(
     throw err;
   }
   revalidatePath(`/w/${slug}/settings/channels`);
+  return { ok: true };
+}
+
+/** Send this number's ad purchases and opt-ins to Meta's Conversions API, or stop (B2). */
+export async function setAdConversionsAction(
+  slug: string,
+  accountId: string,
+  enabled: boolean,
+  _prev: FormState,
+): Promise<FormState> {
+  const actor = await actorFor(slug);
+  try {
+    await setAdConversions(appPool(), actor, accountId, enabled);
+  } catch (err) {
+    if (err instanceof AdsError) return { error: err.message };
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/analytics`);
   return { ok: true };
 }

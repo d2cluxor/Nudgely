@@ -411,3 +411,23 @@ describe('Marketing Messages API', () => {
     expect(await meta.requestMarketingMessages(ctx, '2729063490586005')).toBe('duplicate');
   });
 });
+
+describe('Click-to-WhatsApp ad events', () => {
+  it('finds the WABA dataset and sends events with our partner name', async () => {
+    const f = fakeFetch([
+      { body: { id: '1234567890123' } },
+      { body: { events_received: 2, fbtrace_id: 'x' } },
+    ]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn, graphVersion: 'v23.0' });
+    expect(await meta.adsDataset(ctx)).toBe('1234567890123');
+    expect(f.calls[0]!.url).toMatch(/\/v23\.0\/\d+\/dataset$/);
+    expect(f.calls[0]!.method).toBe('POST');
+    const ev = [{ event_name: 'Purchase' }, { event_name: 'LeadSubmitted' }];
+    expect(await meta.sendAdConversions(ctx, '1234567890123', ev)).toBe(2);
+    expect(f.calls[1]!.url).toMatch(/\/1234567890123\/events$/);
+    expect(f.calls[1]!.body).toEqual({ data: ev, partner_agent: 'nudgely' });
+    await expect(meta.sendAdConversions(ctx, 'abc', ev)).rejects.toMatchObject({
+      kind: 'bad_request',
+    });
+  });
+});

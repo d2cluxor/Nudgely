@@ -43,6 +43,8 @@ export type TimelineItem =
       button: string | null;
       keyword: string | null;
       journey: { id: string; name: string; choice: string } | null;
+      /** The chat started from this Click-to-WhatsApp ad. */
+      ad?: { id: string; headline: string | null } | null;
       /** A photo, video, voice note, sticker or document they sent (shown only with contacts.read_pii). */
       media: MediaRef | null;
     }
@@ -217,6 +219,9 @@ export async function contactTimeline(
           keyword,
           journey: r.payload.journey_enrollment_id
             ? { id: String(r.payload.journey_enrollment_id), name: r.journey ?? 'Journey', choice: String(r.payload.choice ?? '') }
+            : null,
+          ad: typeof r.payload.ad_id === 'string'
+            ? { id: r.payload.ad_id, headline: typeof r.payload.ad_headline === 'string' ? r.payload.ad_headline : null }
             : null,
         };
       }),

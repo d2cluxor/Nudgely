@@ -648,6 +648,14 @@ export function WaConversation({
         lastSide = null;
       }
     } else if (it.kind === 'received') {
+      if (it.ad) {
+        out.push(
+          <WaNote key={`ad-${it.id}`} icon={Megaphone}>
+            Started from your ad{it.ad.headline ? ` “${it.ad.headline}”` : ''} (ad {it.ad.id})
+          </WaNote>,
+        );
+        lastSide = null;
+      }
       const content = it.hidden ? (
         <span className="inline-flex items-center gap-1 italic text-wa-meta">
           <Lock aria-hidden className="size-3.5" />

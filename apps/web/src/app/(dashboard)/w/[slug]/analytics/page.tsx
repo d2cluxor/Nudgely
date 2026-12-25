@@ -6,6 +6,7 @@ import {
   DELIVERY_GROUPS,
   REPORT_GROUPS,
   REPORT_RANGES,
+  adsReport,
   attributionReport,
   creditedOrders,
   deliveryReport,
@@ -15,6 +16,7 @@ import {
   type ReportGroup,
   type ReportRow,
 } from '@nudgely/db';
+import { AdsReportView } from '@/components/ads-report';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
@@ -82,6 +84,26 @@ export default async function AnalyticsPage({
   if (sp.view === 'delivery') {
     const d = await deliveryReport(appPool(), actor, { days: sp.days, group: sp.group });
     return <DeliveryView report={d} base={`${W}/analytics`} />;
+  }
+  if (sp.view === 'ads') {
+    const days = REPORT_RANGES.find((d) => String(d) === sp.days) ?? 30;
+    const ads = await adsReport(appPool(), actor, { days });
+    return (
+      <>
+        <TopBar title="Analytics" />
+        <main className="space-y-6 p-4 lg:p-6">
+          <ViewTabs current="ads" base={`${W}/analytics`} days={days} />
+          <AdsReportView
+            report={ads}
+            slug={slug}
+            canManage={can(membership.role, 'channels.manage')}
+            ranges={REPORT_RANGES}
+            rangeHref={(d) => `${W}/analytics?view=ads&days=${d}`}
+            tabCls={tabCls}
+          />
+        </main>
+      </>
+    );
   }
   const report = await attributionReport(appPool(), actor, { days: sp.days, group: sp.group });
   const drill = sp.row
@@ -381,13 +403,14 @@ function ViewTabs({
   base,
   days,
 }: {
-  current: 'revenue' | 'delivery';
+  current: 'revenue' | 'delivery' | 'ads';
   base: string;
   days: number;
 }) {
   const views = [
     { id: 'revenue', label: 'Revenue', href: `${base}?days=${days}` },
     { id: 'delivery', label: 'Delivery and failures', href: `${base}?view=delivery&days=${days}` },
+    { id: 'ads', label: 'WhatsApp ads', href: `${base}?view=ads&days=${days}` },
   ] as const;
   return (
     <nav aria-label="Report" className="flex gap-1 border-b border-border">
