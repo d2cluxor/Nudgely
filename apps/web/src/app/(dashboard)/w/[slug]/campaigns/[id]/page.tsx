@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
-import { can, failureInfo, skipInfo } from '@nudgely/core';
+import { AB_METRIC_LABELS, DRIP_RULE_LABELS, can, failureInfo, skipInfo } from '@nudgely/core';
 import {
   FOLLOW_UP_LABELS,
   FOLLOW_UP_RULES,
@@ -11,12 +11,14 @@ import {
   followUpCounts,
   getCampaign,
   reviewCampaign,
+  type CampaignDetail,
   type CampaignResults,
   type CampaignReview,
   type RunProgress,
 } from '@nudgely/db';
 import {
   campaignStateAction,
+  chooseAbWinnerAction,
   deleteCampaignAction,
   duplicateCampaignAction,
   followUpCampaignAction,
@@ -108,7 +110,17 @@ export default async function CampaignPage({
                   name: c.name,
                   segmentId: c.segmentId ?? '',
                   templateId: c.templateId ?? '',
-                  sendAt: c.scheduledAt ? 'later' : 'now',
+                  sendAt: c.recurrence ? 'repeat' : c.scheduledAt ? 'later' : 'now',
+                  ...(c.recurrence
+                    ? { repeat: { ...c.recurrence, until: c.recurrence.until ?? '' } }
+                    : {}),
+                  oncePerContact: c.oncePerContact,
+                  ab: c.ab ? { ...c.ab, variantTemplateId: c.ab.variantTemplateId ?? '' } : null,
+                  dripSteps: c.dripSteps.map(({ delayDays, templateId, rule }) => ({
+                    delayDays,
+                    templateId,
+                    rule,
+                  })),
                   scheduledAt: isoToIstLocal(c.scheduledAt),
                   quietHoursOverride: c.quietHoursOverride,
                   linkUrl: c.linkUrl ?? '',
@@ -119,6 +131,11 @@ export default async function CampaignPage({
                 templates={options.templates}
                 emailTemplates={options.emailTemplates}
                 emailTemplatesHref={`/w/${slug}/templates/email`}
+                uploadHref={
+                  can(membership.role, 'contacts.import')
+                    ? `/w/${slug}/audience/import?campaign=${c.id}`
+                    : undefined
+                }
                 canOverride={membership.role === 'owner' || membership.role === 'admin'}
                 editable
                 quietHours={review ? `${review.quietHours.start}–${review.quietHours.end}` : ''}
@@ -131,7 +148,9 @@ export default async function CampaignPage({
                     action={scheduleCampaignAction.bind(null, slug, c.id)}
                     sendable={review.sendable}
                     largeSend={review.largeSend}
-                    label={c.scheduledAt ? 'Schedule' : 'Send now'}
+                    label={
+                      c.recurrence ? 'Start repeating' : c.scheduledAt ? 'Schedule' : 'Send now'
+                    }
                   />
                 ) : !canSend ? (
                   <p className="text-sm text-fg-muted">
@@ -153,8 +172,43 @@ export default async function CampaignPage({
               <dt className="text-fg-muted">Segment</dt>
               <dd>{c.segmentName ?? '—'}</dd>
               <dt className="text-fg-muted">Template</dt>
-              <dd>{c.templateName ?? '—'}</dd>
-              <dt className="text-fg-muted">{c.run?.startedAt ? 'Started' : 'Sends'}</dt>
+              <dd>
+                {c.abResult?.winner
+                  ? `${(c.abResult.winner === 'a' ? c.abResult.a : c.abResult.b).templateName ?? '—'} (version ${c.abResult.winner.toUpperCase()}, the winner)`
+                  : (c.templateName ?? '—')}
+              </dd>
+              {c.parent ? (
+                <>
+                  <dt className="text-fg-muted">Follow-up of</dt>
+                  <dd>
+                    <Link
+                      href={`/w/${slug}/campaigns/${c.parent.id}`}
+                      className="text-primary hover:underline"
+                    >
+                      {c.parent.name}
+                    </Link>{' '}
+                    (step {c.parent.step})
+                  </dd>
+                </>
+              ) : null}
+              {c.recurrenceText ? (
+                <>
+                  <dt className="text-fg-muted">Repeats</dt>
+                  <dd data-testid="recurrence-text">
+                    {c.recurrenceText}
+                    {c.oncePerContact ? ' · each person once' : ''}
+                  </dd>
+                  {c.status === 'scheduled' && c.scheduledAt ? (
+                    <>
+                      <dt className="text-fg-muted">Next send</dt>
+                      <dd>{timeFmt.format(c.scheduledAt)}</dd>
+                    </>
+                  ) : null}
+                </>
+              ) : null}
+              <dt className="text-fg-muted">
+                {c.run?.startedAt ? (c.recurrence ? 'Last send' : 'Started') : 'Sends'}
+              </dt>
               <dd>
                 {c.run?.startedAt
                   ? timeFmt.format(c.run.startedAt)
@@ -178,7 +232,24 @@ export default async function CampaignPage({
           </section>
         )}
 
-        {c.run ? <Progress run={c.run} email={c.channel === 'email'} /> : null}
+        {c.abResult ? (
+          <AbResults
+            ab={c.abResult}
+            canPick={
+              canSend &&
+              !c.abResult.winner &&
+              c.status === 'running' &&
+              c.runs.length === 1 &&
+              c.run?.status === 'completed'
+            }
+            pick={(w) => chooseAbWinnerAction.bind(null, slug, c.id, w)}
+          />
+        ) : null}
+        {c.dripSteps.length && !isDraft ? <DripList steps={c.dripSteps} slug={slug} /> : null}
+        {c.run ? (
+          <Progress run={c.run} email={c.channel === 'email'} latestOf={c.runs.length} />
+        ) : null}
+        {c.recurrence && c.runs.length ? <RunHistory runs={c.runs} /> : null}
         {c.run && results ? (
           <Results results={results} sent={c.run.sent} linkUrl={c.linkUrl} />
         ) : null}
@@ -293,6 +364,16 @@ function ReviewPanel({ review, children }: { review: CampaignReview; children: R
       {review.deferredTo ? (
         <p className="text-sm">Sending starts {timeFmt.format(review.deferredTo)}.</p>
       ) : null}
+      {review.plan.length ? (
+        <ul
+          className="space-y-1 rounded-md bg-info-bg p-3 text-sm text-info"
+          data-testid="review-plan"
+        >
+          {review.plan.map((p) => (
+            <li key={p}>{p}</li>
+          ))}
+        </ul>
+      ) : null}
       {review.problems.length ? (
         <div role="alert" className="rounded-md bg-danger-bg p-3 text-sm text-danger">
           <p className="font-medium">Before you can send:</p>
@@ -315,7 +396,16 @@ function ReviewPanel({ review, children }: { review: CampaignReview; children: R
   );
 }
 
-function Progress({ run, email = false }: { run: RunProgress; email?: boolean }) {
+function Progress({
+  run,
+  email = false,
+  latestOf = 1,
+}: {
+  run: RunProgress;
+  email?: boolean;
+  /** How many sends the campaign has had; above 1 this box shows only the latest. */
+  latestOf?: number;
+}) {
   const skipped = Object.values(run.skipped).reduce((a, b) => a + b, 0);
   const pending = run.queued + run.sending;
   const tiles = [
@@ -332,10 +422,12 @@ function Progress({ run, email = false }: { run: RunProgress; email?: boolean })
       className="rounded-lg border border-border bg-surface p-5"
     >
       <h2 id="progress-title" className="font-semibold">
-        Delivery
+        {latestOf > 1 ? `Delivery of the latest send (${latestOf} sends so far)` : 'Delivery'}
       </h2>
       <p className="mt-1 text-sm text-fg-muted">
-        {num(run.audience)} people were in the segment when sending started.
+        {latestOf > 1
+          ? `${num(run.audience)} people were in this send.`
+          : `${num(run.audience)} people were in the segment when sending started.`}
       </p>
       <dl className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         {tiles.map((t) => (
@@ -433,6 +525,199 @@ function Results({
           with a tracked-link button next time.
         </p>
       )}
+    </section>
+  );
+}
+
+const pct = (n: number) => `${Math.round(n * 1000) / 10}%`;
+
+function AbResults({
+  ab,
+  canPick,
+  pick,
+}: {
+  ab: NonNullable<CampaignDetail['abResult']>;
+  canPick: boolean;
+  pick: (
+    w: 'a' | 'b',
+  ) => (prev: { error?: string; ok?: boolean }) => Promise<{ error?: string; ok?: boolean }>;
+}) {
+  const rows = [
+    { key: 'a' as const, label: 'Version A', v: ab.a },
+    { key: 'b' as const, label: 'Version B', v: ab.b },
+  ];
+  return (
+    <section aria-labelledby="ab-title" className="rounded-lg border border-border bg-surface p-5">
+      <h2 id="ab-title" className="font-semibold">
+        A/B test
+      </h2>
+      <p className="mt-1 text-sm text-fg-muted">
+        {ab.percent === 100
+          ? 'Everyone was split evenly between the two versions.'
+          : `${ab.percent}% of the audience was in the test.`}{' '}
+        Winner: {AB_METRIC_LABELS[ab.metric].toLowerCase()}.
+        {ab.winner
+          ? ` Version ${ab.winner.toUpperCase()} won${ab.decidedAt ? ` (${timeFmt.format(ab.decidedAt)})` : ''} and went to everyone else.`
+          : ab.decideAt
+            ? ` The winner is picked at ${timeFmt.format(ab.decideAt)}.`
+            : ''}
+      </p>
+      <table className="mt-3 w-full text-left text-sm" data-testid="ab-results">
+        <thead className="text-fg-muted">
+          <tr>
+            <th scope="col" className="py-2 pr-4 font-medium">
+              Version
+            </th>
+            <th scope="col" className="py-2 pr-4 font-medium">
+              Template
+            </th>
+            <th scope="col" className="py-2 pr-4 text-right font-medium">
+              Sent
+            </th>
+            <th scope="col" className="py-2 pr-4 text-right font-medium">
+              Read
+            </th>
+            <th scope="col" className="py-2 pr-4 text-right font-medium">
+              Tapped
+            </th>
+            <th scope="col" className="py-2 text-right font-medium">
+              Ordered
+            </th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-border">
+          {rows.map(({ key, label, v }) => (
+            <tr key={key} className={ab.winner === key ? 'font-semibold' : ''}>
+              <td className="py-2 pr-4">
+                {label}
+                {ab.winner === key ? (
+                  <span className="ml-2 rounded bg-success-bg px-1.5 text-xs text-success">
+                    Winner
+                  </span>
+                ) : null}
+              </td>
+              <td className="py-2 pr-4">{v.templateName ?? '—'}</td>
+              <td className="py-2 pr-4 text-right tabular-nums">{num(v.sent)}</td>
+              <td className="py-2 pr-4 text-right tabular-nums">
+                {num(v.read)}{' '}
+                <span className="text-fg-muted">({pct(v.sent ? v.read / v.sent : 0)})</span>
+              </td>
+              <td className="py-2 pr-4 text-right tabular-nums">
+                {num(v.clicked)}{' '}
+                <span className="text-fg-muted">({pct(v.sent ? v.clicked / v.sent : 0)})</span>
+              </td>
+              <td className="py-2 text-right tabular-nums">
+                {num(v.ordered)}{' '}
+                <span className="text-fg-muted">({pct(v.sent ? v.ordered / v.sent : 0)})</span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="mt-2 text-xs text-fg-muted">
+        Counts the test group only. Small tests can be won by chance: treat a gap of a few people as
+        a tie.
+      </p>
+      {canPick ? (
+        <div className="mt-3 flex flex-wrap gap-2">
+          <ActionButton
+            action={pick('a')}
+            label="Send version A to everyone else now"
+            confirmText="Send version A to everyone else now?"
+          />
+          <ActionButton
+            action={pick('b')}
+            label="Send version B to everyone else now"
+            confirmText="Send version B to everyone else now?"
+          />
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function DripList({ steps, slug }: { steps: CampaignDetail['dripSteps']; slug: string }) {
+  return (
+    <section
+      aria-labelledby="drip-title"
+      className="rounded-lg border border-border bg-surface p-5"
+    >
+      <h2 id="drip-title" className="font-semibold">
+        Follow-up messages
+      </h2>
+      <ol className="mt-3 space-y-2 text-sm" data-testid="drip-steps">
+        {steps.map((st, i) => (
+          <li key={i} className="flex flex-wrap items-center gap-2 rounded-md bg-surface-2 p-3">
+            <span className="font-medium">
+              {i + 1}. Day {st.delayDays}: {st.templateName ?? 'Template'}
+            </span>
+            <span className="text-fg-muted">to {DRIP_RULE_LABELS[st.rule].toLowerCase()}</span>
+            <span className="flex-1" />
+            {st.campaignId ? (
+              <Link
+                href={`/w/${slug}/campaigns/${st.campaignId}`}
+                className="text-primary hover:underline"
+              >
+                {st.campaignStatus === 'completed'
+                  ? 'Sent'
+                  : st.campaignStatus === 'cancelled'
+                    ? 'Not sent'
+                    : 'Sending'}{' '}
+                — view
+              </Link>
+            ) : (
+              <span className="text-fg-muted">
+                {st.dueAt ? `Due ${timeFmt.format(st.dueAt)}` : 'After the first send'}
+              </span>
+            )}
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+function RunHistory({ runs }: { runs: CampaignDetail['runs'] }) {
+  return (
+    <section
+      aria-labelledby="runs-title"
+      className="rounded-lg border border-border bg-surface p-5"
+    >
+      <h2 id="runs-title" className="font-semibold">
+        Sends so far
+      </h2>
+      <table className="mt-3 w-full text-left text-sm" data-testid="run-history">
+        <thead className="text-fg-muted">
+          <tr>
+            <th scope="col" className="py-2 pr-4 font-medium">
+              #
+            </th>
+            <th scope="col" className="py-2 pr-4 font-medium">
+              Started
+            </th>
+            <th scope="col" className="py-2 pr-4 text-right font-medium">
+              In segment
+            </th>
+            <th scope="col" className="py-2 pr-4 text-right font-medium">
+              Sent
+            </th>
+            <th scope="col" className="py-2 text-right font-medium">
+              Skipped
+            </th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-border">
+          {runs.map((r) => (
+            <tr key={r.runNumber}>
+              <td className="py-2 pr-4">{r.runNumber}</td>
+              <td className="py-2 pr-4">{r.startedAt ? timeFmt.format(r.startedAt) : '—'}</td>
+              <td className="py-2 pr-4 text-right tabular-nums">{num(r.audience)}</td>
+              <td className="py-2 pr-4 text-right tabular-nums">{num(r.sent)}</td>
+              <td className="py-2 text-right tabular-nums">{num(r.skipped)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </section>
   );
 }

@@ -17,6 +17,24 @@ import {
   trackedDestination,
   usesTrackedLink,
   utmSlug,
+  AB_TEST_PERCENTS,
+  AB_METRICS,
+  AB_WAIT_HOURS,
+  DRIP_RULE_LABELS,
+  RecurrenceError,
+  abRate,
+  describeRecurrence,
+  nextOccurrence,
+  pickAbWinner,
+  recurrenceToRule,
+  ruleToRecurrence,
+  validateDripSteps,
+  validateRecurrence,
+  type AbMetric,
+  type AbVariantStats,
+  type DripRule,
+  type DripStep,
+  type Recurrence,
   type CampaignStatus,
   type QuietHours,
   type TemplateCategory,
@@ -37,7 +55,7 @@ import {
   type EmailSendRequest,
 } from './email';
 import { LIVE_CONTACT, segmentAudienceWhere } from './segments';
-import { withWorkspace, type Pool, type Queryable } from './with-workspace';
+import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
  * Broadcast campaigns (FR-CMP-001..008, doc 03 F-09).
@@ -169,13 +187,27 @@ const capSql = (contactExpr: string, dayParam: string, weekParam: string, exclud
 // ---------------------------------------------------------------------------
 // Drafts
 // ---------------------------------------------------------------------------
+export interface AbInput {
+  variantTemplateId: string | null;
+  percent: number;
+  metric: AbMetric;
+  waitHours: number;
+}
+
 export interface CampaignInput {
   name: string;
   segmentId: string | null;
   templateId: string | null;
-  /** 'now' sends as soon as scheduled; 'later' at scheduledAt. */
-  sendAt: 'now' | 'later';
+  /** 'now' sends as soon as scheduled; 'later' at scheduledAt; 'repeat' on the recurrence. */
+  sendAt: 'now' | 'later' | 'repeat';
   scheduledAt: string | null;
+  /** Repeating campaigns: the schedule, and whether each person gets it only once. */
+  recurrence?: Recurrence | null;
+  oncePerContact?: boolean;
+  /** WhatsApp A/B test: a second template and how the winner is chosen. */
+  ab?: AbInput | null;
+  /** WhatsApp follow-up messages to the same recipients, days later. */
+  dripSteps?: DripStep[];
   quietHoursOverride: boolean;
   /** Page a tracked-link button opens (https). Empty when the template has no tracked link. */
   linkUrl?: string | null;
@@ -213,6 +245,36 @@ export async function createCampaign(pool: Pool, actor: Actor, input: { name: st
   });
 }
 
+/** Workspace time zone for recurring schedules. */
+async function workspaceZone(db: Queryable): Promise<string> {
+  const r = await db.query<{ tz: string | null }>(`select timezone as tz from workspaces where id = nullif(current_setting('app.workspace_id', true), '')::uuid`);
+  return r.rows[0]?.tz || 'Asia/Kolkata';
+}
+
+/** The campaign's plan from the editor: one of repeat, A/B test or follow-ups (or none). */
+function cleanPlan(input: CampaignInput): { recurrence: Recurrence | null; oncePerContact: boolean; ab: AbInput | null; drip: DripStep[] } {
+  try {
+    const recurrence = input.sendAt === 'repeat' ? validateRecurrence(input.recurrence ?? ({} as Recurrence), new Date().toISOString().slice(0, 10)) : null;
+    const drip = validateDripSteps(input.dripSteps ?? []);
+    let ab: AbInput | null = null;
+    if (input.ab) {
+      const a = input.ab;
+      if (!isUuid(a.variantTemplateId)) throw new CampaignError('invalid', 'Choose the template for version B.');
+      if (a.variantTemplateId === input.templateId) throw new CampaignError('invalid', 'Version B needs a different template from version A.');
+      if (!(AB_TEST_PERCENTS as readonly number[]).includes(a.percent)) throw new CampaignError('invalid', 'Choose how many people are in the test.');
+      if (!(AB_METRICS as readonly string[]).includes(a.metric)) throw new CampaignError('invalid', 'Choose how the winner is picked.');
+      if (!(AB_WAIT_HOURS as readonly number[]).includes(a.waitHours)) throw new CampaignError('invalid', 'Choose how long the test runs.');
+      ab = a;
+    }
+    if ([recurrence, ab, drip.length ? drip : null].filter(Boolean).length > 1)
+      throw new CampaignError('invalid', 'A campaign can repeat, run an A/B test or have follow-up messages, one at a time.');
+    return { recurrence, oncePerContact: !!input.oncePerContact, ab, drip };
+  } catch (err) {
+    if (err instanceof RecurrenceError) throw new CampaignError('invalid', err.message);
+    throw err;
+  }
+}
+
 export async function updateCampaign(pool: Pool, actor: Actor, id: string, input: CampaignInput): Promise<void> {
   assertCan(actor.role, 'campaigns.write');
   if (!isUuid(id)) throw new CampaignError('not_found', 'Campaign not found.');
@@ -228,11 +290,23 @@ export async function updateCampaign(pool: Pool, actor: Actor, id: string, input
   if (input.quietHoursOverride && !canOverrideQuietHours(actor.role)) {
     throw new CampaignError('forbidden', 'Only an owner or admin can send during quiet hours.');
   }
+  const plan = cleanPlan(input);
   await withWorkspace(pool, ctx(actor), async (db) => {
-    const cur = await db.query<{ status: string; quiet_hours_override: boolean }>(`select status, quiet_hours_override from campaigns where id = $1 for update`, [id]);
+    const cur = await db.query<{ status: string; quiet_hours_override: boolean; channel: string; parent_campaign_id: string | null }>(
+      `select status, quiet_hours_override, channel::text as channel, parent_campaign_id from campaigns where id = $1 for update`,
+      [id],
+    );
     const c = cur.rows[0];
     if (!c) throw new CampaignError('not_found', 'Campaign not found.');
     if (c.status !== 'draft') throw new CampaignError('locked', 'Only drafts can be edited. Unschedule it first.');
+    if (c.channel === 'email' && (plan.ab || plan.drip.length)) throw new CampaignError('invalid', 'A/B tests and follow-up messages are for WhatsApp campaigns.');
+    if (c.parent_campaign_id && (plan.ab || plan.drip.length || plan.recurrence))
+      throw new CampaignError('invalid', 'A follow-up message cannot repeat, test or have follow-ups of its own.');
+    if (plan.recurrence) {
+      const tz = await workspaceZone(db);
+      if (!nextOccurrence(plan.recurrence, new Date(), tz)) throw new CampaignError('invalid', 'This schedule has no sends left. Move the end date.');
+      scheduledAt = nextOccurrence(plan.recurrence, new Date(), tz);
+    }
     const segmentId = isUuid(input.segmentId) ? input.segmentId : null;
     const templateId = isUuid(input.templateId) ? input.templateId : null;
     const emailTemplateId = isUuid(input.emailTemplateId) ? input.emailTemplateId : null;
@@ -245,9 +319,16 @@ export async function updateCampaign(pool: Pool, actor: Actor, id: string, input
               scheduled_at = $5, quiet_hours_override = $6,
               override_confirmed_by = case when $6 then coalesce(override_confirmed_by, $7) end,
               link_url = $8, email_template_id = (select id from email_templates where id = $9 and archived_at is null and campaigns.channel = 'email'),
+              kind = $10, recurrence_rule = $11, recur_once_per_contact = $12,
+              variant_template_id = (select id from templates where id = $13 and channel = 'whatsapp'),
+              ab_test_percent = $14, ab_metric = $15, ab_wait_hours = $16, drip_steps = $17,
               updated_at = now()
         where id = $1`,
-      [id, name, segmentId, templateId, scheduledAt, override, override && canOverrideQuietHours(actor.role) ? actor.userId : null, linkUrl, emailTemplateId],
+      [
+        id, name, segmentId, templateId, scheduledAt, override, override && canOverrideQuietHours(actor.role) ? actor.userId : null, linkUrl, emailTemplateId,
+        plan.recurrence ? 'recurring' : 'one_time', plan.recurrence ? recurrenceToRule(plan.recurrence) : null, !!plan.recurrence && plan.oncePerContact,
+        plan.ab?.variantTemplateId ?? null, plan.ab?.percent ?? null, plan.ab?.metric ?? null, plan.ab?.waitHours ?? null, JSON.stringify(plan.drip),
+      ],
     );
   });
 }
@@ -257,8 +338,11 @@ export async function duplicateCampaign(pool: Pool, actor: Actor, id: string): P
   if (!isUuid(id)) throw new CampaignError('not_found', 'Campaign not found.');
   return withWorkspace(pool, ctx(actor), async (db) => {
     const r = await db.query<{ id: string; name: string }>(
-      `insert into campaigns (workspace_id, name, channel, segment_id, template_id, link_url, email_template_id, created_by)
-       select workspace_id, left('Copy of ' || name, 100), channel, segment_id, template_id, link_url, email_template_id, $2 from campaigns where id = $1
+      `insert into campaigns (workspace_id, name, channel, segment_id, template_id, link_url, email_template_id, created_by,
+                              kind, recurrence_rule, recur_once_per_contact, variant_template_id, ab_test_percent, ab_metric, ab_wait_hours, drip_steps)
+       select workspace_id, left('Copy of ' || name, 100), channel, segment_id, template_id, link_url, email_template_id, $2,
+              kind, recurrence_rule, recur_once_per_contact, variant_template_id, ab_test_percent, ab_metric, ab_wait_hours, drip_steps
+         from campaigns where id = $1
        returning id, name`,
       [id, actor.userId],
     );
@@ -303,6 +387,8 @@ export interface CampaignReview {
   weeklyCap: number;
   largeSend: boolean;
   account: { id: string; name: string; sandbox: boolean } | null;
+  /** What happens beyond one send (repeat, A/B test, follow-ups), in plain words. */
+  plan: string[];
   problems: string[];
   warnings: string[];
 }
@@ -319,11 +405,60 @@ interface CampaignRow {
   link_url: string | null;
   channel: 'whatsapp' | 'email';
   email_template_id: string | null;
+  kind: string;
+  recurrence_rule: string | null;
+  recur_once_per_contact: boolean;
+  variant_template_id: string | null;
+  ab_test_percent: number | null;
+  ab_metric: AbMetric | null;
+  ab_wait_hours: number | null;
+  ab_winner: 'a' | 'b' | null;
+  drip_steps: DripStep[];
+  parent_campaign_id: string | null;
+}
+
+/**
+ * The audience condition (contacts alias c): the segment, minus people this campaign already
+ * reached when it repeats "once per person".
+ */
+async function campaignAudienceWhere(db: Queryable, c: CampaignRow, params: unknown[]): Promise<{ where: string } | null> {
+  const aud = await segmentAudienceWhere(db, c.segment_id!, params);
+  if (!aud) return null;
+  if (!c.recur_once_per_contact) return aud;
+  params.push(c.id);
+  return {
+    where: `(${aud.where}) and not exists (select 1 from messages pm where pm.campaign_id = $${params.length} and pm.contact_id = c.id
+                                             and pm.status in ('queued', 'sending', 'sent', 'delivered', 'read'))`,
+  };
+}
+
+/** Problems with a second template (A/B version B or a follow-up) next to the main one. */
+async function extraTemplateProblems(
+  db: Queryable,
+  templateId: string | null,
+  label: string,
+  main: ApprovedTemplate | null,
+  c: CampaignRow,
+): Promise<{ problems: string[]; warnings: string[]; approved: ApprovedTemplate | null }> {
+  const problems: string[] = [];
+  const warnings: string[] = [];
+  if (!templateId) return { problems: [`Choose the template for ${label}.`], warnings, approved: null };
+  const t = await approvedTemplate(db, templateId);
+  if (!t) return { problems: [`The template for ${label} was deleted. Choose another.`], warnings, approved: null };
+  if (!t.approved) return { problems: [`Template ${t.name} (${label}) is not approved yet (${t.status}).`], warnings, approved: null };
+  if (main && t.approved.channelAccountId !== main.channelAccountId) problems.push(`Template ${t.name} (${label}) was approved on a different WhatsApp number.`);
+  const missing = broadcastBindingProblems(t.approved.draft);
+  if (missing.length) problems.push(`Template ${t.name} (${label}) has variables a broadcast cannot fill (${missing.join(', ')}).`);
+  if (usesTrackedLink(t.approved.draft) && !c.link_url) problems.push(`Template ${t.name} (${label}) has a tracked link. Add the page it should open.`);
+  if (main && t.approved.category !== main.category)
+    warnings.push(`${label} is a ${t.approved.category} template and version A is ${main.category}: they are priced differently.`);
+  return { problems, warnings, approved: t.approved };
 }
 
 /** Review, plus the billing state: campaigns wait while a plan is unpaid (doc 13 §5.2, §9.3). */
-async function reviewIn(db: Queryable, c: CampaignRow, now: Date): Promise<CampaignReview & { approved: ApprovedTemplate | null }> {
+async function reviewIn(db: Queryable, c: CampaignRow, now: Date): Promise<FullReview> {
   const out = await reviewChannelIn(db, c, now);
+  out.plan = await planLines(db, c, out);
   const standing = await db.query<{ s: string }>(`select app.workspace_send_standing(nullif(current_setting('app.workspace_id', true), '')::uuid) as s`);
   const s = standing.rows[0]?.s;
   if (s === 'marketing_paused' || (s === 'paused' && !out.problems.length))
@@ -335,12 +470,14 @@ async function reviewIn(db: Queryable, c: CampaignRow, now: Date): Promise<Campa
   return out;
 }
 
-async function reviewChannelIn(db: Queryable, c: CampaignRow, now: Date): Promise<CampaignReview & { approved: ApprovedTemplate | null }> {
+type FullReview = CampaignReview & { approved: ApprovedTemplate | null; approvedB?: ApprovedTemplate | null };
+
+async function reviewChannelIn(db: Queryable, c: CampaignRow, now: Date): Promise<FullReview> {
   const pol = await messagingPolicies(db);
   const problems: string[] = [];
   const warnings: string[] = [];
   if (c.channel === 'email') return { ...(await reviewEmailIn(db, c, now)), approved: null };
-  const out: CampaignReview & { approved: ApprovedTemplate | null } = {
+  const out: FullReview = {
     channel: 'whatsapp',
     audience: 0,
     sendable: 0,
@@ -354,6 +491,7 @@ async function reviewChannelIn(db: Queryable, c: CampaignRow, now: Date): Promis
     weeklyCap: pol.weeklyCap,
     largeSend: false,
     account: null,
+    plan: [],
     problems,
     warnings,
     approved: null,
@@ -387,10 +525,21 @@ async function reviewChannelIn(db: Queryable, c: CampaignRow, now: Date): Promis
   }
   if (!accounts.rowCount) problems.push('Connect a WhatsApp number first (Settings → Channels).');
 
+  if (c.ab_test_percent) {
+    const b = await extraTemplateProblems(db, c.variant_template_id, 'version B', out.approved, c);
+    problems.push(...b.problems);
+    warnings.push(...b.warnings);
+    out.approvedB = b.approved;
+  }
+  for (const [i, step] of (c.drip_steps ?? []).entries()) {
+    const d = await extraTemplateProblems(db, step.templateId, `follow-up ${i + 1}`, out.approved, c);
+    problems.push(...d.problems);
+  }
+
   if (!c.segment_id) problems.push('Choose an audience segment.');
   else {
     const params: unknown[] = [];
-    const aud = await segmentAudienceWhere(db, c.segment_id, params);
+    const aud = await campaignAudienceWhere(db, c, params);
     if (!aud) problems.push('The segment was deleted. Choose another.');
     else {
       params.push(pol.cap, pol.weeklyCap);
@@ -447,7 +596,7 @@ async function reviewEmailIn(db: Queryable, c: CampaignRow, now: Date): Promise<
     channel: 'email', emailTemplate: null, audience: 0, sendable: 0,
     excluded: { noPhone: 0, noConsent: 0, suppressed: 0, frequencyCap: 0 },
     estimatedCost: null, category: 'marketing', sendAt: null, deferredTo: null, quietHours: pol.quiet,
-    frequencyCap: pol.cap, weeklyCap: pol.weeklyCap, largeSend: false, account: null, problems, warnings,
+    frequencyCap: pol.cap, weeklyCap: pol.weeklyCap, largeSend: false, account: null, plan: [], problems, warnings,
   };
   const sender = await activeEmailSender(db);
   if (!sender) problems.push('Add a sending domain first (Settings → Channels → Email), or use the test sender.');
@@ -477,7 +626,7 @@ async function reviewEmailIn(db: Queryable, c: CampaignRow, now: Date): Promise<
   if (!c.segment_id) problems.push('Choose an audience segment.');
   else {
     const params: unknown[] = [];
-    const aud = await segmentAudienceWhere(db, c.segment_id, params);
+    const aud = await campaignAudienceWhere(db, c, params);
     if (!aud) problems.push('The segment was deleted. Choose another.');
     else {
       params.push(pol.cap, pol.weeklyCap);
@@ -519,7 +668,36 @@ async function reviewEmailIn(db: Queryable, c: CampaignRow, now: Date): Promise<
   return out;
 }
 
-const CAMPAIGN_COLS = `id, name, status, segment_id, template_id, scheduled_at, quiet_hours_override, channel_account_id, link_url, channel::text as channel, email_template_id`;
+const CAMPAIGN_COLS = `id, name, status, segment_id, template_id, scheduled_at, quiet_hours_override, channel_account_id, link_url, channel::text as channel, email_template_id,
+  kind, recurrence_rule, recur_once_per_contact, variant_template_id, ab_test_percent, ab_metric, ab_wait_hours, ab_winner, drip_steps, parent_campaign_id`;
+
+const n0 = (n: number) => n.toLocaleString('en-IN');
+
+/** The plan in plain words for the review screen. */
+async function planLines(db: Queryable, c: CampaignRow, review: FullReview): Promise<string[]> {
+  const out: string[] = [];
+  const rec = c.kind === 'recurring' ? ruleToRecurrence(c.recurrence_rule) : null;
+  if (rec) {
+    const next = nextOccurrence(rec, new Date(Date.now() - 60_000), await workspaceZone(db));
+    out.push(`Repeats: ${describeRecurrence(rec)}. Each send goes to the segment as it is at that time.`);
+    if (c.recur_once_per_contact) out.push('Each person gets it only once, however many times it repeats.');
+    if (!next && c.status === 'draft') review.problems.push('This schedule has no sends left. Move the end date.');
+  }
+  if (c.ab_test_percent) {
+    const metric = c.ab_metric ?? 'read';
+    const what = metric === 'read' ? 'more people read' : metric === 'clicked' ? 'more people tapped' : 'got more orders';
+    if (c.ab_test_percent === 100) out.push(`A/B test: everyone is split evenly between version A and version B. Results show which ${what}.`);
+    else {
+      const test = Math.ceil((review.sendable * c.ab_test_percent) / 100);
+      out.push(
+        `A/B test: ${c.ab_test_percent}% of the audience (about ${n0(test)} people) gets version A or B. After ${c.ab_wait_hours ?? 4} hour${(c.ab_wait_hours ?? 4) === 1 ? '' : 's'}, the version ${what} goes to the other ${n0(Math.max(review.sendable - test, 0))}.`,
+      );
+    }
+  }
+  for (const [i, s] of (c.drip_steps ?? []).entries())
+    out.push(`Follow-up ${i + 1}: ${s.delayDays} day${s.delayDays === 1 ? '' : 's'} after the first message, to ${DRIP_RULE_LABELS[s.rule].toLowerCase()}.`);
+  return out;
+}
 
 export async function reviewCampaign(pool: Pool, actor: Actor, id: string): Promise<CampaignReview> {
   assertCan(actor.role, 'campaigns.read');
@@ -547,6 +725,12 @@ export async function scheduleCampaign(
     if (!c) throw new CampaignError('not_found', 'Campaign not found.');
     if (c.status !== 'draft') throw new CampaignError('locked', 'This campaign is already scheduled or sent.');
     const now = new Date();
+    if (c.kind === 'recurring') {
+      const rec = ruleToRecurrence(c.recurrence_rule);
+      const next = rec ? nextOccurrence(rec, now, await workspaceZone(db)) : null;
+      if (!next) throw new CampaignError('blocked', 'This schedule has no sends left. Move the end date.');
+      c.scheduled_at = next;
+    }
     const review = await reviewIn(db, c, now);
     if (review.problems.length) throw new CampaignError('blocked', review.problems[0]!);
     if (review.largeSend && opts.confirm !== review.sendable) {
@@ -622,6 +806,8 @@ export interface CampaignListItem {
   sent: number;
   audience: number | null;
   updatedAt: Date;
+  /** Beyond one send: repeats, an A/B test, follow-up messages, or a follow-up of another. */
+  plan: 'repeat' | 'ab' | 'drip' | 'follow_up' | null;
 }
 
 export async function listCampaigns(pool: Pool, actor: Actor): Promise<CampaignListItem[]> {
@@ -629,9 +815,11 @@ export async function listCampaigns(pool: Pool, actor: Actor): Promise<CampaignL
   return withWorkspace(pool, ctx(actor), async (db) => {
     const r = await db.query<{
       id: string; name: string; status: CampaignStatus; segment_name: string | null; template_name: string | null;
-      scheduled_at: Date | null; sent: number | null; audience: number | null; updated_at: Date; channel: 'whatsapp' | 'email';
+      scheduled_at: Date | null; sent: number | null; audience: number | null; updated_at: Date; channel: 'whatsapp' | 'email'; plan: CampaignListItem['plan'];
     }>(
       `select c.id, c.name, c.status, c.channel::text as channel, s.name as segment_name, coalesce(t.name, et.name) as template_name, c.scheduled_at, c.updated_at,
+              case when c.kind = 'recurring' then 'repeat' when c.ab_test_percent is not null then 'ab'
+                   when jsonb_array_length(c.drip_steps) > 0 then 'drip' when c.parent_campaign_id is not null then 'follow_up' end as plan,
               coalesce(r.audience_count, c.estimated_audience) as audience, r.sent_count as sent
          from campaigns c
          left join segments s on s.id = c.segment_id
@@ -642,7 +830,7 @@ export async function listCampaigns(pool: Pool, actor: Actor): Promise<CampaignL
     );
     return r.rows.map((x) => ({
       id: x.id, name: x.name, status: x.status, channel: x.channel, segmentName: x.segment_name, templateName: x.template_name,
-      scheduledAt: x.scheduled_at, sent: x.sent ?? 0, audience: x.audience, updatedAt: x.updated_at,
+      scheduledAt: x.scheduled_at, sent: x.sent ?? 0, audience: x.audience, updatedAt: x.updated_at, plan: x.plan,
     }));
   });
 }
@@ -683,6 +871,17 @@ export interface CampaignDetail {
   createdBy: string | null;
   createdAt: Date;
   run: RunProgress | null;
+  /** Repeating campaigns: the schedule and earlier sends. */
+  recurrence: Recurrence | null;
+  recurrenceText: string | null;
+  oncePerContact: boolean;
+  runs: Array<{ runNumber: number; status: string; startedAt: Date | null; audience: number; sent: number; skipped: number }>;
+  /** A/B test settings (drafts) and results (once sending). */
+  ab: { variantTemplateId: string | null; percent: number; metric: AbMetric; waitHours: number } | null;
+  abResult: AbResult | null;
+  /** Follow-up steps, with the child campaign once created. */
+  dripSteps: Array<DripStep & { templateName: string | null; campaignId: string | null; campaignStatus: CampaignStatus | null; dueAt: Date | null }>;
+  parent: { id: string; name: string; step: number } | null;
 }
 
 export async function getCampaign(pool: Pool, actor: Actor, id: string): Promise<CampaignDetail | null> {
@@ -694,9 +893,14 @@ export async function getCampaign(pool: Pool, actor: Actor, id: string): Promise
       template_id: string | null; template_name: string | null; scheduled_at: Date | null; quiet_hours_override: boolean; link_url: string | null;
       estimated_audience: number | null; estimated_cost: string | null; created_by: string | null; created_at: Date;
       channel: 'whatsapp' | 'email'; email_template_id: string | null;
+      kind: string; recurrence_rule: string | null; recur_once_per_contact: boolean; variant_template_id: string | null;
+      ab_test_percent: number | null; ab_metric: AbMetric | null; ab_wait_hours: number | null; drip_steps: DripStep[];
+      parent_campaign_id: string | null; drip_step: number | null; parent_name: string | null;
     }>(
       `select c.id, c.name, c.status, c.status_reason, c.segment_id, s.name as segment_name, c.template_id, coalesce(t.name, et.name) as template_name,
               c.channel::text as channel, c.email_template_id,
+              c.kind, c.recurrence_rule, c.recur_once_per_contact, c.variant_template_id, c.ab_test_percent, c.ab_metric, c.ab_wait_hours, c.drip_steps,
+              c.parent_campaign_id, c.drip_step, (select name from campaigns pc where pc.id = c.parent_campaign_id) as parent_name,
               c.scheduled_at, c.quiet_hours_override, c.link_url, c.estimated_audience, c.estimated_cost, u.email::text as created_by, c.created_at
          from campaigns c
          left join segments s on s.id = c.segment_id
@@ -743,8 +947,55 @@ export async function getCampaign(pool: Pool, actor: Actor, id: string): Promise
       templateId: c.template_id, templateName: c.template_name, scheduledAt: c.scheduled_at, quietHoursOverride: c.quiet_hours_override, linkUrl: c.link_url,
       estimatedAudience: c.estimated_audience, estimatedCost: c.estimated_cost === null ? null : Number(c.estimated_cost),
       createdBy: c.created_by, createdAt: c.created_at, run: progress,
+      ...(await planDetail(db, c)),
     };
   });
+}
+
+/** Repeat, A/B and follow-up details for the campaign page. */
+async function planDetail(
+  db: Queryable,
+  c: {
+    id: string; kind: string; recurrence_rule: string | null; recur_once_per_contact: boolean; variant_template_id: string | null;
+    ab_test_percent: number | null; ab_metric: AbMetric | null; ab_wait_hours: number | null; drip_steps: DripStep[];
+    parent_campaign_id: string | null; drip_step: number | null; parent_name: string | null;
+  },
+): Promise<Pick<CampaignDetail, 'recurrence' | 'recurrenceText' | 'oncePerContact' | 'runs' | 'ab' | 'abResult' | 'dripSteps' | 'parent'>> {
+  const recurrence = c.kind === 'recurring' ? ruleToRecurrence(c.recurrence_rule) : null;
+  const runs = await db.query<{ run_number: number; status: string; started_at: Date | null; audience_count: number; sent_count: number; suppressed_count: number }>(
+    `select run_number, status, started_at, audience_count, sent_count, suppressed_count from campaign_runs where campaign_id = $1 order by run_number desc limit 30`,
+    [c.id],
+  );
+  const steps = c.drip_steps ?? [];
+  let dripSteps: CampaignDetail['dripSteps'] = [];
+  if (steps.length) {
+    const names = await db.query<{ id: string; name: string }>(`select id, name from templates where id = any($1::uuid[])`, [steps.map((x) => x.templateId)]);
+    const kids = await db.query<{ id: string; status: CampaignStatus; drip_step: number }>(`select id, status, drip_step from campaigns where parent_campaign_id = $1`, [c.id]);
+    const first = await db.query<{ started_at: Date | null }>(`select started_at from campaign_runs where campaign_id = $1 and run_number = 1`, [c.id]);
+    const start = first.rows[0]?.started_at ?? null;
+    dripSteps = steps.map((x, i) => {
+      const kid = kids.rows.find((k) => k.drip_step === i + 1);
+      return {
+        ...x,
+        templateName: names.rows.find((n) => n.id === x.templateId)?.name ?? null,
+        campaignId: kid?.id ?? null,
+        campaignStatus: kid?.status ?? null,
+        dueAt: start ? new Date(start.getTime() + x.delayDays * 86_400_000) : null,
+      };
+    });
+  }
+  return {
+    recurrence,
+    recurrenceText: recurrence ? describeRecurrence(recurrence) : null,
+    oncePerContact: c.recur_once_per_contact,
+    runs: runs.rows.map((r) => ({ runNumber: r.run_number, status: r.status, startedAt: r.started_at, audience: r.audience_count, sent: r.sent_count, skipped: r.suppressed_count })),
+    ab: c.ab_test_percent
+      ? { variantTemplateId: c.variant_template_id, percent: c.ab_test_percent, metric: c.ab_metric ?? 'read', waitHours: c.ab_wait_hours ?? 4 }
+      : null,
+    abResult: c.ab_test_percent ? await abResultIn(db, c.id) : null,
+    dripSteps,
+    parent: c.parent_campaign_id && c.drip_step ? { id: c.parent_campaign_id, name: c.parent_name ?? 'Campaign', step: c.drip_step } : null,
+  };
 }
 
 /** Approved WhatsApp templates and live segments, for the campaign editor's pickers. */
@@ -778,6 +1029,36 @@ async function finishCampaign(db: Queryable, campaignId: string, status: Campaig
 }
 
 /**
+ * A run has nothing left to send. A repeating campaign is scheduled for its next send; an A/B
+ * test keeps running until the winner goes out; anything else is completed.
+ */
+async function afterRunFinished(db: Queryable, campaignId: string, reason: string | null = null): Promise<void> {
+  const r = await db.query<{ status: CampaignStatus; kind: string; recurrence_rule: string | null; ab_test_percent: number | null; ab_winner: string | null; ab_wait_hours: number | null; runs: number }>(
+    `select status, kind, recurrence_rule, ab_test_percent, ab_winner, ab_wait_hours,
+            (select count(*)::int from campaign_runs where campaign_id = c.id) as runs
+       from campaigns c where id = $1 for update`,
+    [campaignId],
+  );
+  const c = r.rows[0];
+  if (!c || !['scheduled', 'running'].includes(c.status)) return; // paused or cancelled meanwhile
+  if (c.ab_test_percent && c.ab_test_percent < 100 && !c.ab_winner && c.runs === 1 && !reason) {
+    await finishCampaign(db, campaignId, 'running', `Testing: the winner is picked ${c.ab_wait_hours ?? 4} hours after the test started, then sent to everyone else.`);
+    return;
+  }
+  const rec = c.kind === 'recurring' ? ruleToRecurrence(c.recurrence_rule) : null;
+  const next = rec ? nextOccurrence(rec, new Date(), await workspaceZone(db)) : null;
+  if (next) {
+    await db.query(`update campaigns set status = 'scheduled', scheduled_at = $2, status_reason = $3, updated_at = now() where id = $1`, [
+      campaignId,
+      next,
+      reason ? `Last send: ${reason.charAt(0).toLowerCase()}${reason.slice(1)}` : null,
+    ]);
+    return;
+  }
+  await finishCampaign(db, campaignId, 'completed', reason);
+}
+
+/**
  * Start a due campaign (`campaign-start`): re-check it, freeze the audience into messages and
  * mark the run `sending`. Returns the run id, or null when there is nothing to send.
  */
@@ -803,6 +1084,7 @@ export async function startCampaign(pool: Pool, workspaceId: string, campaignId:
       return null;
     }
     if (c.channel === 'email') return startEmailRun(db, workspaceId, c, review);
+    if (c.ab_test_percent) return startAbTestRun(db, workspaceId, c, review);
     const approved = review.approved!;
     const run = await db.query<{ id: string }>(
       `insert into campaign_runs (workspace_id, campaign_id, run_number, status, started_at)
@@ -812,7 +1094,7 @@ export async function startCampaign(pool: Pool, workspaceId: string, campaignId:
     );
     const runId = run.rows[0]!.id;
     const params: unknown[] = [];
-    const aud = (await segmentAudienceWhere(db, c.segment_id!, params))!;
+    const aud = (await campaignAudienceWhere(db, c, params))!;
     params.push(workspaceId, approved.channelAccountId, approved.templateId, approved.versionId, campaignId, runId);
     const p = (k: number) => `$${params.length - 6 + k}`;
     const ins = await db.query<{ queued: number; skipped: number }>(
@@ -840,8 +1122,292 @@ export async function startCampaign(pool: Pool, workspaceId: string, campaignId:
       [runId, queued ? 'sending' : 'completed', queued + skipped, queued, skipped],
     );
     if (queued) await finishCampaign(db, campaignId, 'running', null);
-    else await finishCampaign(db, campaignId, 'completed', queued + skipped ? 'Nobody in the audience could be messaged at send time.' : 'The segment was empty at send time.');
+    else await afterRunFinished(db, campaignId, queued + skipped ? 'Nobody in the audience could be messaged at send time.' : 'The segment was empty at send time.');
     return queued ? runId : null;
+  });
+}
+
+/** Inserts a run's messages from the classified audience; returns queued and skipped counts. */
+async function insertRunMessages(
+  db: Queryable,
+  where: string,
+  params: unknown[],
+  v: { workspaceId: string; accountId: string; campaignId: string; runId: string; a: ApprovedTemplate; b: ApprovedTemplate | null; percent: number | null },
+): Promise<{ queued: number; skipped: number }> {
+  params.push(v.workspaceId, v.accountId, v.campaignId, v.runId, v.a.templateId, v.a.versionId, v.b?.templateId ?? v.a.templateId, v.b?.versionId ?? v.a.versionId, v.percent ?? 100, !!v.b);
+  const p = (k: number) => `$${params.length - 10 + k}`;
+  // Test runs (percent < 100) take a random share of the people who can be messaged, split
+  // evenly between A and B; everyone else waits for the winner. Otherwise the whole audience.
+  const r = await db.query<{ queued: number; skipped: number }>(
+    `${classified(where)},
+     pick as (select x.id, x.phone, x.skip, row_number() over (order by md5(x.id::text || ${p(4)}::text)) as rn, count(*) over () as n
+                from x where x.skip is null),
+     chosen as (
+       select id, phone, skip, rn from pick where rn <= ceil(n * ${p(9)}::int / 100.0)
+       union all select id, phone, skip, 1 from x where x.skip is not null and ${p(9)}::int = 100),
+     ins as (
+       insert into messages (workspace_id, channel, channel_account_id, contact_id, to_address, purpose, template_id,
+                             template_version_id, campaign_id, campaign_run_id, idempotency_key, status, skip_reason)
+       select ${p(1)}::uuid, 'whatsapp', ${p(2)}::uuid, ch.id, ch.phone, 'marketing',
+              case when ${p(10)}::boolean and ch.skip is null and ch.rn % 2 = 0 then ${p(7)}::uuid else ${p(5)}::uuid end,
+              case when ${p(10)}::boolean and ch.skip is null and ch.rn % 2 = 0 then ${p(8)}::uuid else ${p(6)}::uuid end,
+              ${p(3)}::uuid, ${p(4)}::uuid, 'campaign:' || ${p(4)}::uuid::text || ':' || ch.id::text,
+              case when ch.skip is null then 'queued' else 'skipped' end::message_status, ch.skip
+         from chosen ch
+       returning status, id, created_at, skip_reason
+     ),
+     ev as (
+       insert into message_events (workspace_id, occurred_at, message_id, message_created_at, event_type, skip_reason)
+       select ${p(1)}::uuid, now(), id, created_at, case when status = 'skipped' then 'skipped' else 'queued' end::message_event_type, skip_reason from ins
+     )
+     select count(*) filter (where status = 'queued')::int as queued, count(*) filter (where status = 'skipped')::int as skipped from ins`,
+    params,
+  );
+  return r.rows[0]!;
+}
+
+async function newRun(db: Queryable, workspaceId: string, campaignId: string): Promise<string> {
+  const run = await db.query<{ id: string }>(
+    `insert into campaign_runs (workspace_id, campaign_id, run_number, status, started_at)
+     values ($1, $2, coalesce((select max(run_number) from campaign_runs where campaign_id = $2), 0) + 1, 'snapshotting', now())
+     returning id`,
+    [workspaceId, campaignId],
+  );
+  return run.rows[0]!.id;
+}
+
+async function closeSnapshot(db: Queryable, runId: string, queued: number, skipped: number) {
+  await db.query(
+    `update campaign_runs set status = $2, audience_count = $3, queued_count = $4, suppressed_count = $5,
+            finished_at = case when $2 = 'completed' then now() end where id = $1`,
+    [runId, queued ? 'sending' : 'completed', queued + skipped, queued, skipped],
+  );
+}
+
+/** A/B test run: the test group (or everyone, at 100%) split between versions A and B. */
+async function startAbTestRun(db: Queryable, workspaceId: string, c: CampaignRow, review: FullReview): Promise<string | null> {
+  const a = review.approved!;
+  const b = review.approvedB!;
+  const runId = await newRun(db, workspaceId, c.id);
+  const params: unknown[] = [];
+  const aud = (await campaignAudienceWhere(db, c, params))!;
+  const { queued, skipped } = await insertRunMessages(db, aud.where, params, {
+    workspaceId, accountId: a.channelAccountId!, campaignId: c.id, runId, a, b, percent: c.ab_test_percent,
+  });
+  await closeSnapshot(db, runId, queued, skipped);
+  if (queued) await finishCampaign(db, c.id, 'running', null);
+  else await finishCampaign(db, c.id, 'completed', 'Nobody in the audience could be messaged at send time.');
+  return queued ? runId : null;
+}
+
+// ---------------------------------------------------------------------------
+// A/B results and the winner
+// ---------------------------------------------------------------------------
+export interface AbResult {
+  metric: AbMetric;
+  percent: number;
+  waitHours: number;
+  winner: 'a' | 'b' | null;
+  decidedAt: Date | null;
+  /** When the winner is picked automatically (test start + wait), once the test has started. */
+  decideAt: Date | null;
+  a: AbVariantStats & { templateId: string | null; templateName: string | null; rate: number };
+  b: AbVariantStats & { templateId: string | null; templateName: string | null; rate: number };
+}
+
+async function abStats(db: Queryable, campaignId: string, aId: string | null, bId: string | null): Promise<{ a: AbVariantStats; b: AbVariantStats }> {
+  const r = await db.query<{ template_id: string; sent: number; read: number; clicked: number; ordered: number }>(
+    `select m.template_id,
+            count(*) filter (where m.status in ('sent', 'delivered', 'read'))::int as sent,
+            count(*) filter (where m.read_at is not null)::int as read,
+            count(*) filter (where m.first_clicked_at is not null)::int as clicked,
+            count(*) filter (where m.sent_at is not null and exists (
+              select 1 from orders o where o.contact_id = m.contact_id and o.placed_at >= m.sent_at))::int as ordered
+       from messages m join campaign_runs r on r.id = m.campaign_run_id and r.run_number = 1
+      where m.campaign_id = $1
+      group by 1`,
+    [campaignId],
+  );
+  const zero = { sent: 0, read: 0, clicked: 0, ordered: 0 };
+  const pick = (id: string | null) => {
+    const x = r.rows.find((row) => row.template_id === id);
+    return x ? { sent: x.sent, read: x.read, clicked: x.clicked, ordered: x.ordered } : { ...zero };
+  };
+  return { a: pick(aId), b: pick(bId) };
+}
+
+/** A/B results for the campaign page (null when the campaign is not a test). */
+async function abResultIn(db: Queryable, campaignId: string): Promise<AbResult | null> {
+  const r = await db.query<{
+    template_id: string | null; variant_template_id: string | null; ab_test_percent: number | null; ab_metric: AbMetric | null; ab_wait_hours: number | null;
+    ab_winner: 'a' | 'b' | null; ab_decided_at: Date | null; a_name: string | null; b_name: string | null; started_at: Date | null;
+  }>(
+    `select c.template_id, c.variant_template_id, c.ab_test_percent, c.ab_metric, c.ab_wait_hours, c.ab_winner, c.ab_decided_at,
+            ta.name as a_name, tb.name as b_name,
+            (select started_at from campaign_runs where campaign_id = c.id and run_number = 1) as started_at
+       from campaigns c left join templates ta on ta.id = c.template_id left join templates tb on tb.id = c.variant_template_id
+      where c.id = $1`,
+    [campaignId],
+  );
+  const c = r.rows[0];
+  if (!c?.ab_test_percent) return null;
+  const metric = c.ab_metric ?? 'read';
+  const st = await abStats(db, campaignId, c.template_id, c.variant_template_id);
+  const wait = c.ab_wait_hours ?? 4;
+  return {
+    metric,
+    percent: c.ab_test_percent,
+    waitHours: wait,
+    winner: c.ab_winner,
+    decidedAt: c.ab_decided_at,
+    decideAt: c.started_at && c.ab_test_percent < 100 ? new Date(c.started_at.getTime() + wait * 3_600_000) : null,
+    a: { ...st.a, templateId: c.template_id, templateName: c.a_name, rate: abRate(st.a, metric) },
+    b: { ...st.b, templateId: c.variant_template_id, templateName: c.b_name, rate: abRate(st.b, metric) },
+  };
+}
+
+/**
+ * Pick the A/B winner (automatically after the wait, or by hand with `choose`) and send it to
+ * the rest of the segment: everyone not in the test. Returns the new run id, if any.
+ */
+async function decideAbWinnerIn(db: Queryable, workspaceId: string, campaignId: string, choose: 'a' | 'b' | null, by: string): Promise<{ winner: 'a' | 'b'; runId: string | null }> {
+  const r = await db.query<CampaignRow>(`select ${CAMPAIGN_COLS} from campaigns where id = $1 for update`, [campaignId]);
+  const c = r.rows[0];
+  if (!c) throw new CampaignError('not_found', 'Campaign not found.');
+  if (!c.ab_test_percent || c.ab_test_percent === 100) throw new CampaignError('invalid', 'This campaign has no winner to pick.');
+  if (c.ab_winner) throw new CampaignError('locked', 'The winner was already picked.');
+  if (!['running', 'paused'].includes(c.status)) throw new CampaignError('locked', 'The test is not running.');
+  const test = await db.query<{ id: string; status: string }>(`select id, status from campaign_runs where campaign_id = $1 and run_number = 1`, [campaignId]);
+  if (test.rows[0]?.status !== 'completed') throw new CampaignError('locked', 'Wait until the test messages have all gone out.');
+  const metric = c.ab_metric ?? 'read';
+  const st = await abStats(db, campaignId, c.template_id, c.variant_template_id);
+  const winner = choose ?? pickAbWinner(st.a, st.b, metric);
+  await db.query(`update campaigns set ab_winner = $2, ab_decided_at = now(), ab_results = $3, updated_at = now() where id = $1`, [
+    campaignId,
+    winner,
+    JSON.stringify({ metric, a: st.a, b: st.b, by }),
+  ]);
+  const tpl = await approvedTemplate(db, winner === 'a' ? c.template_id! : c.variant_template_id!);
+  if (!tpl?.approved) {
+    await finishCampaign(db, campaignId, 'failed', `Version ${winner.toUpperCase()} won, but its template is not approved any more, so the rest was not sent.`);
+    return { winner, runId: null };
+  }
+  const runId = await newRun(db, workspaceId, campaignId);
+  const params: unknown[] = [];
+  const aud = await campaignAudienceWhere(db, c, params);
+  if (!aud) {
+    await finishCampaign(db, campaignId, 'failed', 'The segment was deleted before the winner could be sent.');
+    return { winner, runId: null };
+  }
+  params.push(campaignId);
+  const where = `(${aud.where}) and not exists (select 1 from messages tm join campaign_runs tr on tr.id = tm.campaign_run_id and tr.run_number = 1
+                                                where tm.campaign_id = $${params.length} and tm.contact_id = c.id)`;
+  const { queued, skipped } = await insertRunMessages(db, where, params, {
+    workspaceId, accountId: tpl.approved.channelAccountId!, campaignId, runId, a: tpl.approved, b: null, percent: 100,
+  });
+  await closeSnapshot(db, runId, queued, skipped);
+  if (queued) await finishCampaign(db, campaignId, c.status === 'paused' ? 'paused' : 'running', null);
+  else await finishCampaign(db, campaignId, 'completed', `Version ${winner.toUpperCase()} won. Nobody else in the segment could be messaged.`);
+  return { winner, runId: queued ? runId : null };
+}
+
+/** Worker: pick the winner for a test whose wait is over. */
+export async function decideAbWinner(pool: Pool, workspaceId: string, campaignId: string): Promise<{ winner: 'a' | 'b'; runId: string | null } | null> {
+  if (!isUuid(campaignId)) return null;
+  return withWorkspace(pool, sys(workspaceId), async (db) => {
+    try {
+      return await decideAbWinnerIn(db, workspaceId, campaignId, null, 'auto');
+    } catch (err) {
+      if (err instanceof CampaignError) return null;
+      throw err;
+    }
+  });
+}
+
+/** A person picks the winner before the wait is over. */
+export async function chooseAbWinner(pool: Pool, actor: Actor, campaignId: string, winner: 'a' | 'b'): Promise<{ runId: string | null }> {
+  assertCan(actor.role, 'campaigns.send');
+  if (!isUuid(campaignId)) throw new CampaignError('not_found', 'Campaign not found.');
+  if (winner !== 'a' && winner !== 'b') throw new CampaignError('invalid', 'Choose version A or B.');
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const r = await decideAbWinnerIn(db, actor.workspaceId, campaignId, winner, 'user');
+    await audit(db, actor, 'campaign.ab_winner', campaignId, { winner });
+    return { runId: r.runId };
+  });
+}
+
+/** Campaigns whose A/B wait is over. */
+export async function campaignsAwaitingAbWinner(pool: Pool, limit = 100): Promise<Array<{ workspaceId: string; campaignId: string }>> {
+  return withRole(pool, 'app_user', async (db) => {
+    const r = await db.query<{ out_workspace_id: string; out_campaign_id: string }>(`select * from app.campaigns_awaiting_ab_winner($1)`, [limit]);
+    return r.rows.map((x) => ({ workspaceId: x.out_workspace_id, campaignId: x.out_campaign_id }));
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Drip follow-ups: each step becomes a scheduled child campaign when it is due
+// ---------------------------------------------------------------------------
+const DRIP_WHERE: Record<DripRule, string> = {
+  all: `m.status in ('sent', 'delivered', 'read')`,
+  not_read: `m.status in ('sent', 'delivered') and m.read_at is null`,
+  not_clicked: `m.status in ('sent', 'delivered', 'read') and m.first_clicked_at is null`,
+  not_ordered: `m.status in ('sent', 'delivered', 'read') and not exists (
+                  select 1 from orders o where o.contact_id = m.contact_id and o.placed_at >= m.sent_at)`,
+};
+
+/** Follow-up steps that are due. */
+export async function dueDripSteps(pool: Pool, limit = 100): Promise<Array<{ workspaceId: string; campaignId: string; step: number }>> {
+  return withRole(pool, 'app_user', async (db) => {
+    const r = await db.query<{ out_workspace_id: string; out_campaign_id: string; out_step: number }>(`select * from app.due_drip_steps($1)`, [limit]);
+    return r.rows.map((x) => ({ workspaceId: x.out_workspace_id, campaignId: x.out_campaign_id, step: x.out_step }));
+  });
+}
+
+/**
+ * Create follow-up `step` (1-based) of a campaign: a static segment of the first message's
+ * recipients who match the step's rule, and a child campaign scheduled now with the step's
+ * template. It then starts like any scheduled campaign (review, quiet hours, gate).
+ */
+export async function startDripStep(pool: Pool, workspaceId: string, campaignId: string, step: number): Promise<string | null> {
+  if (!isUuid(campaignId)) return null;
+  return withWorkspace(pool, sys(workspaceId), async (db) => {
+    const r = await db.query<{ name: string; status: CampaignStatus; drip_steps: DripStep[]; link_url: string | null; created_by: string | null; quiet_hours_override: boolean }>(
+      `select name, status, drip_steps, link_url, created_by, quiet_hours_override from campaigns where id = $1 for update`,
+      [campaignId],
+    );
+    const c = r.rows[0];
+    const def = c?.drip_steps?.[step - 1];
+    if (!c || !def || !['running', 'completed'].includes(c.status)) return null;
+    const taken = await db.query(`select 1 from campaigns where parent_campaign_id = $1 and drip_step = $2`, [campaignId, step]);
+    if (taken.rowCount) return null;
+    const label = `${c.name} · follow-up ${step}`.slice(0, 100);
+    const seg = await db.query<{ id: string }>(
+      `insert into segments (workspace_id, name, description, kind, definition, created_by)
+       values ($1, left($2, 100) || ' (' || to_char(now() at time zone 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI') || ')', $3, 'static', '{"op": "and", "rules": []}', $4) returning id`,
+      [workspaceId, label, `Recipients of “${c.name}”: ${DRIP_RULE_LABELS[def.rule].toLowerCase()}. A snapshot for follow-up ${step}.`, c.created_by],
+    );
+    const segmentId = seg.rows[0]!.id;
+    await db.query(
+      `insert into segment_members (workspace_id, segment_id, contact_id)
+       select $1, $2, m.contact_id from messages m join contacts ct on ct.id = m.contact_id and ct.deleted_at is null
+        where m.campaign_id = $3 and m.contact_id is not null and ${DRIP_WHERE[def.rule]}
+       on conflict do nothing`,
+      [workspaceId, segmentId, campaignId],
+    );
+    const members = (await db.query<{ n: number }>(`select count(*)::int as n from segment_members where segment_id = $1`, [segmentId])).rows[0]!.n;
+    await db.query(`update segments set member_count = $2, last_computed_at = now() where id = $1`, [segmentId, members]);
+    const tpl = await approvedTemplate(db, def.templateId);
+    const why = !tpl?.approved ? 'The follow-up template is not approved, so this follow-up was not sent.' : !members ? 'Nobody matched this follow-up.' : null;
+    const child = await db.query<{ id: string }>(
+      `insert into campaigns (workspace_id, name, channel, segment_id, template_id, link_url, created_by, parent_campaign_id, drip_step,
+                              status, scheduled_at, channel_account_id, quiet_hours_override, estimated_audience, status_reason)
+       values ($1, $2, 'whatsapp', $3, $4, $5, $6, $7, $8, $9, now(), $10, $11, $12, $13) returning id`,
+      [
+        workspaceId, label, segmentId, def.templateId, c.link_url, c.created_by, campaignId, step,
+        why ? 'cancelled' : 'scheduled', tpl?.approved?.channelAccountId ?? null, c.quiet_hours_override, members, why,
+      ],
+    );
+    return why ? null : child.rows[0]!.id;
   });
 }
 
@@ -855,7 +1421,7 @@ async function startEmailRun(db: Queryable, workspaceId: string, c: CampaignRow,
   );
   const runId = run.rows[0]!.id;
   const params: unknown[] = [];
-  const aud = (await segmentAudienceWhere(db, c.segment_id!, params))!;
+  const aud = (await campaignAudienceWhere(db, c, params))!;
   params.push(workspaceId, review.account!.id, c.email_template_id, c.id, runId);
   const p = (k: number) => `$${params.length - 5 + k}`;
   const ins = await db.query<{ queued: number; skipped: number }>(
@@ -883,7 +1449,7 @@ async function startEmailRun(db: Queryable, workspaceId: string, c: CampaignRow,
     [runId, queued ? 'sending' : 'completed', queued + skipped, queued, skipped],
   );
   if (queued) await finishCampaign(db, c.id, 'running', null);
-  else await finishCampaign(db, c.id, 'completed', queued + skipped ? 'Nobody in the audience could be emailed at send time.' : 'The segment was empty at send time.');
+  else await afterRunFinished(db, c.id, queued + skipped ? 'Nobody in the audience could be emailed at send time.' : 'The segment was empty at send time.');
   return queued ? runId : null;
 }
 
@@ -941,7 +1507,9 @@ export async function sendRunBatch(
 
   const claim = await withWorkspace(pool, sys(workspaceId), async (db) => {
     const r = await db.query<{ campaign_id: string; run_status: string; status: CampaignStatus; quiet_hours_override: boolean; template_id: string | null; account_status: string | null; provider: string | null; link_url: string | null; name: string }>(
-      `select r.campaign_id, r.status as run_status, c.status, c.quiet_hours_override, c.template_id, a.status as account_status, a.provider, c.link_url, c.name
+      `select r.campaign_id, r.status as run_status, c.status, c.quiet_hours_override,
+              case when c.ab_winner = 'b' then c.variant_template_id else c.template_id end as template_id,
+              a.status as account_status, a.provider, c.link_url, c.name
          from campaign_runs r join campaigns c on c.id = r.campaign_id
          left join channel_accounts a on a.id = c.channel_account_id
         where r.id = $1 for update of r`,
@@ -980,17 +1548,32 @@ export async function sendRunBatch(
     if (!run.quiet_hours_override && tpl.approved.category === 'marketing' && inQuietHours(now, pol.quiet)) {
       return { defer: nextSendableTime(now, pol.quiet), campaignId: run.campaign_id };
     }
-    const claimed = await db.query<{ id: string; contact_id: string | null }>(
+    const claimed = await db.query<{ id: string; contact_id: string | null; template_id: string | null }>(
       `with c as (
          select workspace_id, id, created_at from messages where campaign_run_id = $1 and status = 'queued'
           order by id limit $2 for update skip locked)
        update messages m set status = 'sending', updated_at = now()
          from c where m.workspace_id = c.workspace_id and m.id = c.id and m.created_at = c.created_at
-       returning m.id, m.contact_id`,
+       returning m.id, m.contact_id, m.template_id`,
       [runId, limit],
     );
     const ids = claimed.rows.map((x) => x.id);
-    if (!ids.length) return { ids: [], todo: [], skipped: 0, tpl: tpl.approved, provider: run.provider, campaignId: run.campaign_id, links: new Map<string, string>() };
+    const tpls = new Map<string, ApprovedTemplate>([[tpl.approved.templateId, tpl.approved]]);
+    if (!ids.length) return { ids: [], todo: [], skipped: 0, tpls, provider: run.provider, campaignId: run.campaign_id, links: new Map<string, string>() };
+    // A/B test runs hold a second template; a message whose template lost approval is skipped.
+    for (const tid of new Set(claimed.rows.map((x) => x.template_id).filter((x): x is string => !!x && !tpls.has(x)))) {
+      const t = await approvedTemplate(db, tid);
+      if (t?.approved) tpls.set(tid, t.approved);
+    }
+    const lost = claimed.rows.filter((x) => !x.template_id || !tpls.has(x.template_id)).map((x) => x.id);
+    if (lost.length)
+      await db.query(
+        `with u as (update messages set status = 'skipped', skip_reason = 'template_not_approved', updated_at = now()
+                     where id = any($1::uuid[]) and status = 'sending' returning id, created_at)
+         insert into message_events (workspace_id, occurred_at, message_id, message_created_at, event_type, skip_reason)
+         select $2, now(), id, created_at, 'skipped', 'template_not_approved' from u`,
+        [lost, workspaceId],
+      );
     // SBR-1, per message, right before the provider call.
     const gated = await db.query<{ id: string }>(
       `with g as (
@@ -1016,17 +1599,18 @@ export async function sendRunBatch(
        select id from upd`,
       [ids, pol.cap, workspaceId, pol.weeklyCap],
     );
-    const skippedIds = new Set(gated.rows.map((x) => x.id));
-    const todo = await db.query<{ id: string; to_address: string; first_name: string | null; last_name: string | null }>(
-      `select m.id, m.to_address, c.first_name, c.last_name from messages m join contacts c on c.id = m.contact_id
+    const skippedIds = new Set([...gated.rows.map((x) => x.id), ...lost]);
+    const todo = await db.query<{ id: string; to_address: string; first_name: string | null; last_name: string | null; template_id: string }>(
+      `select m.id, m.to_address, c.first_name, c.last_name, m.template_id from messages m join contacts c on c.id = m.contact_id
         where m.id = any($1::uuid[]) and m.status = 'sending'`,
       [ids.filter((x) => !skippedIds.has(x))],
     );
     const shop = await db.query<{ name: string }>(`select name from workspaces where id = $1`, [workspaceId]);
     // One short link per message for a tracked-link button (reused if the message is retried).
     const links = new Map<string, string>();
-    if (usesTrackedLink(tpl.approved.draft) && run.link_url && todo.rows.length) {
-      const todoIds = todo.rows.map((m) => m.id);
+    const linked = todo.rows.filter((m) => usesTrackedLink(tpls.get(m.template_id)!.draft));
+    if (run.link_url && linked.length) {
+      const todoIds = linked.map((m) => m.id);
       const have = await db.query<{ message_id: string; code: string }>(
         `select message_id, code from short_links where message_id = any($1::uuid[])`,
         [todoIds],
@@ -1045,7 +1629,7 @@ export async function sendRunBatch(
         for (const f of fresh) links.set(f.id, f.code);
       }
     }
-    return { ids, todo: todo.rows, skipped: skippedIds.size, tpl: tpl.approved, provider: run.provider, campaignId: run.campaign_id, shopName: shop.rows[0]?.name ?? '', links };
+    return { ids, todo: todo.rows, skipped: skippedIds.size, tpls, provider: run.provider, campaignId: run.campaign_id, shopName: shop.rows[0]?.name ?? '', links };
   });
 
   if ('stop' in claim) return { state: 'stopped', ...empty };
@@ -1053,7 +1637,8 @@ export async function sendRunBatch(
 
   const outcomes: Array<{ id: string; out: SendOutcome }> = [];
   for (const m of claim.todo) {
-    const { components, missing } = buildSendComponents(claim.tpl.draft, {
+    const t = claim.tpls.get(m.template_id)!;
+    const { components, missing } = buildSendComponents(t.draft, {
       firstName: m.first_name,
       fullName: [m.first_name, m.last_name].filter(Boolean).join(' '),
       shopName: 'shopName' in claim ? claim.shopName : '',
@@ -1066,7 +1651,7 @@ export async function sendRunBatch(
     try {
       outcomes.push({
         id: m.id,
-        out: await send(claim.provider, { messageId: m.id, to: m.to_address, templateName: claim.tpl.name, language: claim.tpl.language, components, category: claim.tpl.category }),
+        out: await send(claim.provider, { messageId: m.id, to: m.to_address, templateName: t.name, language: t.language, components, category: t.category }),
       });
     } catch (err) {
       outcomes.push({ id: m.id, out: { ok: false, errorKind: 'unknown', errorCode: String((err as Error)?.message ?? err).slice(0, 60) } });
@@ -1129,9 +1714,7 @@ async function recordBatch(
     const base = { sent, failed, skipped: claim.skipped, remaining, provider: claim.provider, campaignId: claim.campaignId, sentIds };
     if (remaining === 0) {
       const done = await db.query(`update campaign_runs set status = 'completed', finished_at = now() where id = $1 and status = 'sending'`, [runId]);
-      if (done.rowCount) {
-        await db.query(`update campaigns set status = 'completed', updated_at = now() where id = $1 and status = 'running'`, [claim.campaignId]);
-      }
+      if (done.rowCount) await afterRunFinished(db, claim.campaignId);
       return { state: 'done', ...base };
     }
     if (retryAfter) return { state: 'deferred', ...base, deferUntil: new Date(Date.now() + retryAfter) };
@@ -1411,5 +1994,21 @@ export async function createFollowUpCampaign(
     const id = r.rows[0]!.id;
     await audit(db, actor, 'campaign.created', id, { name: `Follow-up: ${c.name}`, follow_up_of: campaignId, rule, members });
     return { campaignId: id, segmentId, members };
+  });
+}
+
+/** Point a draft at a segment, e.g. the list just made from an uploaded file. */
+export async function setCampaignSegment(pool: Pool, actor: Actor, campaignId: string, segmentId: string): Promise<{ name: string }> {
+  assertCan(actor.role, 'campaigns.write');
+  if (!isUuid(campaignId) || !isUuid(segmentId)) throw new CampaignError('not_found', 'Campaign not found.');
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const r = await db.query<{ name: string }>(
+      `update campaigns set segment_id = s.id, updated_at = now() from segments s
+        where campaigns.id = $1 and campaigns.status = 'draft' and s.id = $2 and s.archived_at is null
+       returning campaigns.name`,
+      [campaignId, segmentId],
+    );
+    if (!r.rows[0]) throw new CampaignError('locked', 'Only a draft campaign can take a new list.');
+    return r.rows[0];
   });
 }

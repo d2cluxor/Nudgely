@@ -3,8 +3,10 @@
 import { revalidatePath } from 'next/cache';
 import { CONSENT_METHODS, IMPORT_FIELDS, type ImportMapping } from '@nudgely/core/csv';
 import {
+  CampaignError,
   ImportError,
   previewImport,
+  setCampaignSegment,
   runImport,
   type ConsentDeclaration,
   type ImportPreview,
@@ -21,6 +23,10 @@ export interface ImportPayload {
   mapping: ImportMapping;
   declarations: ConsentDeclaration[];
   tag?: string;
+  /** Save the file's contacts as a list with this name. */
+  listName?: string;
+  /** Opened from a draft campaign: the list becomes its audience. */
+  campaignId?: string;
 }
 
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -50,6 +56,8 @@ function toRequest(p: ImportPayload): ImportRequest | string {
     mapping,
     declarations,
     tag: typeof p.tag === 'string' ? p.tag : undefined,
+    listName:
+      typeof p.listName === 'string' && p.listName.trim() ? p.listName.slice(0, 100) : undefined,
   };
 }
 
@@ -85,19 +93,31 @@ export async function previewImportAction(
 export async function runImportAction(
   slug: string,
   payload: ImportPayload,
-): Promise<{ error?: string; result?: ImportResult }> {
+): Promise<{
+  error?: string;
+  result?: ImportResult;
+  campaign?: { id: string; name: string; error?: string };
+}> {
   const { user, membership } = await requireMembership(slug);
   const req = toRequest(payload);
   if (typeof req === 'string') return { error: req };
+  const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
   try {
-    const result = await runImport(
-      appPool(),
-      identityHasher(),
-      { workspaceId: membership.workspaceId, userId: user.id, role: membership.role },
-      req,
-    );
+    const result = await runImport(appPool(), identityHasher(), actor, req);
     revalidatePath(`/w/${slug}/audience`);
     revalidatePath(`/w/${slug}/audience/import`);
+    const campaignId = typeof payload.campaignId === 'string' ? payload.campaignId : '';
+    if (campaignId && result.segmentId) {
+      try {
+        const c = await setCampaignSegment(appPool(), actor, campaignId, result.segmentId);
+        revalidatePath(`/w/${slug}/campaigns/${campaignId}`);
+        return { result, campaign: { id: campaignId, name: c.name } };
+      } catch (err) {
+        if (err instanceof CampaignError)
+          return { result, campaign: { id: campaignId, name: '', error: err.message } };
+        throw err;
+      }
+    }
     return { result };
   } catch (err) {
     const msg = friendly(err);

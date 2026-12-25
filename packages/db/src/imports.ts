@@ -59,6 +59,8 @@ export interface ImportRequest {
   declarations: ConsentDeclaration[];
   /** Extra tag added to every imported contact, e.g. "diwali-fair-2026". */
   tag?: string;
+  /** Also save the file's contacts as a list (a static segment) with this name, e.g. to send a campaign to. */
+  listName?: string;
 }
 
 export interface RowIssue {
@@ -275,6 +277,8 @@ export interface ImportResult {
   consentGranted: number;
   consentKeptWithdrawn: number;
   issueCounts: Partial<Record<RowProblem, number>>;
+  /** The list made from the file, when one was asked for. */
+  segmentId?: string;
 }
 
 export async function runImport(pool: Pool, hasher: IdentityHasher, actor: Actor, req: ImportRequest): Promise<ImportResult> {
@@ -395,7 +399,30 @@ export async function runImport(pool: Pool, hasher: IdentityHasher, actor: Actor
       [actor.workspaceId, actor.userId, job, fileName, rows.length, counts.created, counts.updated, counts.skipped, counts.consentGranted, req.declarations.map((d) => d.channel)],
     );
   });
-  return { importId: job, totalRows: rows.length, ...counts, issueCounts };
+  let segmentId: string | undefined;
+  const listName = req.listName?.trim().replace(/\s+/g, ' ').slice(0, 100);
+  if (listName && touched.size) {
+    assertCan(actor.role, 'segments.write');
+    segmentId = await withWorkspace(pool, ctx, async (db) => {
+      const taken = await db.query<{ name: string }>(`select name from segments where name like $1 || '%'`, [listName]);
+      const names = new Set(taken.rows.map((x) => x.name));
+      let name = listName;
+      for (let i = 2; names.has(name); i++) name = `${listName} (${i})`;
+      const seg = await db.query<{ id: string }>(
+        `insert into segments (workspace_id, name, description, kind, definition, created_by, member_count, last_computed_at)
+         values ($1, $2, $3, 'static', '{"op": "and", "rules": []}', $4, $5, now()) returning id`,
+        [actor.workspaceId, name, `The ${touched.size} contacts in ${fileName}, imported ${new Date().toISOString().slice(0, 10)}.`, actor.userId, touched.size],
+      );
+      const id = seg.rows[0]!.id;
+      await db.query(`insert into segment_members (workspace_id, segment_id, contact_id) select $1, $2, unnest($3::uuid[]) on conflict do nothing`, [
+        actor.workspaceId,
+        id,
+        [...touched],
+      ]);
+      return id;
+    });
+  }
+  return { importId: job, totalRows: rows.length, ...counts, issueCounts, ...(segmentId ? { segmentId } : {}) };
 }
 
 // ---------------------------------------------------------------------------

@@ -15,6 +15,10 @@ import {
   type WhatsAppSendAccount,
   activeCampaignRuns,
   campaignRunChannel,
+  campaignsAwaitingAbWinner,
+  decideAbWinner,
+  dueDripSteps,
+  startDripStep,
   dueCampaigns,
   sendEmailRunBatch,
   recordMessageStatus,
@@ -264,7 +268,31 @@ export const campaignsDueSweep: ScheduleDef = {
     for (const d of due) enqueue(campaignStart, d);
     const runs = await activeCampaignRuns(pool, 200);
     for (const r of runs) enqueue(campaignSend, r);
-    if (due.length || runs.length)
-      log('info', 'campaigns swept', { due: due.length, runs: runs.length });
+    // A/B tests whose wait is over: pick the winner and send it to everyone else.
+    let winners = 0;
+    for (const t of await campaignsAwaitingAbWinner(pool, 50)) {
+      try {
+        const w = await decideAbWinner(pool, t.workspaceId, t.campaignId);
+        if (!w) continue;
+        winners++;
+        if (w.runId) enqueue(campaignSend, { workspaceId: t.workspaceId, runId: w.runId });
+      } catch (err) {
+        log('error', 'A/B winner failed', { ...t, error: String((err as Error)?.message ?? err) });
+      }
+    }
+    // Follow-up messages that are due become campaigns of their own.
+    let followUps = 0;
+    for (const d of await dueDripSteps(pool, 50)) {
+      try {
+        const child = await startDripStep(pool, d.workspaceId, d.campaignId, d.step);
+        if (!child) continue;
+        followUps++;
+        enqueue(campaignStart, { workspaceId: d.workspaceId, campaignId: child });
+      } catch (err) {
+        log('error', 'follow-up failed', { ...d, error: String((err as Error)?.message ?? err) });
+      }
+    }
+    if (due.length || runs.length || winners || followUps)
+      log('info', 'campaigns swept', { due: due.length, runs: runs.length, winners, followUps });
   },
 };

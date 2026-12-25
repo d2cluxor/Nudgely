@@ -61,8 +61,11 @@ export function ImportWizard({
   notices = {},
   preview: previewAction,
   run: runAction,
+  campaign = null,
 }: {
   slug: string;
+  /** Opened from a draft campaign ("Upload a list"): the file becomes its audience. */
+  campaign?: { id: string; name: string } | null;
   canDeclareConsent: boolean;
   /** Published marketing notices by channel, to prefill "What were they told?". */
   notices?: Partial<Record<'whatsapp' | 'email', { version: number; text: string }>>;
@@ -78,6 +81,8 @@ export function ImportWizard({
   } | null>(null);
   const [mapping, setMapping] = useState<ImportMapping>({});
   const [tag, setTag] = useState('');
+  const [listName, setListName] = useState('');
+  const [linked, setLinked] = useState<{ id: string; name: string; error?: string } | null>(null);
   const [decls, setDecls] = useState<Record<'whatsapp' | 'email', Decl>>({
     whatsapp: { ...emptyDecl, noticeText: notices.whatsapp?.text ?? '' },
     email: { ...emptyDecl, noticeText: notices.email?.text ?? '' },
@@ -111,6 +116,7 @@ export function ImportWizard({
         sample: parsed.rows.slice(0, 3),
         rows: parsed.rows.length,
       });
+      if (campaign) setListName(f.name.replace(/\.[^.]+$/, '').slice(0, 100));
       setMapping(guessMapping(parsed.headers));
     } catch (err) {
       setError(
@@ -127,6 +133,8 @@ export function ImportWizard({
       csvText: file!.text,
       mapping,
       tag,
+      listName: listName.trim() || undefined,
+      campaignId: campaign?.id,
       declarations: CHANNELS.filter((c) => decls[c.id].on).map((c) => ({
         channel: c.id,
         method: decls[c.id].method as ConsentMethod,
@@ -162,8 +170,23 @@ export function ImportWizard({
           {result.consentKeptWithdrawn ? (
             <li>{fmt(result.consentKeptWithdrawn)} had opted out before and stay opted out.</li>
           ) : null}
+          {result.segmentId ? (
+            <li data-testid="import-list-saved">
+              Saved as the list “{listName.trim()}”
+              {linked && !linked.error ? <>, now the audience of “{linked.name}”</> : null}.
+            </li>
+          ) : null}
+          {linked?.error ? <li className="text-danger">{linked.error}</li> : null}
         </ul>
         <div className="mt-4 flex flex-wrap gap-3">
+          {campaign ? (
+            <Link
+              href={`/w/${slug}/campaigns/${campaign.id}`}
+              className="inline-flex min-h-11 items-center rounded-md bg-primary px-4 font-semibold text-primary-fg hover:bg-primary-hover"
+            >
+              Back to the campaign
+            </Link>
+          ) : null}
           <Link
             href={`/w/${slug}/audience`}
             className="inline-flex min-h-11 items-center rounded-md bg-primary px-4 font-semibold text-primary-fg hover:bg-primary-hover"
@@ -185,6 +208,8 @@ export function ImportWizard({
               setFile(null);
               setDecls({ whatsapp: emptyDecl, email: emptyDecl });
               setTag('');
+              setListName('');
+              setLinked(null);
             }}
             className="min-h-11 rounded-md px-4 font-medium text-primary hover:bg-surface-2"
           >
@@ -294,6 +319,28 @@ export function ImportWizard({
                   placeholder="e.g. diwali-fair-2026"
                   className={input}
                 />
+              </div>
+              <div>
+                <label htmlFor="import-list" className="block text-sm font-medium">
+                  {campaign
+                    ? `List name (becomes the audience of “${campaign.name}”)`
+                    : 'Save as a list (optional)'}
+                </label>
+                <input
+                  id="import-list"
+                  value={listName}
+                  maxLength={100}
+                  required={!!campaign}
+                  onChange={(e) => {
+                    touch();
+                    setListName(e.currentTarget.value);
+                  }}
+                  placeholder="e.g. Diwali fair visitors"
+                  className={input}
+                />
+                <p className="mt-1 text-xs text-fg-muted">
+                  A list keeps exactly the people in this file, so you can send them a campaign.
+                </p>
               </div>
             </div>
           </section>
@@ -507,7 +554,10 @@ export function ImportWizard({
                     start(async () => {
                       const r = await runAction(payload());
                       if (r.error) setError(r.error);
-                      else setResult(r.result ?? null);
+                      else {
+                        setLinked(r.campaign ?? null);
+                        setResult(r.result ?? null);
+                      }
                     })
                   }
                   className="min-h-11 rounded-md bg-primary px-4 font-semibold text-primary-fg hover:bg-primary-hover disabled:opacity-60"

@@ -18,7 +18,8 @@
     "./shopify": "./src/shopify.ts",
     "./journeys": "./src/journeys.ts",
     "./ai": "./src/ai.ts",
-    "./alerts": "./src/alerts.ts"
+    "./alerts": "./src/alerts.ts",
+    "./campaign-plans": "./src/campaign-plans.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

@@ -9,6 +9,7 @@ export * from './templates';
 export * from './segments';
 export * from './rfm';
 export * from './campaigns';
+export * from './campaign-plans';
 export * from './links';
 export * from './replies';
 export * from './shopify';

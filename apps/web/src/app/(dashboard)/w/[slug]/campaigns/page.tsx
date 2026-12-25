@@ -19,6 +19,13 @@ const timeFmt = new Intl.DateTimeFormat('en-IN', {
   timeZone: 'Asia/Kolkata',
 });
 
+const PLAN_LABELS = {
+  repeat: 'Repeats',
+  ab: 'A/B test',
+  drip: 'With follow-ups',
+  follow_up: 'Follow-up',
+} as const;
+
 export default async function CampaignsPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
   const { user, membership } = await requireMembership(slug);
@@ -97,6 +104,14 @@ export default async function CampaignsPage({ params }: { params: Promise<{ slug
                     >
                       {c.name}
                     </Link>
+                    {c.plan ? (
+                      <span
+                        className="ml-2 rounded bg-surface-2 px-1.5 py-0.5 text-xs text-fg-muted"
+                        data-testid="campaign-plan"
+                      >
+                        {PLAN_LABELS[c.plan]}
+                      </span>
+                    ) : null}
                     {c.templateName ? (
                       <p className="text-xs text-fg-muted">
                         {c.channel === 'email' ? 'Email · ' : ''}

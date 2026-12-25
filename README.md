@@ -778,6 +778,17 @@ Settings → **Get subscribers** (also linked from Audience).
 - Menu messages and answers are customer-care replies inside the 24-hour window (free up to 1,000 a month per number).
 - Under the hood: `@nudgely/core` `interactive.ts` builds reply-button, list and link-button messages with WhatsApp's length limits; a queued service message with `rendered.interactive` is sent as an interactive message by the worker. Journeys and the AI assistant still send plain text; buttons there come later.
 
+## A/B tests, repeating campaigns, follow-ups and uploaded lists
+
+Open a draft campaign (Campaigns → a draft). Pick one of these; a campaign can repeat, run an A/B test **or** have follow-ups, one at a time.
+
+- **A/B test (WhatsApp).** Under _Extras_ pick _A/B test two templates_, choose version B, how many people are in the test (10–50%, or everyone split evenly), what wins (more reads, more taps on the link, or more orders) and how long to wait (1–48 hours). The test group is a random share of the people who can be messaged, half A and half B. After the wait the worker picks the winner and sends it to everyone else in the segment; nobody gets both. On the campaign page you can see both versions' numbers and send either one to everyone else straight away. A tie goes to the better read rate, then to version A. Small tests can be won by chance.
+- **Repeat on a schedule (WhatsApp and email).** Under _When_ pick _Repeat on a schedule_: every day, chosen weekdays or one day of the month (1–28), at a time in the store's time zone, until an optional end date. Each send goes to the segment as it is at that time, with the usual consent, opt-out, quiet-hour and message-limit checks. Tick _Send each person only once_ to send only to people this campaign has not reached yet (useful for "welcome to the VIP list"). The page shows the next send and every send so far; _Unschedule_ stops it.
+- **Follow-up messages (WhatsApp).** Under _Extras_ pick _Follow-up messages_ and add up to three steps: how many days after the first message (1–30, increasing), which template, and who gets it (everyone who got it, or only those who did not read it, did not tap the link, or have not ordered since). When a step is due the worker makes it a campaign of its own (named "… · follow-up 1") with a snapshot list of those people, and sends it through the same checks.
+- **Send to a CSV.** In the campaign editor click _upload a list (CSV)_ under the segment. The import page opens with a list name filled in from the file; after the import (with the usual consent declaration) the list is that campaign's audience and _Back to the campaign_ takes you back. On the normal import page you can also fill _Save as a list_ to keep the file's contacts as a list for later.
+
+The minute campaign sweep in the worker also picks A/B winners and starts due follow-ups. Migration `060_campaign_plans.sql` adds the columns and two worker lookups (`app.campaigns_awaiting_ab_winner`, `app.due_drip_steps`).
+
 ## Back in stock, price drop, birthday and custom event journeys
 
 - **Back in stock / Price drop.** When a Shopify product update shows a variant going from sold

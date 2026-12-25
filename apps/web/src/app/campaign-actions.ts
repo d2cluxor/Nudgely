@@ -7,6 +7,7 @@ import {
   ChannelError,
   addSandboxWhatsApp,
   changeCampaignState,
+  chooseAbWinner,
   createCampaign,
   deleteCampaign,
   createFollowUpCampaign,
@@ -14,7 +15,9 @@ import {
   type FollowUpRule,
   scheduleCampaign,
   updateCampaign,
+  type CampaignInput,
 } from '@nudgely/db';
+import type { AbMetric, DripRule, RecurrenceFreq } from '@nudgely/core/campaign-plans';
 import { appPool } from '@/lib/db';
 import { requireMembership, verificationBlock } from '@/lib/session';
 import { sandboxChannelEnabled } from '@/lib/flags';
@@ -82,7 +85,8 @@ export async function saveCampaignAction(
     name: String(form.get('name') ?? ''),
     segmentId: String(form.get('segmentId') ?? ''),
     templateId: String(form.get('templateId') ?? ''),
-    sendAt: form.get('sendAt') === 'later' ? 'later' : 'now',
+    sendAt:
+      form.get('sendAt') === 'later' ? 'later' : form.get('sendAt') === 'repeat' ? 'repeat' : 'now',
     scheduledAt: String(form.get('scheduledAt') ?? ''),
     quietHoursOverride: form.get('quietHoursOverride') === 'on' ? 'on' : '',
     linkUrl: String(form.get('linkUrl') ?? '').trim(),
@@ -91,20 +95,83 @@ export async function saveCampaignAction(
   const scheduledAt = values.sendAt === 'later' ? istLocalToIso(values.scheduledAt) : null;
   if (values.sendAt === 'later' && !scheduledAt)
     return { error: 'Choose a date and time to send.', values };
+  const input: CampaignInput = {
+    name: values.name,
+    segmentId: values.segmentId || null,
+    templateId: values.templateId || null,
+    sendAt: values.sendAt as CampaignInput['sendAt'],
+    scheduledAt,
+    quietHoursOverride: values.quietHoursOverride === 'on',
+    linkUrl: values.linkUrl || null,
+    emailTemplateId: values.emailTemplateId || null,
+    ...planFromForm(form, values.sendAt === 'repeat'),
+  };
   try {
-    await updateCampaign(appPool(), actor, id, {
-      name: values.name,
-      segmentId: values.segmentId || null,
-      templateId: values.templateId || null,
-      sendAt: values.sendAt as 'now' | 'later',
-      scheduledAt,
-      quietHoursOverride: values.quietHoursOverride === 'on',
-      linkUrl: values.linkUrl || null,
-      emailTemplateId: values.emailTemplateId || null,
-    });
+    await updateCampaign(appPool(), actor, id, input);
   } catch (err) {
     const msg = friendly(err);
     if (msg) return { error: msg, values };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/campaigns`);
+  revalidatePath(`/w/${slug}/campaigns/${id}`);
+  return { ok: true };
+}
+
+/** Repeat schedule, A/B test and follow-ups from the editor (checked again in updateCampaign). */
+function planFromForm(
+  form: FormData,
+  repeat: boolean,
+): Pick<CampaignInput, 'recurrence' | 'oncePerContact' | 'ab' | 'dripSteps'> {
+  const str = (k: string) => String(form.get(k) ?? '');
+  const int = (k: string) => Number.parseInt(str(k), 10);
+  const plan = str('plan');
+  return {
+    recurrence: repeat
+      ? {
+          freq: str('recFreq') as RecurrenceFreq,
+          time: str('recTime'),
+          days: form.getAll('recDays').map((d) => Number(d)),
+          monthDay: int('recMonthDay') || 1,
+          until: str('recUntil') || null,
+        }
+      : null,
+    oncePerContact: repeat && form.get('oncePerContact') === 'on',
+    ab:
+      !repeat && plan === 'ab'
+        ? {
+            variantTemplateId: str('abTemplateId') || null,
+            percent: int('abPercent'),
+            metric: str('abMetric') as AbMetric,
+            waitHours: int('abWaitHours'),
+          }
+        : null,
+    dripSteps:
+      !repeat && plan === 'drip'
+        ? Array.from({ length: Math.min(int('dripCount') || 0, 3) }, (_, i) => ({
+            delayDays: int(`dripDelay${i}`),
+            templateId: str(`dripTemplate${i}`),
+            rule: str(`dripRule${i}`) as DripRule,
+          }))
+        : [],
+  };
+}
+
+/** Send the chosen A/B version to everyone else now, without waiting. */
+export async function chooseAbWinnerAction(
+  slug: string,
+  id: string,
+  winner: 'a' | 'b',
+  _prev: FormState,
+): Promise<FormState> {
+  const blocked = await verificationBlock(slug);
+  if (blocked) return { error: blocked };
+  const actor = await actorFor(slug);
+  try {
+    await chooseAbWinner(appPool(), actor, id, winner);
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg };
     throw err;
   }
   revalidatePath(`/w/${slug}/campaigns`);

@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { can } from '@nudgely/core';
-import { listImports, liveNotices } from '@nudgely/db';
+import { getCampaign, listImports, liveNotices } from '@nudgely/db';
 import { previewImportAction, runImportAction } from '@/app/import-actions';
 import { AudienceTabs } from '@/components/audience-tabs';
 import { ImportWizard } from '@/components/import-wizard';
@@ -17,8 +17,15 @@ const timeFmt = new Intl.DateTimeFormat('en-IN', {
   timeZone: 'Asia/Kolkata',
 });
 
-export default async function ImportPage({ params }: { params: Promise<{ slug: string }> }) {
+export default async function ImportPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ slug: string }>;
+  searchParams: Promise<{ campaign?: string }>;
+}) {
   const { slug } = await params;
+  const { campaign: campaignId } = await searchParams;
   const { user, membership } = await requireMembership(slug);
   if (!can(membership.role, 'contacts.import')) notFound();
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
@@ -26,6 +33,11 @@ export default async function ImportPage({ params }: { params: Promise<{ slug: s
     listImports(appPool(), actor),
     liveNotices(appPool(), actor),
   ]);
+  // "Upload a list" from a draft campaign: the file becomes that campaign's audience.
+  const draft = campaignId
+    ? await getCampaign(appPool(), actor, campaignId).catch(() => null)
+    : null;
+  const campaign = draft && draft.status === 'draft' ? { id: draft.id, name: draft.name } : null;
 
   return (
     <>
@@ -41,6 +53,7 @@ export default async function ImportPage({ params }: { params: Promise<{ slug: s
           }}
           preview={previewImportAction.bind(null, slug)}
           run={runImportAction.bind(null, slug)}
+          campaign={campaign}
         />
         {imports.length ? (
           <section aria-labelledby="history-title">
