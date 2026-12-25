@@ -9,9 +9,11 @@ import {
   Smile,
   StickyNote,
   X,
+  ShoppingBag,
 } from 'lucide-react';
 import { startTransition, useActionState, useEffect, useRef, useState } from 'react';
 import type { FormState } from '@/app/actions';
+import { ProductPicker, type ProductActions } from './product-picker';
 
 const QUICK = ['🙏', '😊', '👍', '🎉', '🚚', '✅'];
 /** WhatsApp's limits for what the inbox sends (the server checks the bytes again). */
@@ -49,7 +51,10 @@ export function WaComposer({
   noteAction,
   savedReplies = [],
   firstName,
+  products,
 }: {
+  /** Catalog products (search + send); shows the shopping-bag button when given. */
+  products?: ProductActions;
   action: (prev: FormState, form: FormData) => Promise<FormState>;
   /** Sends a photo or PDF (field `file`) with an optional caption (`text`). */
   attachAction?: (prev: FormState, form: FormData) => Promise<FormState>;
@@ -74,6 +79,7 @@ export function WaComposer({
   const [mode, setMode] = useState<'reply' | 'note'>('reply');
   const [savedId, setSavedId] = useState<string | null>(null);
   const [picker, setPicker] = useState(false);
+  const [shop, setShop] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -283,6 +289,9 @@ export function WaComposer({
           No saved replies yet. Add them under “Team inbox” below the chats.
         </p>
       ) : null}
+      {shop && products && mode === 'reply' ? (
+        <ProductPicker actions={products} onClose={() => setShop(false)} />
+      ) : null}
       {emoji ? (
         <div className="mb-2 flex gap-1" role="group" aria-label="Add an emoji">
           {QUICK.map((e) => (
@@ -326,6 +335,17 @@ export function WaComposer({
             className="grid size-10 shrink-0 place-items-center rounded-full text-wa-meta hover:bg-black/5"
           >
             <MessageSquareText aria-hidden className="size-5" />
+          </button>
+        ) : null}
+        {products && mode === 'reply' ? (
+          <button
+            type="button"
+            aria-label="Send products"
+            aria-pressed={shop}
+            onClick={() => setShop((v) => !v)}
+            className="grid size-10 shrink-0 place-items-center rounded-full text-wa-meta hover:bg-black/5"
+          >
+            <ShoppingBag aria-hidden className="size-5" />
           </button>
         ) : null}
         {attachAction && mode === 'reply' ? (

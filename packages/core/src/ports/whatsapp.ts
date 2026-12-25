@@ -1,3 +1,4 @@
+import type { CatalogProduct } from '../catalog';
 import type { AdapterContext, NormalizedEvent, SendResult } from './common';
 
 export interface WhatsAppTemplateInput {
@@ -97,6 +98,23 @@ export interface WhatsAppProvider {
     opts: { maxBytes: number },
   ): Promise<{ bytes: Uint8Array; mime: string | null }>;
   markRead(ctx: AdapterContext, providerMessageId: string): Promise<void>;
+
+  // catalog (needs the catalog_management permission on the Meta app) [EXT-VERIFY]
+  /** Catalogs connected to the WhatsApp Business Account. */
+  listCatalogs(ctx: AdapterContext): Promise<Array<{ id: string; name: string }>>;
+  /** Connect a catalog the business owns to the WhatsApp Business Account. */
+  connectCatalog(ctx: AdapterContext, catalogId: string): Promise<void>;
+  /** Cart on/off and catalog shown on the business profile, for the phone number. */
+  setCommerceSettings(
+    ctx: AdapterContext,
+    s: { cartEnabled: boolean; catalogVisible: boolean },
+  ): Promise<void>;
+  /** One page of products (only those Meta approved). */
+  listCatalogProducts(
+    ctx: AdapterContext,
+    catalogId: string,
+    after?: string,
+  ): Promise<{ items: CatalogProduct[]; next?: string }>;
 
   // webhooks
   verifyWebhook(rawBody: Uint8Array, headers: Headers, appSecret: string): boolean;

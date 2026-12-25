@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { CatalogProduct } from '@nudgely/core';
 import {
   ProviderError,
   type AdapterContext,
@@ -35,6 +36,27 @@ export function whatsAppProviderFor(
   if (provider === 'sandbox') return sandbox;
   if (provider === 'meta_cloud') return metaProvider();
   throw new ProviderError('provider_unavailable', false, `adapter_missing:${provider}`);
+}
+
+/**
+ * Every approved product of a catalog, page by page (100 a page, up to `maxPages`).
+ * `complete` is false when it stopped early, so the caller keeps products it did not see.
+ */
+export async function fetchCatalogProducts(
+  provider: WhatsAppProvider,
+  ctx: AdapterContext,
+  catalogId: string,
+  maxPages = 50,
+): Promise<{ items: CatalogProduct[]; complete: boolean }> {
+  const items: CatalogProduct[] = [];
+  let after: string | undefined;
+  for (let page = 0; page < maxPages; page++) {
+    const r = await provider.listCatalogProducts(ctx, catalogId, after);
+    items.push(...r.items);
+    if (!r.next) return { items, complete: true };
+    after = r.next;
+  }
+  return { items, complete: false };
 }
 
 export function isSandbox(provider: string): boolean {

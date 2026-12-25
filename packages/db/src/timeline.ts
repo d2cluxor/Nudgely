@@ -1,4 +1,4 @@
-import { assertCan, can, parseInteractive, type WorkspaceRole } from '@nudgely/core';
+import { assertCan, can, cartTotal, formatMoney, interactivePreview, parseInteractive, type CartItem, type WorkspaceRole } from '@nudgely/core';
 import { exitLabel, skipLabel } from './journeys';
 import { MEDIA_JSON, mediaRefFrom, type MediaRef } from './media';
 import { withWorkspace, type Pool } from './with-workspace';
@@ -47,6 +47,8 @@ export type TimelineItem =
       ad?: { id: string; headline: string | null } | null;
       /** A photo, video, voice note, sticker or document they sent (shown only with contacts.read_pii). */
       media: MediaRef | null;
+      /** A cart sent from the WhatsApp catalog (shown only with contacts.read_pii). */
+      cart?: CartView | null;
     }
   | { kind: 'journey_started'; id: string; at: Date; journeyId: string; journey: string }
   | { kind: 'journey_ended'; id: string; at: Date; journeyId: string; journey: string; status: string; reason: string }
@@ -54,6 +56,39 @@ export type TimelineItem =
   | { kind: 'order'; id: string; at: Date; number: string | null; total: string; currency: string; payment: string; codStatus: string; test: boolean; cancelled: boolean }
   /** Team inbox: an internal note (never sent to the customer). */
   | { kind: 'note'; id: string; at: Date; body: string; authorId: string | null; author: string };
+
+export interface CartView {
+  items: Array<{ retailerId: string; name: string | null; quantity: number; price: string | null; lineTotal: string | null }>;
+  count: number;
+  total: string | null;
+  note: string | null;
+}
+
+/** Cart lines from inbound_messages.payload.order, with names from the synced catalog. */
+function cartFrom(raw: unknown, names: Map<string, string>): CartView | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as { items?: unknown; text?: unknown };
+  if (!Array.isArray(o.items)) return null;
+  const items: CartItem[] = (o.items as Array<Record<string, unknown>>).map((i) => ({
+    retailerId: String(i.retailer_id ?? ''),
+    quantity: Number(i.quantity) || 0,
+    itemPrice: typeof i.item_price === 'number' ? i.item_price : null,
+    currency: typeof i.currency === 'string' ? i.currency : null,
+  }));
+  const t = cartTotal(items);
+  return {
+    items: items.map((i) => ({
+      retailerId: i.retailerId,
+      name: names.get(i.retailerId) ?? null,
+      quantity: i.quantity,
+      price: i.itemPrice !== null ? formatMoney(i.itemPrice, i.currency) : null,
+      lineTotal: i.itemPrice !== null ? formatMoney(i.itemPrice * i.quantity, i.currency) : null,
+    })),
+    count: t.count,
+    total: t.total !== null ? formatMoney(t.total, t.currency) : null,
+    note: typeof o.text === 'string' ? o.text : null,
+  };
+}
 
 export interface Timeline {
   items: TimelineItem[];
@@ -165,12 +200,37 @@ export async function contactTimeline(
       ),
     ]);
 
+    // Names for products in carts (from the synced catalog; the cart itself carries only ids).
+    const cartIds = [...new Set(received.rows.flatMap((x) => {
+      const o = x.payload.order as { items?: Array<{ retailer_id?: unknown }> } | undefined;
+      return Array.isArray(o?.items) ? o.items.map((i) => String(i.retailer_id ?? '')) : [];
+    }))].filter(Boolean);
+    const productNames = new Map<string, string>();
+    if (pii && cartIds.length) {
+      const pn = await db.query<{ retailer_id: string; name: string }>(
+        `select distinct on (retailer_id) retailer_id, name from catalog_products where retailer_id = any($1::text[]) order by retailer_id, synced_at desc`,
+        [cartIds],
+      );
+      for (const x of pn.rows) productNames.set(x.retailer_id, x.name);
+    }
     const items: TimelineItem[] = [
       ...sent.rows.map((m): TimelineItem => {
         const auto = m.idempotency_key?.startsWith('auto:') ?? false;
         // Buttons, lists and link buttons show as their text with the choices under it.
         const im = parseInteractive(m.rendered.interactive);
-        const imButtons = !im ? null : im.kind === 'buttons' ? im.buttons.map((b) => b.title) : im.kind === 'list' ? [`☰ ${im.button}`] : [im.displayText];
+        const imButtons = !im
+          ? null
+          : im.kind === 'buttons'
+            ? im.buttons.map((b) => b.title)
+            : im.kind === 'list'
+              ? [`☰ ${im.button}`]
+              : im.kind === 'cta_url'
+                ? [im.displayText]
+                : im.kind === 'product'
+                  ? ['🛍️ View product']
+                  : im.kind === 'product_list'
+                    ? ['🛍️ View items']
+                    : ['🛍️ View catalog'];
         const session = !m.template;
         const problem =
           m.status === 'failed'
@@ -187,7 +247,7 @@ export async function contactTimeline(
           channel: m.channel,
           status: m.status,
           template: m.template,
-          text: im ? im.body : m.media ? ((m.rendered.caption as string | undefined) || null) : session ? ((m.rendered.text as string | undefined) ?? null) : renderedBody(m.components, m.rendered),
+          text: im ? (im.kind === 'product' || im.kind === 'product_list' || im.kind === 'catalog' ? interactivePreview(im) : im.body) : m.media ? ((m.rendered.caption as string | undefined) || null) : session ? ((m.rendered.text as string | undefined) ?? null) : renderedBody(m.components, m.rendered),
           buttons:
             imButtons ??
             (Array.isArray(m.rendered.buttons) ? (m.rendered.buttons as Array<{ text?: string }>).map((b) => String(b.text ?? '')).filter(Boolean) : []),
@@ -212,6 +272,7 @@ export async function contactTimeline(
         };
       }),
       ...received.rows.map((r): TimelineItem => {
+        const cart = pii && r.payload.order ? cartFrom(r.payload.order, productNames) : null;
         const button = (r.payload.button_payload as string | undefined) ?? null;
         const isButton = r.intent === 'button_reply' || r.intent === 'quick_reply';
         const keyword = (r.payload.keyword as string | undefined) ?? null;
@@ -224,6 +285,7 @@ export async function contactTimeline(
           text: typed ? (pii ? r.body : null) : (r.body ?? button),
           hidden: typed && !pii && (Boolean(r.body) || r.media != null),
           media: pii ? mediaRefFrom(r.media) : null,
+          ...(cart ? { cart } : {}),
           button: isButton ? (r.body ?? button) : null,
           keyword,
           journey: r.payload.journey_enrollment_id

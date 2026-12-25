@@ -222,6 +222,27 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
 - Templates with an image header saved before this change have no file: they show "Upload the
   image" and cannot be sent until one is added. Meta would have refused them anyway.
 
+## Catalog and product messages
+
+Connect a Meta catalog (Commerce Manager, or Shopify's Facebook & Instagram channel) to a
+WhatsApp number in **Settings → Channels → Product catalog**. "Find my catalogs" lists the ones
+already on the WhatsApp Business Account. Pick one or type its id; Nudgely connects it if
+needed, sets the cart and profile options, and copies the approved products. The worker
+refreshes every linked catalog every 6 hours (`catalog-sync-sweep`), and "Sync now" runs it at
+once.
+
+In the inbox, the shopping-bag button opens **Send products**. Search by name or SKU and pick
+products: one sends a product card, 2–30 send a product list with a heading, and "Send whole
+catalog" sends the catalog button. These are session messages, so they only go inside the
+24-hour window, like any reply.
+
+When a customer sends a cart, the chat shows each item, its quantity and price, the total and
+their note. Outbound webhooks get an `inbound.order` event with the items and total. The AI
+assistant does not answer carts; your team or a flow does.
+
+Your Meta app needs the `catalog_management` permission (plus `whatsapp_business_management`),
+and the catalog must belong to the same business.
+
 ## Segment notes
 
 - Audience → Segments → rules on consent, tags, source, city, phone/email present, signup date,

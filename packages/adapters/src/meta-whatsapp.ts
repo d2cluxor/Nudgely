@@ -1,4 +1,6 @@
 import {
+  parseMetaProduct,
+  type CatalogProduct,
   templateMediaIds,
   toSubmissionComponents,
   META_GRAPH_VERSION_DEFAULT,
@@ -614,6 +616,59 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
       status: 'read',
       message_id: providerMessageId,
     });
+  }
+
+  // -- catalog ------------------------------------------------------------------------------
+
+  async listCatalogs(ctx: AdapterContext): Promise<Array<{ id: string; name: string }>> {
+    const r = await this.#call(ctx, 'GET', `/${this.#waba(ctx)}/product_catalogs?fields=id,name`);
+    const data = Array.isArray(r.data) ? (r.data as Json[]) : [];
+    return data.flatMap((c) =>
+      typeof c.id === 'string' && /^\d{1,30}$/.test(c.id)
+        ? [{ id: c.id, name: typeof c.name === 'string' ? c.name.slice(0, 200) : c.id }]
+        : [],
+    );
+  }
+
+  async connectCatalog(ctx: AdapterContext, catalogId: string): Promise<void> {
+    if (!/^\d{1,30}$/.test(catalogId))
+      throw new ProviderError('bad_request', false, 'bad_catalog_id');
+    await this.#call(ctx, 'POST', `/${this.#waba(ctx)}/product_catalogs`, {
+      catalog_id: catalogId,
+    });
+  }
+
+  async setCommerceSettings(
+    ctx: AdapterContext,
+    s: { cartEnabled: boolean; catalogVisible: boolean },
+  ): Promise<void> {
+    // Meta takes these as query parameters.
+    const q = new URLSearchParams({
+      is_cart_enabled: String(s.cartEnabled),
+      is_catalog_visible: String(s.catalogVisible),
+    });
+    await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/whatsapp_commerce_settings?${q}`);
+  }
+
+  async listCatalogProducts(
+    ctx: AdapterContext,
+    catalogId: string,
+    after?: string,
+  ): Promise<{ items: CatalogProduct[]; next?: string }> {
+    if (!/^\d{1,30}$/.test(catalogId))
+      throw new ProviderError('bad_request', false, 'bad_catalog_id');
+    const q = new URLSearchParams({
+      fields: 'id,retailer_id,name,price,currency,image_url,url,availability',
+      limit: '100',
+      return_only_approved_products: 'true',
+      ...(after ? { after } : {}),
+    });
+    const r = await this.#call(ctx, 'GET', `/${catalogId}/products?${q}`);
+    const data = Array.isArray(r.data) ? r.data : [];
+    const items = data.map(parseMetaProduct).filter((p): p is CatalogProduct => p !== null);
+    const paging = (r.paging ?? {}) as { cursors?: { after?: string }; next?: string };
+    const cursor = paging.next ? paging.cursors?.after : undefined;
+    return { items, ...(cursor ? { next: cursor } : {}) };
   }
 
   // -- webhooks (signature is verified in ingress) ------------------------------------------

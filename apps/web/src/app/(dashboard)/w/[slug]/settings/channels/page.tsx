@@ -23,9 +23,11 @@ import {
 import { resendConfigured } from '@nudgely/adapters';
 import {
   getEmailSettings,
+  listCatalogLinks,
   listChannelAccounts,
   listEmailSenders,
   type ChannelAccount,
+  type CatalogLink,
 } from '@nudgely/db';
 import { addSandboxChannelAction } from '@/app/campaign-actions';
 import {
@@ -37,6 +39,7 @@ import {
   setMarketingRouteAction,
   signupAbandonedAction,
 } from '@/app/channel-actions';
+import { CatalogPanel } from '@/components/catalog-panel';
 import { EmbeddedSignup } from '@/components/embedded-signup';
 import { CheckChannelButton, ConnectWhatsAppForm, CopyField } from '@/components/channel-forms';
 import { EmailChannelSection } from '@/components/email-channel';
@@ -271,10 +274,12 @@ function NumberCard({
   a,
   slug,
   canManage,
+  catalog,
 }: {
   a: ChannelAccount;
   slug: string;
   canManage: boolean;
+  catalog?: CatalogLink | undefined;
 }) {
   const st = STATUS[a.status] ?? STATUS.pending!;
   const q = a.qualityRating ? QUALITY[a.qualityRating.toUpperCase()] : undefined;
@@ -380,6 +385,22 @@ function NumberCard({
       {a.status !== 'disconnected' && a.provider === 'meta_cloud' ? (
         <MarketingApiPanel a={a} slug={slug} canManage={canManage} />
       ) : null}
+      {catalog ? (
+        <CatalogPanel
+          slug={slug}
+          accountId={a.id}
+          canManage={canManage}
+          link={{
+            catalogId: catalog.catalogId,
+            catalogName: catalog.catalogName,
+            cartEnabled: catalog.cartEnabled,
+            catalogVisible: catalog.catalogVisible,
+            syncedAt: catalog.syncedAt?.toISOString() ?? null,
+            syncError: catalog.syncError,
+            products: catalog.products,
+          }}
+        />
+      ) : null}
       {billing !== 'ok' && a.status !== 'disconnected' ? (
         <div
           role="alert"
@@ -444,6 +465,7 @@ export default async function ChannelsPage({
       </>
     );
   const accounts = await listChannelAccounts(appPool(), actor);
+  const catalogs = new Map((await listCatalogLinks(appPool(), actor)).map((c) => [c.accountId, c]));
   const canManage = can(membership.role, 'channels.manage');
   const [emailSenders, emailSettings] = await Promise.all([
     listEmailSenders(appPool(), actor),
@@ -517,7 +539,13 @@ export default async function ChannelsPage({
             {whatsapp.length ? (
               <ul className="space-y-3">
                 {whatsapp.map((a) => (
-                  <NumberCard key={a.id} a={a} slug={slug} canManage={canManage} />
+                  <NumberCard
+                    key={a.id}
+                    a={a}
+                    slug={slug}
+                    canManage={canManage}
+                    catalog={catalogs.get(a.id)}
+                  />
                 ))}
               </ul>
             ) : null}

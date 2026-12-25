@@ -1,3 +1,4 @@
+import { orderSummary, parseWhatsAppOrder } from './catalog';
 import type { AdReferral, NormalizedEvent, ProviderErrorKind } from './ports/common';
 
 /**
@@ -242,6 +243,10 @@ export function parseMetaSlice(slice: unknown): NormalizedEvent[] {
           ...(str(reply?.id) ? { buttonPayload: str(reply?.id) } : {}),
         },
       ];
+    }
+    if (kind === 'order') {
+      const order = parseWhatsAppOrder(m.order);
+      if (order) return [{ ...base, type: 'order', text: orderSummary(order), order }];
     }
     if (
       kind === 'image' ||

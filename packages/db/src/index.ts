@@ -45,4 +45,5 @@ export * from './marketing-messages';
 export * from './ads';
 export * from './team-inbox';
 export * from './template-media';
+export * from './catalog';
 export * from './email';

@@ -18,6 +18,8 @@ import {
   type WorkspaceRole,
   checkOutgoingMedia,
   parseInteractive,
+  cartTotal,
+  type InboundOrder,
 } from '@nudgely/core';
 import type { AdReferral } from '@nudgely/core/ports';
 import { prepareAdContact, recordAdClick } from './ads';
@@ -75,6 +77,8 @@ export interface InboundMessage {
   receivedAt: Date;
   /** A photo, video, voice note, sticker or document, to download later by its media id. */
   media?: { kind: string; id: string; mime?: string | null; filename?: string | null; sha256?: string | null; voice?: boolean } | null;
+  /** A cart sent from the WhatsApp catalog. */
+  order?: InboundOrder | null;
   /** The test number only: a file the simulated customer sent, stored directly. */
   simulatedFile?: { bytes: Uint8Array; name?: string | null } | null;
 }
@@ -116,6 +120,15 @@ async function activeRules(db: Queryable): Promise<KeywordRule[]> {
 }
 
 /** Process one inbound message as actor `system`. Idempotent per provider message id. */
+/** Compact cart for storage (inbound_messages.payload.order and the domain event). */
+function orderPayload(o: InboundOrder) {
+  return {
+    catalog_id: o.catalogId,
+    ...(o.text ? { text: o.text } : {}),
+    items: o.items.map((i) => ({ retailer_id: i.retailerId, quantity: i.quantity, item_price: i.itemPrice, currency: i.currency })),
+  };
+}
+
 export async function processInboundMessage(pool: Pool, workspaceId: string, msg: InboundMessage, opts: InboundOptions = {}): Promise<InboundResult> {
   const phoneOk = msg.from !== null && /^\+[1-9]\d{6,14}$/.test(msg.from);
   const bsuid = msg.bsuid && /^[A-Za-z0-9._:-]{4,128}$/.test(msg.bsuid) ? msg.bsuid : null;
@@ -161,7 +174,8 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
        on conflict (workspace_id, channel_account_id, provider_message_id) do nothing
        returning id`,
       [workspaceId, msg.channelAccountId, contactId, phoneOk ? msg.from : bsuid ? `bsuid:${bsuid}` : null, msg.providerMessageId, msg.type.slice(0, 32), msg.text?.slice(0, 4096) ?? null,
-       { ...(msg.payload ? { button_payload: msg.payload.slice(0, 256) } : {}), ...(cls.matched ? { keyword: cls.matched } : {}) },
+       { ...(msg.payload ? { button_payload: msg.payload.slice(0, 256) } : {}), ...(cls.matched ? { keyword: cls.matched } : {}),
+         ...(msg.order ? { order: orderPayload(msg.order) } : {}) },
        msg.contextProviderMessageId ?? null, cls.intent, msg.receivedAt, mediaFileId],
     );
     const id = ins.rows[0]?.id;
@@ -271,11 +285,13 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
     }
     // Free text no keyword or journey handled: the AI assistant may answer it (if switched on).
     let aiQueued = false;
-    if (contactId && !cls.action && !journey && !menu && !entryPoint?.optedIn && msg.text?.trim() && (cls.intent === 'free_text' || cls.intent === 'other'))
+    // A cart is for the team (or a flow), not a question for the assistant.
+    if (contactId && !msg.order && !cls.action && !journey && !menu && !entryPoint?.optedIn && msg.text?.trim() && (cls.intent === 'free_text' || cls.intent === 'other'))
       aiQueued = await queueAiTask(db, workspaceId, { inboundId: id, contactId, channelAccountId: msg.channelAccountId, receivedAt: msg.receivedAt });
     // For outbound webhooks ("customer replied"): one event per inbound message.
-    const eventType =
-      cls.action === 'optout_marketing' || cls.action === 'optout_all'
+    const eventType = msg.order
+      ? 'inbound.order'
+      : cls.action === 'optout_marketing' || cls.action === 'optout_all'
         ? 'inbound.opt_out'
         : cls.intent === 'button_reply' || cls.intent === 'quick_reply'
           ? 'inbound.button_reply'
@@ -286,7 +302,10 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
       await db.query(
         `insert into domain_events (workspace_id, event_type, aggregate_type, aggregate_id, contact_id, payload)
          values ($1, $2, 'inbound_message', $3, $4, $5)`,
-        [workspaceId, eventType, id, contactId, { intent: cls.intent, journey_enrollment_id: journey?.enrollmentId ?? null }],
+        [workspaceId, eventType, id, contactId, {
+          intent: cls.intent, journey_enrollment_id: journey?.enrollmentId ?? null,
+          ...(msg.order ? { order: { ...orderPayload(msg.order), ...cartTotal(msg.order.items) } } : {}),
+        }],
       );
     // Team inbox: give the chat to its owner or the next available teammate (if switched on).
     // An opt-out keyword alone needs nobody.

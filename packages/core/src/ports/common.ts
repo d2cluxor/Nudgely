@@ -1,3 +1,4 @@
+import type { InboundOrder } from '../catalog';
 // Provider adapter ports (doc 04 §10). Implementations live in packages/adapters/* (not built yet).
 
 /** Lazily decrypted credential. `use` hands the secret to fn and zeroes the buffer afterwards. */
@@ -91,12 +92,14 @@ export type NormalizedEvent =
       /** The name on the customer's WhatsApp profile (used only to name a new contact). */
       profileName?: string;
       occurredAt: Date;
-      type: 'text' | 'button' | 'interactive' | 'media' | 'other';
+      type: 'text' | 'button' | 'interactive' | 'media' | 'order' | 'other';
       text?: string;
       buttonPayload?: string;
       contextProviderMessageId?: string;
       /** The chat started from a Click-to-WhatsApp ad. */
       referral?: AdReferral;
+      /** A cart the customer sent from the catalog. */
+      order?: InboundOrder;
       /** A photo, video, voice note, sticker or document: Meta's media id, to download later. */
       media?: {
         kind: 'image' | 'video' | 'audio' | 'document' | 'sticker';

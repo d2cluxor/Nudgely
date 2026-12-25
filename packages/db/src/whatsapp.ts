@@ -312,6 +312,7 @@ export async function processWhatsAppEvents(pool: Pool, workspaceId: string, lim
             referral: p.referral ?? null,
             receivedAt: p.occurredAt,
             media: p.media ?? null,
+            order: p.order ?? null,
           }, opts);
         } else if (p.kind === 'template_status') {
           await withWorkspace(pool, sys(workspaceId), async (db) => {

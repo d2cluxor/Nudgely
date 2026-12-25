@@ -1,5 +1,22 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { templateMediaIds } from '@nudgely/core';
+import { templateMediaIds, type CatalogProduct } from '@nudgely/core';
+
+export const SANDBOX_CATALOG_ID = '100000000000001';
+const SANDBOX_PRODUCTS: CatalogProduct[] = [
+  ['masala-chai-250', 'Masala Chai 250 g', '₹349.00'],
+  ['kashmiri-kahwa-100', 'Kashmiri Kahwa 100 g', '₹449.00'],
+  ['darjeeling-first-flush', 'Darjeeling First Flush 100 g', '₹599.00'],
+  ['ginger-lemon-green', 'Ginger Lemon Green Tea 25 bags', '₹299.00'],
+  ['chai-gift-box', 'Chai Lovers Gift Box', '₹1,199.00'],
+].map(([retailerId, name, priceText]) => ({
+  retailerId: retailerId!,
+  name: name!,
+  priceText: priceText!,
+  currency: 'INR',
+  imageUrl: null,
+  url: null,
+  availability: 'in stock',
+}));
 import {
   ProviderError,
   type AdapterContext,
@@ -117,6 +134,16 @@ export class SandboxWhatsAppProvider implements WhatsAppProvider {
     throw unsupported('media_download'); // the simulator stores its files directly
   }
   async markRead(): Promise<void> {}
+
+  // The test number has a small demo catalog, so the inbox product picker can be tried.
+  async listCatalogs(): Promise<Array<{ id: string; name: string }>> {
+    return [{ id: SANDBOX_CATALOG_ID, name: 'Test catalog' }];
+  }
+  async connectCatalog(): Promise<void> {}
+  async setCommerceSettings(): Promise<void> {}
+  async listCatalogProducts(): Promise<{ items: CatalogProduct[] }> {
+    return { items: SANDBOX_PRODUCTS };
+  }
 
   verifyWebhook(): boolean {
     return false; // the sandbox never receives webhooks

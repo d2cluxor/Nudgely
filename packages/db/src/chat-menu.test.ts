@@ -83,7 +83,7 @@ describe.skipIf(!url)('chat menu against Postgres', () => {
     expect(q).toHaveLength(1);
     const menu = parseInteractive(q[0]!.interactive);
     expect(menu?.kind).toBe('list');
-    expect(menu?.header).toBe('Asha Organics');
+    expect(menu && 'header' in menu ? menu.header : null).toBe('Asha Organics');
     expect(q[0]!.text).toContain('• Track my order');
 
     expect((await inbound({ type: 'interactive', text: 'Track my order', payload: 'menu:track' })).menu).toEqual({ kind: 'answered', action: 'track_order' });

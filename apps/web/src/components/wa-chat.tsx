@@ -23,6 +23,7 @@ import {
   UserRound,
   Zap,
   type LucideIcon,
+  ShoppingCart,
 } from 'lucide-react';
 import {
   fillVariables,
@@ -665,6 +666,8 @@ export function WaConversation({
           <Lock aria-hidden className="size-3.5" />
           Message hidden: your role cannot see personal data
         </span>
+      ) : it.cart ? (
+        <WaCart cart={it.cart} />
       ) : it.button ? (
         <span className="inline-flex items-center gap-1.5">
           <Reply aria-hidden className="size-3.5 text-wa-meta" />
@@ -752,6 +755,42 @@ export function WaConversation({
 }
 
 /** A template draft as the customer would see it, with sample values filled in. */
+/** A cart the customer sent from the WhatsApp catalog. */
+export function WaCart({
+  cart,
+}: {
+  cart: NonNullable<Extract<TimelineItem, { kind: 'received' }>['cart']>;
+}) {
+  return (
+    <div className="min-w-56" data-testid="wa-cart">
+      <p className="flex items-center gap-1.5 font-semibold">
+        <ShoppingCart aria-hidden className="size-4 text-wa-accent" />
+        Cart · {cart.count} {cart.count === 1 ? 'item' : 'items'}
+      </p>
+      <ul className="mt-1 divide-y divide-black/10 text-[0.875rem] dark:divide-white/10">
+        {cart.items.map((i) => (
+          <li key={i.retailerId} className="flex gap-2 py-1">
+            <span className="min-w-0 flex-1">
+              <span className="block truncate">{i.name ?? i.retailerId}</span>
+              <span className="block text-xs text-wa-meta">
+                {i.quantity} × {i.price ?? '—'}
+              </span>
+            </span>
+            <span className="tabular-nums">{i.lineTotal ?? ''}</span>
+          </li>
+        ))}
+      </ul>
+      {cart.total ? (
+        <p className="mt-1 flex justify-between border-t border-black/10 pt-1 font-semibold dark:border-white/10">
+          <span>Total</span>
+          <span className="tabular-nums">{cart.total}</span>
+        </p>
+      ) : null}
+      {cart.note ? <p className="mt-1 text-[0.875rem] italic">“{cart.note}”</p> : null}
+    </div>
+  );
+}
+
 export function WaTemplateBubble({
   draft,
   time = '10:42 am',

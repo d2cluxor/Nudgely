@@ -50,7 +50,26 @@ export type InteractiveMessage =
       footer?: string;
       displayText: string;
       url: string;
-    };
+    }
+  /** One product from the connected catalog (body optional; no header allowed). */
+  | { kind: 'product'; body: string; footer?: string; catalogId: string; retailerId: string }
+  /** 1–30 products in sections; a text header is required. */
+  | {
+      kind: 'product_list';
+      body: string;
+      header?: string;
+      footer?: string;
+      catalogId: string;
+      sections: ProductSection[];
+    }
+  /** The whole catalog, with a "View catalog" button. */
+  | { kind: 'catalog'; body: string; footer?: string; thumbnailRetailerId?: string };
+
+export interface ProductSection {
+  title: string;
+  retailerIds: string[];
+}
+const PRODUCT_LIST_MAX = 30;
 
 const L = INTERACTIVE_LIMITS;
 
@@ -58,6 +77,8 @@ const L = INTERACTIVE_LIMITS;
 export function validateInteractive(m: InteractiveMessage): string[] {
   const errs: string[] = [];
   const len = (v: string | undefined) => (v ?? '').trim().length;
+  if (m.kind === 'product' || m.kind === 'product_list' || m.kind === 'catalog')
+    return validateProductMessage(m, len);
   if (!len(m.body)) errs.push('The message text is empty.');
   if (len(m.body) > L.body) errs.push(`Keep the message under ${L.body} characters.`);
   if (len(m.header) > L.header) errs.push(`Keep the heading under ${L.header} characters.`);
@@ -110,15 +131,78 @@ export function validateInteractive(m: InteractiveMessage): string[] {
   return [...new Set(errs)];
 }
 
+function validateProductMessage(
+  m: Extract<InteractiveMessage, { kind: 'product' | 'product_list' | 'catalog' }>,
+  len: (v: string | undefined) => number,
+): string[] {
+  const errs: string[] = [];
+  if (len(m.body) > L.body) errs.push(`Keep the message under ${L.body} characters.`);
+  if (len(m.footer) > L.footer) errs.push(`Keep the footer under ${L.footer} characters.`);
+  if (m.kind !== 'catalog' && !m.catalogId) errs.push('Connect a catalog first.');
+  if (m.kind === 'product' && !m.retailerId) errs.push('Choose a product.');
+  if (m.kind === 'catalog' && !len(m.body)) errs.push('The message text is empty.');
+  if (m.kind === 'product_list') {
+    if (!len(m.body)) errs.push('The message text is empty.');
+    if (!len(m.header)) errs.push('A product list needs a heading.');
+    if (len(m.header) > L.header) errs.push(`Keep the heading under ${L.header} characters.`);
+    const ids = m.sections.flatMap((s) => s.retailerIds);
+    if (!ids.length) errs.push('Choose at least one product.');
+    if (ids.length > PRODUCT_LIST_MAX)
+      errs.push(`A product list can have at most ${PRODUCT_LIST_MAX} products.`);
+    if (new Set(ids).size !== ids.length) errs.push('A product is in the list twice.');
+    if (!m.sections.length || m.sections.length > L.maxSections)
+      errs.push(`Use 1 to ${L.maxSections} sections.`);
+    for (const s of m.sections) {
+      if (!len(s.title)) errs.push('Each section needs a title.');
+      if (len(s.title) > L.sectionTitle)
+        errs.push(`Section titles must be under ${L.sectionTitle} characters.`);
+      if (!s.retailerIds.length) errs.push('A section has no products.');
+    }
+  }
+  return [...new Set(errs)];
+}
+
 const text = (t: string) => ({ text: t.trim() });
 
 /** The `interactive` object for Meta's /messages call. */
 export function toMetaInteractive(m: InteractiveMessage): Record<string, unknown> {
+  const header = 'header' in m ? m.header?.trim() : undefined;
   const common = {
-    ...(m.header?.trim() ? { header: { type: 'text', text: m.header.trim() } } : {}),
+    ...(header ? { header: { type: 'text', text: header } } : {}),
     body: text(m.body),
     ...(m.footer?.trim() ? { footer: text(m.footer) } : {}),
   };
+  if (m.kind === 'product')
+    return {
+      type: 'product',
+      ...(m.body.trim() ? { body: text(m.body) } : {}),
+      ...(m.footer?.trim() ? { footer: text(m.footer) } : {}),
+      action: { catalog_id: m.catalogId, product_retailer_id: m.retailerId },
+    };
+  if (m.kind === 'product_list')
+    return {
+      type: 'product_list',
+      ...common,
+      action: {
+        catalog_id: m.catalogId,
+        sections: m.sections.map((s) => ({
+          title: s.title.trim(),
+          product_items: s.retailerIds.map((id) => ({ product_retailer_id: id })),
+        })),
+      },
+    };
+  if (m.kind === 'catalog')
+    return {
+      type: 'catalog_message',
+      body: text(m.body),
+      ...(m.footer?.trim() ? { footer: text(m.footer) } : {}),
+      action: {
+        name: 'catalog_message',
+        ...(m.thumbnailRetailerId
+          ? { parameters: { thumbnail_product_retailer_id: m.thumbnailRetailerId } }
+          : {}),
+      },
+    };
   if (m.kind === 'buttons')
     return {
       type: 'button',
@@ -162,6 +246,13 @@ export function interactivePreview(m: InteractiveMessage): string {
       .flatMap((s) => s.rows)
       .map((r) => `• ${r.title}`)
       .join('\n')}`;
+  if (m.kind === 'product')
+    return `🛍️ Product ${m.retailerId}${m.body.trim() ? `\n${m.body.trim()}` : ''}`;
+  if (m.kind === 'product_list') {
+    const n = m.sections.reduce((k, s) => k + s.retailerIds.length, 0);
+    return `🛍️ ${m.header ?? 'Products'} (${n} ${n === 1 ? 'product' : 'products'})\n${m.body.trim()}`;
+  }
+  if (m.kind === 'catalog') return `🛍️ Catalog\n${m.body.trim()}`;
   return `${m.body.trim()}\n[${m.displayText}] ${m.url}`;
 }
 
@@ -196,5 +287,37 @@ export function parseInteractive(raw: unknown): InteractiveMessage | null {
     };
   if (o.kind === 'cta_url')
     return { kind: 'cta_url', ...base, displayText: s(o.displayText), url: s(o.url) };
+  const foot = opt(o.footer);
+  if (o.kind === 'product')
+    return {
+      kind: 'product',
+      body: s(o.body),
+      ...(foot ? { footer: foot } : {}),
+      catalogId: s(o.catalogId),
+      retailerId: s(o.retailerId),
+    };
+  if (o.kind === 'product_list' && Array.isArray(o.sections))
+    return {
+      kind: 'product_list',
+      ...base,
+      catalogId: s(o.catalogId),
+      sections: o.sections.slice(0, 10).map((x) => ({
+        title: s(x?.title),
+        retailerIds: Array.isArray(x?.retailerIds)
+          ? (x.retailerIds as unknown[])
+              .filter((v): v is string => typeof v === 'string')
+              .slice(0, 30)
+          : [],
+      })),
+    };
+  if (o.kind === 'catalog') {
+    const thumb = opt(o.thumbnailRetailerId);
+    return {
+      kind: 'catalog',
+      body: s(o.body),
+      ...(foot ? { footer: foot } : {}),
+      ...(thumb ? { thumbnailRetailerId: thumb } : {}),
+    };
+  }
   return null;
 }

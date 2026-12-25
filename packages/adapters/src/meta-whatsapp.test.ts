@@ -481,4 +481,62 @@ describe('Click-to-WhatsApp ad events', () => {
       kind: 'bad_request',
     });
   });
+
+  it('lists, connects and reads a catalog, page by page', async () => {
+    const f = fakeFetch([
+      {
+        body: {
+          data: [
+            { id: '900000000000001', name: 'Tea shop' },
+            { id: 'bad', name: 'x' },
+          ],
+        },
+      },
+      { body: { success: true } },
+      { body: { success: true } },
+      {
+        body: {
+          data: [
+            {
+              id: '1',
+              retailer_id: 'chai-250',
+              name: 'Masala chai',
+              price: '₹349.00',
+              currency: 'INR',
+            },
+            { id: '2', name: 'no sku' },
+          ],
+          paging: { cursors: { after: 'CUR1' }, next: 'https://graph.facebook.com/next' },
+        },
+      },
+      {
+        body: {
+          data: [{ id: '3', retailer_id: 'kahwa-100', name: 'Kahwa' }],
+          paging: { cursors: { after: 'CUR2' } },
+        },
+      },
+    ]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn, graphVersion: 'v23.0' });
+    expect(await meta.listCatalogs(ctx)).toEqual([{ id: '900000000000001', name: 'Tea shop' }]);
+    await meta.connectCatalog(ctx, '900000000000001');
+    await meta.setCommerceSettings(ctx, { cartEnabled: true, catalogVisible: false });
+    const p1 = await meta.listCatalogProducts(ctx, '900000000000001');
+    const p2 = await meta.listCatalogProducts(ctx, '900000000000001', p1.next);
+    expect(p1.items.map((p) => p.retailerId)).toEqual(['chai-250']);
+    expect(p1.next).toBe('CUR1');
+    expect(p2).toEqual({ items: [expect.objectContaining({ retailerId: 'kahwa-100' })] });
+    const u = f.calls.map(
+      (c) => `${c.method} ${c.url.replace('https://graph.facebook.com/v23.0', '')}`,
+    );
+    expect(u[0]).toBe('GET /102290129340398/product_catalogs?fields=id,name');
+    expect(u[1]).toBe('POST /102290129340398/product_catalogs');
+    expect(f.calls[1]!.body).toEqual({ catalog_id: '900000000000001' });
+    expect(u[2]).toBe(
+      'POST /106540352242922/whatsapp_commerce_settings?is_cart_enabled=true&is_catalog_visible=false',
+    );
+    expect(u[3]).toContain('GET /900000000000001/products?fields=id%2Cretailer_id');
+    expect(u[3]).toContain('return_only_approved_products=true');
+    expect(u[4]).toContain('after=CUR1');
+    await expect(meta.connectCatalog(ctx, '../me')).rejects.toBeInstanceOf(ProviderError);
+  });
 });

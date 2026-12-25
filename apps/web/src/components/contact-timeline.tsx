@@ -190,6 +190,12 @@ function Item({ item, slug }: { item: TimelineItem; slug: string }) {
                 {item.button}
               </span>
             </p>
+          ) : item.cart ? (
+            <p className="mt-1 text-sm">
+              🛒 Cart: {item.cart.count} {item.cart.count === 1 ? 'item' : 'items'}
+              {item.cart.total ? `, ${item.cart.total}` : ''} ·{' '}
+              {item.cart.items.map((i) => `${i.quantity} × ${i.name ?? i.retailerId}`).join(', ')}
+            </p>
           ) : item.text ? (
             <Bubble text={item.text} mine={false} />
           ) : item.hidden ? (

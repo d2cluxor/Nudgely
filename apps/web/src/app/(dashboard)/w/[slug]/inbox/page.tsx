@@ -65,6 +65,7 @@ import {
   SavedReplyForm,
   SavedReplyRow,
 } from '@/components/team-inbox-forms';
+import { searchProductsAction, sendProductsAction } from '@/app/catalog-actions';
 import { TopBar } from '@/components/top-bar';
 import { Avatar, listTime, Ticks, WaConversation, WaHeader, WaNote } from '@/components/wa-chat';
 import { WaComposer } from '@/components/wa-composer';
@@ -515,6 +516,14 @@ export default async function InboxPage({
                   noteAction={canReply ? addNoteAction.bind(null, slug, selected) : undefined}
                   savedReplies={savedReplies}
                   firstName={contact?.firstName ?? null}
+                  {...(canReply
+                    ? {
+                        products: {
+                          search: searchProductsAction.bind(null, slug, selected),
+                          send: sendProductsAction.bind(null, slug, selected),
+                        },
+                      }
+                    : {})}
                   windowNote={
                     window?.open
                       ? 'Replies inside the 24-hour window arrive within about a minute. Each number gets 1,000 free a month; after that Meta charges a small fee.'
