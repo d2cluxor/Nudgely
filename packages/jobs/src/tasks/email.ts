@@ -12,7 +12,9 @@ import {
   checkEmailDomain,
   emailSendersToCheck,
   processEmailEvents,
-  workspaceCanSend,
+  messageIsMarketing,
+  workspaceSendStanding,
+  type SendStanding,
   workspacesWithPendingEmail,
   workspacesWithPendingUnsubscribes,
   type EmailSendRequest,
@@ -26,19 +28,21 @@ const sandbox = new SandboxEmailProvider();
 
 /** Sends one email through the sender's provider (sandbox or Resend). */
 export function emailSend(workspaceId: string, pool?: Pool) {
-  let standing: { at: number; ok: boolean } | null = null;
+  let standing: { at: number; s: SendStanding } | null = null;
   return async (req: EmailSendRequest): Promise<SendOutcome> => {
     try {
       if (pool) {
         if (!standing || Date.now() - standing.at > 60_000)
-          standing = { at: Date.now(), ok: await workspaceCanSend(pool, workspaceId) };
-        if (!standing.ok)
-          return {
-            ok: false,
-            errorKind: 'bad_request',
-            errorCode: 'account_suspended',
-            retryable: false,
-          };
+          standing = { at: Date.now(), s: await workspaceSendStanding(pool, workspaceId) };
+        const blocked =
+          standing.s === 'paused'
+            ? 'account_suspended'
+            : standing.s === 'marketing_paused' &&
+                (await messageIsMarketing(pool, workspaceId, req.messageId))
+              ? 'billing_hold'
+              : null;
+        if (blocked)
+          return { ok: false, errorKind: 'bad_request', errorCode: blocked, retryable: false };
       }
       const r = await emailProviderFor(req.provider).send(
         emailContext(workspaceId, req.accountId),

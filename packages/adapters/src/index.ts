@@ -71,6 +71,7 @@ export function aiResponder(): AiResponder {
   return new DemoResponder();
 }
 export { RazorpayProvider, razorpayProvider, toPaise, type RazorpayOptions } from './razorpay';
+export { platformBillingFromEnv, type PlatformBilling } from './platform-billing';
 
 import type { EmailProvider } from '@nudgely/core/ports';
 import { ResendEmailProvider } from './resend-email';

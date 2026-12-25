@@ -19,7 +19,9 @@ import {
   recordMessageStatus,
   sendRunBatch,
   startCampaign,
-  workspaceCanSend,
+  messageIsMarketing,
+  workspaceSendStanding,
+  type SendStanding,
   type SendOutcome,
   type SendRequest,
 } from '@nudgely/db';
@@ -50,13 +52,19 @@ const STANDING_TTL_MS = 60_000;
  */
 export function contextFor(workspaceId: string, deps?: SendDeps) {
   const cache = new Map<string, { at: number; account: WhatsAppSendAccount }>();
-  let standing: { at: number; ok: boolean } | null = null;
+  let standing: { at: number; s: SendStanding } | null = null;
   return async (provider: string, messageId: string): Promise<AdapterContext> => {
-    // A brand suspended from the platform console sends nothing, on any provider.
+    // A brand suspended from the console, or fully paused for an unpaid plan, sends nothing;
+    // while only marketing is paused, order updates still go.
     if (deps?.pool) {
       if (!standing || Date.now() - standing.at > STANDING_TTL_MS)
-        standing = { at: Date.now(), ok: await workspaceCanSend(deps.pool, workspaceId) };
-      if (!standing.ok) throw new ProviderError('account_suspended', false);
+        standing = { at: Date.now(), s: await workspaceSendStanding(deps.pool, workspaceId) };
+      if (standing.s === 'paused') throw new ProviderError('account_suspended', false);
+      if (
+        standing.s === 'marketing_paused' &&
+        (await messageIsMarketing(deps.pool, workspaceId, messageId))
+      )
+        throw new ProviderError('account_suspended', false, 'billing_hold');
     }
     const base = {
       workspaceId,

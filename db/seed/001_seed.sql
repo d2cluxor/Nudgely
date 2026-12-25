@@ -26,25 +26,27 @@ on conflict (role) do update set label = excluded.label, description = excluded.
 -- ---------------------------------------------------------------------------
 -- plans (HYPOTHESIS). features = identical for all paid plans by design.
 -- ---------------------------------------------------------------------------
-insert into plans (code, name, price_inr_monthly, price_inr_annual_pm, price_usd_monthly, is_hypothesis,
+-- Prices, limits and MMH as in migration 050 (keep the two in step).
+insert into plans (code, name, price_inr_monthly, price_inr_annual_pm, price_usd_monthly, price_inr_annual, is_hypothesis,
                    limits, features, is_public, sort_order) values
- ('trial', '14-day trial', 0, null, null, true,
-  '{"trial_days":14,"contacts":1000,"mtu":500,"seats":3,"api_rpm":60,"webhook_endpoints":2,"active_journeys":10,"card_required":false}',
+ ('trial', '14-day trial', 0, null, null, null, true,
+  '{"trial_days":14,"contacts":2000,"mmh":2000,"mtu":500,"seats":3,"api_rpm":60,"webhook_endpoints":2,"active_journeys":10,"card_required":false}',
   '{"api":true,"webhooks":true,"rbac":true,"journeys":true,"segments_rfm":true,"email":true}', true, 0),
- ('starter', 'Starter', 2499, null, null, true,
-  '{"contacts":5000,"mtu":2500,"seats":3,"api_rpm":120,"webhook_endpoints":5,"active_journeys":25}',
+ ('starter', 'Starter', 2499, 2083, 29, 24990, true,
+  '{"contacts":5000,"mmh":15000,"mtu":2500,"seats":3,"api_rpm":120,"webhook_endpoints":5,"active_journeys":25}',
   '{"api":true,"webhooks":true,"rbac":true,"journeys":true,"segments_rfm":true,"email":true}', true, 1),
- ('growth', 'Growth', 5999, null, null, true,
-  '{"contacts":25000,"mtu":10000,"seats":8,"api_rpm":300,"webhook_endpoints":10,"active_journeys":100}',
+ ('growth', 'Growth', 5999, 4999, 69, 59990, true,
+  '{"contacts":25000,"mmh":75000,"mtu":10000,"seats":8,"api_rpm":300,"webhook_endpoints":10,"active_journeys":100}',
   '{"api":true,"webhooks":true,"rbac":true,"journeys":true,"segments_rfm":true,"email":true}', true, 2),
- ('scale', 'Scale', 14999, null, null, true,
-  '{"contacts":100000,"mtu":50000,"seats":20,"api_rpm":600,"webhook_endpoints":25,"active_journeys":500}',
+ ('scale', 'Scale', 14999, 12499, 179, 149990, true,
+  '{"contacts":100000,"mmh":300000,"mtu":50000,"seats":20,"api_rpm":600,"webhook_endpoints":25,"active_journeys":500}',
   '{"api":true,"webhooks":true,"rbac":true,"journeys":true,"segments_rfm":true,"email":true}', true, 3),
- ('enterprise', 'Enterprise', null, null, null, true,
+ ('enterprise', 'Enterprise', null, null, null, null, true,
   '{"contacts":null,"mtu":null,"seats":null,"api_rpm":1200,"webhook_endpoints":100,"active_journeys":null,"custom":true}',
   '{"api":true,"webhooks":true,"rbac":true,"journeys":true,"segments_rfm":true,"email":true,"sso":true}', true, 4)
 on conflict (code) do update set name = excluded.name, price_inr_monthly = excluded.price_inr_monthly,
-  limits = excluded.limits, features = excluded.features, is_hypothesis = excluded.is_hypothesis,
+  price_inr_annual_pm = excluded.price_inr_annual_pm, price_usd_monthly = excluded.price_usd_monthly,
+  price_inr_annual = excluded.price_inr_annual, limits = excluded.limits, features = excluded.features, is_hypothesis = excluded.is_hypothesis,
   sort_order = excluded.sort_order;
 
 -- ---------------------------------------------------------------------------

@@ -685,6 +685,19 @@ Settings → **Get subscribers** (also linked from Audience).
 - Run the worker locally:
   `DATABASE_URL_WORKER=postgres://nudgely_app:…@localhost:5432/nudgely WORKER_HEALTH_PORT=3002 pnpm --filter @nudgely/worker dev`
 
+## Billing and wallet (Settings → Billing)
+
+Brands pay Nudgely for plans and wallet top-ups (migration 050, `packages/db/src/billing.ts`). Prices and limits are hypotheses (doc 13 §3) and GST treatment needs a CA's sign-off.
+
+- **Plans**: Starter ₹2,499, Growth ₹5,999, Scale ₹14,999 a month (yearly = 10 months) + 18% GST, with message (MMH), contact and seat limits shown as meters. Each period is paid up front through a **Razorpay payment link on Nudgely's own account** (`NUDGELY_RAZORPAY_KEY_ID`/`_SECRET`, not the stores' keys). A payment counts only when Razorpay's API says the link is paid: checked when the brand comes back and by the worker every 5 minutes, so no webhook is needed. Without keys, `ENABLE_SANDBOX_CHANNEL=1` shows a test payment page.
+- **Changes**: upgrades charge only for the days left in the period (credit for the unused old plan); smaller plans and yearly→monthly start at the next renewal and can be undone; cancelling keeps the plan to the period end.
+- **GST invoices**: billing details (legal name, address, optional GSTIN with checksum check; the GSTIN's state is the place of supply) are needed before paying. Every payment issues a numbered tax invoice (`NDG/2627/000001`, one series per financial year, `app.next_invoice_seq`) with CGST+SGST or IGST, SAC, amount in words, printable from the browser. Seller details come from `LEGAL_*` and `BILLING_*`.
+- **Wallet**: top-ups from ₹1,000 + GST land in the append-only wallet ledger with their own invoice. Nothing debits the wallet yet (overage billing comes later).
+- **Spend**: this month's Nudgely charges, GST on them, and an estimate of Meta's WhatsApp fees (paid messages × planning rates) on three separate lines; Meta bills the brand directly.
+- **When nobody pays** (hourly worker job): reminders 7 days and 1 day before the trial or period ends. Trial ended: marketing pauses at once, everything after 3 days. Paid period ended: the plan shows as overdue, marketing pauses after 7 days and everything after 14. "Marketing pauses" means the worker refuses marketing WhatsApp and email messages and campaign review blocks scheduling, while order updates still go. Paying lifts the hold at once. A console suspension always wins.
+- **Who**: only the owner pays or changes billing; admins see it read-only.
+- **Later**: card/UPI autopay mandates, Shopify Billing for App Store installs, and debiting the wallet for usage beyond the plan.
+
 ## Platform console (`/admin`)
 
 Nudgely is public: anyone signs up and creates a workspace per brand. The people who run Nudgely get a separate console at `/admin` (404 for everyone else). Four staff roles:

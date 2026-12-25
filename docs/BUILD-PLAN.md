@@ -47,8 +47,8 @@ so nothing waits on paperwork.
 | A5  | **Opt-in tools**: wa.me link and QR code generator, website chat widget, pop-up                                                                                                                                | S–M    | No                                     | ✅ Done |
 | A6  | **Onboarding wizard**: store → WhatsApp number → first playbook, with live Meta status                                                                                                                         | M      | No                                     | ✅ Done |
 | A7  | **Marketing email** (build step 6)                                                                                                                                                                             | L      | Resend + domain                        | ✅ Done |
-| A8  | **Billing and wallet** (build step 8), with Meta's fee, our fee and GST shown on separate lines                                                                                                                | L      | Razorpay; Shopify Partner              | Next    |
-| A9  | **Embedded Signup v4 and coexistence** (WhatsApp Business app and API on the same number)                                                                                                                      | M      | Meta Tech Provider (owner applies now) |         |
+| A8  | **Billing and wallet** (build step 8), with Meta's fee, our fee and GST shown on separate lines                                                                                                                | L      | Razorpay; Shopify Partner              | ✅ Done |
+| A9  | **Embedded Signup v4 and coexistence** (WhatsApp Business app and API on the same number)                                                                                                                      | M      | Meta Tech Provider (owner applies now) | Next    |
 
 ### Phase B: January to March 2027
 

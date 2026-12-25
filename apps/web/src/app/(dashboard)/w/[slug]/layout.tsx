@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { resendVerificationAction } from '@/app/actions';
 import { Sidebar } from '@/components/sidebar';
 import { VerifyBanner } from '@/components/verify-banner';
-import { staffMe } from '@nudgely/db';
+import { staffMe, workspaceSendStanding } from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
 import { trialDaysLeft } from '@/lib/trial';
@@ -18,7 +18,10 @@ export default async function WorkspaceLayout({
   const { slug } = await params;
   const { user, membership } = await requireMembership(slug);
   const daysLeft = trialDaysLeft(membership.trialEndsAt);
-  const staff = await staffMe(appPool(), user.id);
+  const [staff, standing] = await Promise.all([
+    staffMe(appPool(), user.id),
+    workspaceSendStanding(appPool(), membership.workspaceId),
+  ]);
 
   return (
     <div className="flex min-h-dvh">
@@ -52,10 +55,40 @@ export default async function WorkspaceLayout({
         {needsVerification(user) ? (
           <VerifyBanner email={user.email} action={resendVerificationAction} />
         ) : null}
+        {membership.status !== 'suspended' && standing !== 'ok' ? (
+          <div
+            role="alert"
+            data-testid="billing-hold-banner"
+            className="border-b border-danger bg-danger-bg px-4 py-2 text-center text-sm text-danger lg:px-6"
+          >
+            {standing === 'paused'
+              ? 'Sending is paused until a plan is paid. '
+              : 'Campaigns are paused until a plan is paid; order updates still go. '}
+            <Link
+              href={`/w/${slug}/settings/billing`}
+              className="font-medium underline underline-offset-2"
+            >
+              Go to Billing
+            </Link>
+          </div>
+        ) : membership.status === 'past_due' ? (
+          <div className="border-b border-border bg-warning-bg px-4 py-1.5 text-center text-sm text-warning lg:px-6">
+            Your plan has ended ·{' '}
+            <Link
+              href={`/w/${slug}/settings/billing`}
+              className="font-medium underline underline-offset-2"
+            >
+              Renew now
+            </Link>
+          </div>
+        ) : null}
         {membership.status === 'trialing' && daysLeft !== null ? (
           <div className="border-b border-border bg-warning-bg px-4 py-1.5 text-center text-sm text-warning lg:px-6">
             Trial: {daysLeft} {daysLeft === 1 ? 'day' : 'days'} left ·{' '}
-            <Link href={`/w/${slug}/settings`} className="font-medium underline underline-offset-2">
+            <Link
+              href={`/w/${slug}/settings/billing`}
+              className="font-medium underline underline-offset-2"
+            >
               Choose a plan
             </Link>
           </div>

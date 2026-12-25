@@ -16,6 +16,7 @@ export * from './tasks/ai';
 export * from './tasks/payments';
 export * from './tasks/media';
 export * from './tasks/email';
+export * from './tasks/billing';
 
 import type { AnyTask, ScheduleDef } from './task';
 import {
@@ -52,6 +53,12 @@ import {
   emailEventsProcess,
   emailEventsSweep,
 } from './tasks/email';
+import {
+  billingLifecycle,
+  billingLifecycleSweep,
+  billingPaymentsCheck,
+  billingPaymentsSweep,
+} from './tasks/billing';
 
 export const ALL_TASKS: AnyTask[] = [
   segmentRefresh,
@@ -73,6 +80,8 @@ export const ALL_TASKS: AnyTask[] = [
   mediaDownload,
   emailEventsProcess,
   emailDomainCheck,
+  billingPaymentsCheck,
+  billingLifecycle,
 ];
 export const ALL_SCHEDULES: ScheduleDef[] = [
   segmentsDueSweep,
@@ -89,6 +98,8 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   whatsappAccountsSweep,
   emailEventsSweep,
   emailDomainsSweep,
+  billingPaymentsSweep,
+  billingLifecycleSweep,
   shopifyStoresSweep,
   aiRepliesSweep,
   paymentLinksSweep,

@@ -39,4 +39,5 @@ export * from './onboarding';
 export * from './ai';
 export * from './payments';
 export * from './staff';
+export * from './billing';
 export * from './email';

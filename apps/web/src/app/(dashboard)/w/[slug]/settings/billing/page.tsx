@@ -1,0 +1,438 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { AlertTriangle, CheckCircle2, FileText, Wallet } from 'lucide-react';
+import { GST_STATES, can, formatPaise, usageLevel, type BillingInterval } from '@nudgely/core';
+import { billingOverview, quotePlan, type BillingOverview, type PlanQuote } from '@nudgely/db';
+import {
+  cancelPlanAction,
+  checkoutAction,
+  keepPlanAction,
+  saveBillingProfileAction,
+} from '@/app/billing-actions';
+import {
+  BillingProfileForm,
+  CancelPlanForm,
+  KeepPlanButton,
+  PlanPicker,
+  TopupForm,
+  type PlanCard,
+  type QuoteView,
+} from '@/components/billing-forms';
+import { TopBar } from '@/components/top-bar';
+import { platformBilling } from '@/lib/billing';
+import { appPool } from '@/lib/db';
+import { requireMembership } from '@/lib/session';
+
+export const metadata: Metadata = { title: 'Billing' };
+export const dynamic = 'force-dynamic';
+
+const day = (d: Date) =>
+  new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' }).format(d);
+const num = (n: number) => n.toLocaleString('en-IN');
+
+const toView = (q: PlanQuote): QuoteView => ({
+  kind: q.kind,
+  lines: q.lines,
+  taxableMinor: q.tax.taxableMinor,
+  cgstMinor: q.tax.cgstMinor,
+  sgstMinor: q.tax.sgstMinor,
+  igstMinor: q.tax.igstMinor,
+  totalMinor: q.tax.totalMinor,
+  note: q.note,
+});
+
+const FEATURES: Record<string, string[]> = {
+  starter: [
+    'WhatsApp + email campaigns',
+    'Order updates and COD confirmation',
+    'Abandoned cart journeys',
+  ],
+  growth: ['Everything in Starter', 'AI replies and chat menu', 'RFM segments and revenue reports'],
+  scale: ['Everything in Growth', 'Priority support', 'Webhooks to your own systems'],
+};
+
+function Meter({ label, value, limit }: { label: string; value: number; limit: number | null }) {
+  const level = usageLevel(value, limit);
+  const pct = limit ? Math.min(100, Math.round((value / limit) * 100)) : 0;
+  const bar = level === 'over' ? 'bg-danger' : level === 'warn' ? 'bg-warning' : 'bg-primary';
+  return (
+    <div>
+      <div className="flex justify-between text-sm">
+        <span className="font-medium">{label}</span>
+        <span className="tabular-nums text-fg-muted">
+          {num(value)} {limit ? `of ${num(limit)}` : ''}
+        </span>
+      </div>
+      <div
+        className="mt-1 h-2 overflow-hidden rounded-full bg-surface-2"
+        role="meter"
+        aria-label={label}
+        aria-valuenow={value}
+        aria-valuemin={0}
+        aria-valuemax={limit ?? undefined}
+      >
+        <div className={`h-full ${bar}`} style={{ width: `${pct}%` }} />
+      </div>
+      {level === 'over' ? (
+        <p className="mt-1 text-xs text-danger">Over your plan. Upgrade to stay within limits.</p>
+      ) : null}
+    </div>
+  );
+}
+
+function StatusLine({ o }: { o: BillingOverview }) {
+  if (o.hold !== 'none')
+    return (
+      <p
+        role="alert"
+        className="flex gap-2 rounded-md border border-danger bg-danger-bg p-3 text-sm text-danger"
+        data-testid="billing-hold"
+      >
+        <AlertTriangle aria-hidden className="size-4 shrink-0" />
+        {o.hold === 'all'
+          ? 'Sending is paused. Choose a plan below and it starts again as soon as the payment goes through.'
+          : 'Campaigns and journeys that market are paused; order updates still go. Pay below to restart them.'}
+      </p>
+    );
+  if (o.status === 'past_due' && o.periodEnd)
+    return (
+      <p
+        role="alert"
+        className="rounded-md border border-warning bg-warning-bg p-3 text-sm text-warning"
+      >
+        Your plan ended on {day(o.periodEnd)}. Renew within 7 days of that date to keep campaigns
+        running.
+      </p>
+    );
+  return null;
+}
+
+export default async function BillingPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ slug: string }>;
+  searchParams: Promise<{ paid?: string; pending?: string }>;
+}) {
+  const { slug } = await params;
+  const sp = await searchParams;
+  const { user, membership } = await requireMembership(slug);
+  if (!can(membership.role, 'subscription.read')) notFound();
+  const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
+  const pb = platformBilling();
+  const o = await billingOverview(appPool(), actor);
+  const canPay = can(membership.role, 'subscription.manage');
+  const ready = Boolean(o.profile) && pb.mode !== 'off';
+
+  const plans: PlanCard[] = [];
+  for (const p of o.plans) {
+    if (!p.monthlyMinor || !p.annualMinor) continue;
+    const quotes = {} as Record<BillingInterval, QuoteView>;
+    for (const i of ['month', 'year'] as const)
+      quotes[i] = toView(await quotePlan(appPool(), actor, p.code, i, pb.supplier));
+    plans.push({
+      code: p.code,
+      name: p.name,
+      monthlyMinor: p.monthlyMinor,
+      annualMinor: p.annualMinor,
+      current: o.status !== 'trialing' && o.plan.code === p.code,
+      scheduled: o.scheduled?.code === p.code,
+      features: [
+        `${num(p.limits.mmh ?? 0)} messages a month`,
+        `${num(p.limits.contacts ?? 0)} contacts`,
+        `${p.limits.seats ?? 0} team seats`,
+        ...(FEATURES[p.code] ?? []),
+      ],
+      quotes,
+    });
+  }
+  const profile = o.profile
+    ? {
+        legal_name: o.profile.legalName,
+        gstin: o.profile.gstin ?? '',
+        address_line1: o.profile.addressLine1,
+        address_line2: o.profile.addressLine2 ?? '',
+        city: o.profile.city,
+        state_code: o.profile.stateCode,
+        pincode: o.profile.pincode,
+        emails: o.profile.emails.join(', '),
+      }
+    : null;
+  const s = o.spend;
+  const metaCount =
+    s.metaMessages.marketing + s.metaMessages.utility + s.metaMessages.authentication;
+
+  return (
+    <>
+      <TopBar title="Billing" />
+      <main className="max-w-5xl space-y-6 p-4 lg:p-6">
+        {sp.paid ? (
+          <p
+            role="status"
+            className="flex items-center gap-2 rounded-md border border-success bg-success-bg p-3 text-sm"
+            data-testid="paid-banner"
+          >
+            <CheckCircle2 aria-hidden className="size-4 text-success" /> Payment received. Your
+            invoice is below.
+          </p>
+        ) : null}
+        {sp.pending ? (
+          <p role="status" className="rounded-md border border-info bg-info-bg p-3 text-sm">
+            We have not seen the payment yet. If you paid, it shows here within 5 minutes.
+          </p>
+        ) : null}
+        {pb.mode === 'sandbox' ? (
+          <p className="rounded-md border border-dashed border-warning p-3 text-sm text-warning">
+            Test mode: payments open a test page and no money moves. Set Nudgely&apos;s Razorpay
+            keys to take real payments.
+          </p>
+        ) : null}
+        {pb.mode === 'off' ? (
+          <p className="rounded-md border border-warning bg-warning-bg p-3 text-sm text-warning">
+            Payments are not set up on this server yet. Contact Nudgely support to change your plan.
+          </p>
+        ) : null}
+        <StatusLine o={o} />
+
+        <section
+          aria-labelledby="plan-title"
+          className="rounded-lg border border-border bg-surface p-5"
+          data-testid="current-plan"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <h2 id="plan-title" className="text-h3 font-semibold">
+                {o.status === 'trialing' ? 'Free trial' : `${o.plan.name} plan`}
+                {o.status !== 'trialing' ? (
+                  <span className="font-normal text-fg-muted">
+                    {' '}
+                    · {o.interval === 'year' ? 'yearly' : 'monthly'}
+                  </span>
+                ) : null}
+              </h2>
+              <p className="text-sm text-fg-muted">
+                {o.status === 'trialing' && o.trialEndsAt
+                  ? `Trial ends on ${day(o.trialEndsAt)}. Choose a plan to keep sending after that.`
+                  : o.periodEnd
+                    ? o.cancelAtPeriodEnd
+                      ? `Cancelled: works until ${day(o.periodEnd)}, then sending pauses.`
+                      : `Paid until ${day(o.periodEnd)}. Renew from here before then; we remind you 7 days and 1 day ahead.`
+                    : null}
+              </p>
+              {o.scheduled && o.periodEnd ? (
+                <p className="mt-1 text-sm">
+                  Switching to <strong>{o.scheduled.name}</strong> (
+                  {o.scheduled.interval === 'year' ? 'yearly' : 'monthly'}) from {day(o.periodEnd)}.
+                </p>
+              ) : null}
+            </div>
+            {canPay && (o.scheduled || o.cancelAtPeriodEnd) ? (
+              <KeepPlanButton
+                action={keepPlanAction.bind(null, slug)}
+                label={o.cancelAtPeriodEnd ? 'Undo cancellation' : `Stay on ${o.plan.name}`}
+              />
+            ) : null}
+          </div>
+          <div className="mt-5 grid gap-4 sm:grid-cols-3">
+            <Meter label="Messages this period" value={o.usage.mmh} limit={o.limits.mmh} />
+            <Meter label="Contacts" value={o.usage.contacts} limit={o.limits.contacts} />
+            <Meter label="Team seats" value={o.usage.seats} limit={o.limits.seats} />
+          </div>
+          {o.openPayment ? (
+            <p className="mt-4 rounded-md bg-surface-2 p-3 text-sm" data-testid="open-payment">
+              Waiting for payment: {o.openPayment.label}, {formatPaise(o.openPayment.totalMinor)}.{' '}
+              {o.openPayment.url ? (
+                <a href={o.openPayment.url} className="font-medium text-primary underline">
+                  Open the payment page
+                </a>
+              ) : null}
+            </p>
+          ) : null}
+        </section>
+
+        <section aria-labelledby="plans-title" className="space-y-3">
+          <h2 id="plans-title" className="text-h3 font-semibold">
+            Plans
+          </h2>
+          <p className="text-sm text-fg-muted">
+            Prices are before 18% GST. You pay for each period up front; upgrades charge only for
+            the days left, and smaller plans start at your next renewal. Meta bills WhatsApp
+            conversation fees to your own Meta account separately.
+          </p>
+          <PlanPicker
+            action={checkoutAction.bind(null, slug)}
+            plans={plans}
+            initialInterval={o.interval}
+            canPay={canPay && pb.mode !== 'off'}
+            ready={ready}
+          />
+        </section>
+
+        <section
+          aria-labelledby="spend-title"
+          className="rounded-lg border border-border bg-surface p-5"
+          data-testid="spend"
+        >
+          <h2 id="spend-title" className="text-h3 font-semibold">
+            This month&apos;s spend
+          </h2>
+          <p className="mb-3 text-sm text-fg-muted">
+            Three different bills, shown apart so nothing is mixed up.
+          </p>
+          <dl className="divide-y divide-border text-sm">
+            <div className="flex justify-between gap-3 py-2">
+              <dt>
+                Nudgely (plans and top-ups)
+                <span className="block text-fg-muted">
+                  Billed by Nudgely, on the invoices below
+                </span>
+              </dt>
+              <dd className="tabular-nums">{formatPaise(s.nudgelyTaxableMinor)}</dd>
+            </div>
+            <div className="flex justify-between gap-3 py-2">
+              <dt>
+                GST on Nudgely
+                <span className="block text-fg-muted">18%, claimable with your GSTIN</span>
+              </dt>
+              <dd className="tabular-nums">{formatPaise(s.nudgelyGstMinor)}</dd>
+            </div>
+            <div className="flex justify-between gap-3 py-2">
+              <dt>
+                Meta WhatsApp fees (estimate)
+                <span className="block text-fg-muted">
+                  {num(metaCount)} paid messages ({num(s.metaMessages.marketing)} marketing,{' '}
+                  {num(s.metaMessages.utility)} utility, {num(s.metaMessages.authentication)}{' '}
+                  authentication). Meta bills you directly; your Meta invoice is the final figure.
+                </span>
+              </dt>
+              <dd className="tabular-nums">≈ {formatPaise(s.metaEstimateMinor)}</dd>
+            </div>
+          </dl>
+        </section>
+
+        <div className="grid gap-6 lg:grid-cols-2">
+          <section
+            aria-labelledby="wallet-title"
+            className="rounded-lg border border-border bg-surface p-5"
+            data-testid="wallet"
+          >
+            <div className="mb-3 flex items-center gap-3">
+              <span className="grid size-10 place-items-center rounded-full bg-info-bg text-info">
+                <Wallet aria-hidden className="size-5" />
+              </span>
+              <div>
+                <h2 id="wallet-title" className="text-h3 font-semibold">
+                  Wallet
+                </h2>
+                <p className="text-sm text-fg-muted">
+                  Balance{' '}
+                  <strong className="text-fg tabular-nums" data-testid="wallet-balance">
+                    {formatPaise(o.wallet.balanceMinor)}
+                  </strong>
+                </p>
+              </div>
+            </div>
+            <p className="mb-3 text-sm text-fg-muted">
+              Prepaid credit for usage beyond your plan and paid add-ons. A GST invoice is issued
+              for every top-up.
+            </p>
+            {can(membership.role, 'wallet.topup') ? (
+              <TopupForm
+                action={checkoutAction.bind(null, slug)}
+                supplierState={pb.supplier.stateCode}
+                buyerState={o.profile?.stateCode ?? null}
+                canPay={pb.mode !== 'off'}
+                ready={ready}
+              />
+            ) : (
+              <p className="text-sm text-fg-muted">
+                Only the workspace owner can top up the wallet.
+              </p>
+            )}
+            {o.wallet.entries.length ? (
+              <table className="mt-4 w-full text-sm">
+                <caption className="sr-only">Wallet statement</caption>
+                <tbody className="divide-y divide-border">
+                  {o.wallet.entries.map((e, i) => (
+                    <tr key={i}>
+                      <td className="py-1.5 text-fg-muted">{day(e.at)}</td>
+                      <td className="py-1.5">{e.description ?? e.type}</td>
+                      <td
+                        className={`py-1.5 text-right tabular-nums ${e.amountMinor < 0 ? 'text-danger' : 'text-success'}`}
+                      >
+                        {e.amountMinor > 0 ? '+' : ''}
+                        {formatPaise(e.amountMinor)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : null}
+          </section>
+
+          <section
+            aria-labelledby="invoices"
+            id="invoices"
+            className="rounded-lg border border-border bg-surface p-5"
+            data-testid="invoices"
+          >
+            <div className="mb-3 flex items-center gap-3">
+              <span className="grid size-10 place-items-center rounded-full bg-surface-2">
+                <FileText aria-hidden className="size-5" />
+              </span>
+              <h2 className="text-h3 font-semibold">Invoices</h2>
+            </div>
+            {o.invoices.length ? (
+              <ul className="divide-y divide-border text-sm">
+                {o.invoices.map((i) => (
+                  <li key={i.id} className="flex items-center justify-between gap-3 py-2">
+                    <span className="min-w-0">
+                      <Link
+                        href={`/w/${slug}/settings/billing/invoices/${i.id}`}
+                        className="font-medium text-primary underline"
+                      >
+                        {i.number}
+                      </Link>
+                      <span className="block truncate text-fg-muted">
+                        {day(i.issuedAt)} · {i.description}
+                      </span>
+                    </span>
+                    <span className="shrink-0 tabular-nums">{formatPaise(i.totalMinor)}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-fg-muted">
+                No invoices yet. One is issued for every payment.
+              </p>
+            )}
+          </section>
+        </div>
+
+        <section
+          aria-labelledby="details-title"
+          className="rounded-lg border border-border bg-surface p-5"
+        >
+          <h2 id="details-title" className="text-h3 font-semibold">
+            Billing details
+          </h2>
+          <p className="mb-4 text-sm text-fg-muted">
+            {o.profile
+              ? `Invoices go to ${o.profile.legalName}, ${GST_STATES[o.profile.stateCode] ?? o.profile.stateCode}${o.profile.gstin ? ` (GSTIN ${o.profile.gstin})` : ''}.`
+              : 'Needed before your first payment: they go on the GST invoice.'}
+          </p>
+          <BillingProfileForm
+            action={saveBillingProfileAction.bind(null, slug)}
+            initial={profile}
+            canEdit={canPay}
+          />
+        </section>
+
+        {canPay && o.status !== 'trialing' && !o.cancelAtPeriodEnd && o.periodEnd ? (
+          <CancelPlanForm action={cancelPlanAction.bind(null, slug)} until={day(o.periodEnd)} />
+        ) : null}
+      </main>
+    </>
+  );
+}

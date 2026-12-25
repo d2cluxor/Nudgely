@@ -63,9 +63,8 @@ const SECTIONS = [
   {
     href: 'billing',
     label: 'Billing',
-    description: 'Plan, usage and invoices.',
-    live: false,
-    sprint: 'S4',
+    description: 'Plan, usage, wallet and GST invoices.',
+    live: true,
   },
   {
     href: 'developer',

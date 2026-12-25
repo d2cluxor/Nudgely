@@ -150,7 +150,8 @@ the verification email arrives.
 | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | Meta app → WhatsApp → Webhook | Callback `https://go.example.com/webhooks/whatsapp`, verify token = `META_WEBHOOK_VERIFY_TOKEN`                                               |
 | Shopify Partner app           | App URL `https://app.example.com/shopify`, redirect `https://app.example.com/api/shopify/callback`                                            |
-| Razorpay                      | Nothing on the server: each store pastes its keys in Settings → Payments                                                                      |
+| Razorpay (stores)             | Nothing on the server: each store pastes its keys in Settings → Payments                                                                      |
+| Razorpay (Nudgely's own)      | Live keys in `NUDGELY_RAZORPAY_KEY_ID` / `_SECRET` (web and worker) and `BILLING_GSTIN`, so brands can pay for plans; no webhook needed       |
 | Resend → Webhooks             | Endpoint `https://go.example.com/webhooks/email/resend`, all `email.*` events; copy the signing secret into `RESEND_WEBHOOK_SECRET` (ingress) |
 | Meta, Shopify, Razorpay forms | Privacy `https://app.example.com/privacy`, terms `/terms`, refunds `/refund-policy`                                                           |
 

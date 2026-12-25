@@ -59,6 +59,44 @@ export function describeNotification(
         tone: 'warning',
       };
     }
+    case 'billing_paid': {
+      const total = Number(payload.total_minor);
+      return {
+        title: 'Payment received',
+        body: `${str(payload.label) ?? 'Your payment'}${Number.isFinite(total) && total > 0 ? `: ₹${(total / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })} incl. GST` : ''}. The invoice is in Billing.`,
+        href: '/settings/billing#invoices',
+        tone: 'info',
+      };
+    }
+    case 'billing_trial_ending':
+    case 'billing_renewal_due': {
+      const days = Number(payload.days) || 1;
+      const when = days <= 1 ? 'tomorrow' : `in ${days} days`;
+      return {
+        title:
+          type === 'billing_trial_ending' ? `Your trial ends ${when}` : `Your plan renews ${when}`,
+        body:
+          type === 'billing_trial_ending'
+            ? 'Choose a plan to keep campaigns and journeys running.'
+            : 'Pay for the next period so nothing pauses.',
+        href: '/settings/billing',
+        tone: 'warning',
+      };
+    }
+    case 'billing_trial_hold':
+    case 'billing_hold': {
+      const all = payload.hold === 'all';
+      return {
+        title: all ? 'Sending is paused' : 'Campaigns are paused',
+        body: all
+          ? 'Nothing is sent until you choose a plan. Your data is safe.'
+          : type === 'billing_trial_hold'
+            ? 'Your trial has ended. Order updates keep going for 3 days; choose a plan to restart campaigns.'
+            : 'Your plan is unpaid. Order updates keep going for now; pay to restart campaigns.',
+        href: '/settings/billing',
+        tone: 'danger',
+      };
+    }
     case 'store_uninstalled':
       return {
         title: 'Shopify app uninstalled',

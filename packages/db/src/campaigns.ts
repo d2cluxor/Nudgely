@@ -320,7 +320,21 @@ interface CampaignRow {
   email_template_id: string | null;
 }
 
+/** Review, plus the billing state: campaigns wait while a plan is unpaid (doc 13 §5.2, §9.3). */
 async function reviewIn(db: Queryable, c: CampaignRow, now: Date): Promise<CampaignReview & { approved: ApprovedTemplate | null }> {
+  const out = await reviewChannelIn(db, c, now);
+  const standing = await db.query<{ s: string }>(`select app.workspace_send_standing(nullif(current_setting('app.workspace_id', true), '')::uuid) as s`);
+  const s = standing.rows[0]?.s;
+  if (s === 'marketing_paused' || (s === 'paused' && !out.problems.length))
+    out.problems.unshift(
+      s === 'paused'
+        ? 'Sending is paused for this account. If your plan is unpaid, pay in Settings → Billing and sending starts again at once.'
+        : 'Campaigns are paused until your plan is paid (Settings → Billing). Order updates keep going.',
+    );
+  return out;
+}
+
+async function reviewChannelIn(db: Queryable, c: CampaignRow, now: Date): Promise<CampaignReview & { approved: ApprovedTemplate | null }> {
   const pol = await messagingPolicies(db);
   const problems: string[] = [];
   const warnings: string[] = [];
