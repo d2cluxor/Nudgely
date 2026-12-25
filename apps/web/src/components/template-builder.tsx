@@ -48,7 +48,18 @@ const BUTTON_LABEL: Record<TemplateButton['type'], string> = {
   url: 'Visit website',
   phone: 'Call phone number',
   copy_code: 'Copy offer code',
+  form: 'Open a form',
 };
+
+/** A published form a template button can open. */
+export interface FormOption {
+  id: string;
+  name: string;
+  flowId: string;
+  cta: string;
+  /** Live forms open through our endpoint. */
+  live?: boolean;
+}
 
 /** Form element id for each lint field, so an issue can move focus to its field. */
 function fieldId(field: string): string {
@@ -208,7 +219,13 @@ export function TemplateBuilder({
   businessName,
   uploadMedia,
   mediaBase,
+  forms = [],
+  formsHref,
 }: {
+  /** Published forms for "Open a form" buttons. */
+  forms?: FormOption[];
+  /** Link to the Forms page, shown when there are none. */
+  formsHref?: string;
   /** Uploads a header or carousel file; omitted where uploads are not possible. */
   uploadMedia?: UploadAction;
   /** Where uploaded files are served, e.g. /w/<slug>/media. */
@@ -924,6 +941,45 @@ export function TemplateBuilder({
                         className={input + ' font-mono text-xs'}
                       />
                     </div>
+                  ) : b.type === 'form' ? (
+                    <div>
+                      <label htmlFor={`tpl-button-${i}-form`} className="block text-sm">
+                        Form
+                      </label>
+                      <select
+                        id={`tpl-button-${i}-form`}
+                        value={b.formId}
+                        onChange={(e) => {
+                          const f = forms.find((x) => x.id === e.currentTarget.value);
+                          if (f)
+                            setButton(i, {
+                              type: 'form',
+                              text: b.text || f.cta.slice(0, WA_LIMITS.buttonTextMax),
+                              formId: f.id,
+                              flowId: f.flowId,
+                              ...(f.live ? { live: true } : {}),
+                            });
+                        }}
+                        className={input}
+                      >
+                        <option value="">Choose a published form…</option>
+                        {forms.map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.name}
+                          </option>
+                        ))}
+                      </select>
+                      {!forms.length ? (
+                        <p className="mt-1 text-xs text-fg-muted">
+                          No published forms yet.{' '}
+                          {formsHref ? (
+                            <a href={formsHref} className="text-primary underline">
+                              Create one on the Forms page
+                            </a>
+                          ) : null}
+                        </p>
+                      ) : null}
+                    </div>
                   ) : b.type === 'phone' ? (
                     <div>
                       <label htmlFor={`tpl-button-${i}-phone`} className="block text-sm">
@@ -960,7 +1016,17 @@ export function TemplateBuilder({
                         ? { type: 'phone', text: 'Call us', phone: '+91' }
                         : t === 'copy_code'
                           ? { type: 'copy_code', example: '' }
-                          : { type: 'quick_reply', text: '' };
+                          : t === 'form'
+                            ? forms[0]
+                              ? {
+                                  type: 'form',
+                                  text: forms[0].cta.slice(0, WA_LIMITS.buttonTextMax),
+                                  formId: forms[0].id,
+                                  flowId: forms[0].flowId,
+                                  ...(forms[0].live ? { live: true } : {}),
+                                }
+                              : { type: 'form', text: 'Open form', formId: '', flowId: '' }
+                            : { type: 'quick_reply', text: '' };
                   update({ buttons: [...draft.buttons, b] });
                 }}
                 className="min-h-11 rounded-md border border-border-input bg-bg px-3"

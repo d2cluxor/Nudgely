@@ -19,7 +19,8 @@
     "./journeys": "./src/journeys.ts",
     "./ai": "./src/ai.ts",
     "./alerts": "./src/alerts.ts",
-    "./campaign-plans": "./src/campaign-plans.ts"
+    "./campaign-plans": "./src/campaign-plans.ts",
+    "./flows": "./src/flows.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

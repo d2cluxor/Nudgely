@@ -111,6 +111,21 @@ export function routeMetaWebhook(payload: unknown): MetaRouteSlice[] {
             slice: { type: 'state_sync', item: it },
           });
         }
+      } else if (wabaId && field === 'flows') {
+        // Flow status changes and endpoint health alerts, keyed by the WABA.
+        const flowId = value.flow_id;
+        const ref = typeof flowId === 'number' || typeof flowId === 'string' ? String(flowId) : '';
+        const stamp = String(entry?.time ?? '');
+        out.push({
+          externalAccountId: wabaId,
+          dedupeKey:
+            `flows:${ref}:${str(value.event) ?? ''}:${str(value.new_status) ?? str(value.alert_state) ?? ''}:${stamp}`.slice(
+              0,
+              200,
+            ),
+          topic: 'flows',
+          slice: { type: 'flows', value },
+        });
       } else if (
         wabaId &&
         (field === 'message_template_status_update' ||
@@ -232,6 +247,14 @@ export function parseMetaSlice(slice: unknown): NormalizedEvent[] {
         },
       ];
     }
+    if (kind === 'interactive' && obj(m.interactive)?.type === 'nfm_reply') {
+      // A filled-in Flow: the answers and our flow token are in response_json (a JSON string).
+      const nfm = obj(obj(m.interactive)?.nfm_reply);
+      const responseJson = str(nfm?.response_json);
+      if (responseJson && responseJson.length <= 20_000)
+        return [{ ...base, type: 'flow', text: str(nfm?.body) ?? '', flowReply: { responseJson } }];
+      return [{ ...base, type: 'other' }];
+    }
     if (kind === 'interactive') {
       const i = obj(m.interactive);
       const reply = obj(i?.button_reply) ?? obj(i?.list_reply);
@@ -284,6 +307,23 @@ export function parseMetaSlice(slice: unknown): NormalizedEvent[] {
       ];
     }
     return [{ ...base, type: 'other' }];
+  }
+  if (s.type === 'flows') {
+    const v = obj(s.value);
+    const id = v?.flow_id;
+    const event = str(v?.event);
+    if ((typeof id !== 'string' && typeof id !== 'number') || !event) return [];
+    const status = str(v?.new_status);
+    const message = str(v?.message);
+    return [
+      {
+        kind: 'flow_status',
+        externalFlowId: String(id),
+        event,
+        ...(status ? { status: status.toLowerCase() } : {}),
+        ...(message ? { message: message.slice(0, 500) } : {}),
+      },
+    ];
   }
   if (s.type === 'message_template_status_update') {
     const v = obj(s.value);
@@ -393,9 +433,15 @@ export function metaErrorKind(
     case 1:
     case 2:
       return { kind: 'provider_unavailable', retryable: true };
+    // 139000–139004 are Flows: blocked by integrity, publish failed, invalid status, not found.
     case 100:
     case 131008:
     case 131009:
+    case 139000:
+    case 139001:
+    case 139002:
+    case 139003:
+    case 139004:
       return { kind: 'bad_request', retryable: false };
   }
   if (httpStatus === 429) return { kind: 'rate_limited', retryable: true };

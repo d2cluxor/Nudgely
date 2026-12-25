@@ -3,7 +3,13 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft, Download, TriangleAlert } from 'lucide-react';
 import { can } from '@nudgely/core';
-import { contactTimeline, getContact, listContactOrders, listErasureRequests } from '@nudgely/db';
+import {
+  contactFormResponses,
+  contactTimeline,
+  getContact,
+  listContactOrders,
+  listErasureRequests,
+} from '@nudgely/db';
 import { changeConsentAction, setBirthdayAction } from '@/app/contact-actions';
 import { requestErasureAction } from '@/app/erasure-actions';
 import { BirthdayField, ConsentChangeForm } from '@/components/contact-forms';
@@ -60,6 +66,15 @@ const NOTICES: Record<string, string> = {
     'Some details already belong to another contact and were not moved. Check for a duplicate.',
 };
 
+const formDate = new Intl.DateTimeFormat('en-IN', {
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+  timeZone: 'Asia/Kolkata',
+});
+
 export default async function ContactPage({
   params,
   searchParams,
@@ -78,6 +93,9 @@ export default async function ContactPage({
     ? await listContactOrders(appPool(), actor, contactId, 10)
     : [];
   const timeline = await contactTimeline(appPool(), actor, contactId, { before, limit: 40 });
+  const formAnswers = can(membership.role, 'contacts.read_pii')
+    ? await contactFormResponses(appPool(), actor, contactId)
+    : [];
   const canErase = can(membership.role, 'erasure.create');
   const erasures = canErase
     ? await listErasureRequests(appPool(), actor, { contactId: contact.id })
@@ -249,6 +267,41 @@ export default async function ContactPage({
                   {o.attributedCampaign ? (
                     <span className="text-fg-muted">After campaign “{o.attributedCampaign}”</span>
                   ) : null}
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
+
+        {formAnswers.length ? (
+          <section aria-labelledby="forms-title">
+            <h2 id="forms-title" className="text-h3 font-semibold">
+              Form answers
+            </h2>
+            <ul className="mt-3 grid gap-3 sm:grid-cols-2" data-testid="contact-form-answers">
+              {formAnswers.map((r, i) => (
+                <li key={i} className="rounded-lg border border-border bg-surface p-4 text-sm">
+                  <p className="flex flex-wrap items-baseline justify-between gap-2">
+                    <Link
+                      href={`/w/${slug}/templates/forms/${r.formId}`}
+                      className="font-semibold text-primary underline"
+                    >
+                      {r.formName}
+                    </Link>
+                    <span className="text-xs text-fg-muted">{formDate.format(r.submittedAt)}</span>
+                  </p>
+                  {r.answers.length ? (
+                    <dl className="mt-2 space-y-1">
+                      {r.answers.map((a) => (
+                        <div key={a.key} className="flex gap-2">
+                          <dt className="shrink-0 text-fg-muted">{a.label}:</dt>
+                          <dd className="break-words">{a.text}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  ) : (
+                    <p className="mt-2 text-fg-muted">Answers erased.</p>
+                  )}
                 </li>
               ))}
             </ul>

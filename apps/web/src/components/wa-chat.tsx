@@ -24,6 +24,7 @@ import {
   Zap,
   type LucideIcon,
   ShoppingCart,
+  ClipboardList,
 } from 'lucide-react';
 import {
   fillVariables,
@@ -276,13 +277,14 @@ function Tail({ side }: { side: 'in' | 'out' }) {
 
 export interface WaButton {
   text: string;
-  kind?: 'reply' | 'url' | 'phone' | 'copy';
+  kind?: 'reply' | 'url' | 'phone' | 'copy' | 'form';
 }
 const BUTTON_ICON: Record<NonNullable<WaButton['kind']>, LucideIcon> = {
   reply: Reply,
   url: ExternalLink,
   phone: Phone,
   copy: Copy,
+  form: ClipboardList,
 };
 
 export function WaBubble({
@@ -818,7 +820,9 @@ export function WaTemplateBubble({
         ? { text: b.text, kind: 'url' }
         : b.type === 'phone'
           ? { text: b.text, kind: 'phone' }
-          : { text: 'Copy code', kind: 'copy' },
+          : b.type === 'form'
+            ? { text: b.text, kind: 'form' }
+            : { text: 'Copy code', kind: 'copy' },
   );
   return (
     <WaBubble side="in" time={time} media={media} buttons={buttons}>

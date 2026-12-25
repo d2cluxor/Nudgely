@@ -18,6 +18,7 @@ export const WEBHOOK_EVENT_TYPES = [
   { type: 'inbound.button_reply', label: 'Customer tapped a button', group: 'Replies' },
   { type: 'inbound.text', label: 'Customer sent a message', group: 'Replies' },
   { type: 'inbound.order', label: 'Customer sent a cart from the catalog', group: 'Replies' },
+  { type: 'inbound.form_submitted', label: 'Customer filled in a form', group: 'Replies' },
   { type: 'inbound.opt_out', label: 'Customer opted out by keyword', group: 'Replies' },
   { type: 'contact.erased', label: 'Contact data erased', group: 'Contacts' },
 ] as const;

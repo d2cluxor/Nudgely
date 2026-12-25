@@ -20,6 +20,8 @@ const SANDBOX_PRODUCTS: CatalogProduct[] = [
 import {
   ProviderError,
   type AdapterContext,
+  type FlowInfo,
+  type FlowValidationError,
   type NormalizedEvent,
   type SendResult,
   type WhatsAppProvider,
@@ -111,7 +113,7 @@ export class SandboxWhatsAppProvider implements WhatsAppProvider {
     }
     if (msg.body.type === 'interactive') {
       const t = (msg.body.payload as { type?: unknown } | null)?.type;
-      if (t !== 'button' && t !== 'list' && t !== 'cta_url')
+      if (t !== 'button' && t !== 'list' && t !== 'cta_url' && t !== 'flow')
         throw new ProviderError('bad_request', false, 'interactive_type');
     }
     if (!/^\+[1-9]\d{7,14}$/.test(msg.to) || msg.to.endsWith('0000'))
@@ -145,6 +147,48 @@ export class SandboxWhatsAppProvider implements WhatsAppProvider {
     return { items: SANDBOX_PRODUCTS };
   }
 
+  // Forms: kept in memory per process; publishing checks the JSON like Meta would (basics).
+  readonly #flows = new Map<string, { name: string; status: string; json: string }>();
+  async createFlow(
+    _ctx: AdapterContext,
+    f: { name: string; categories: string[]; flowJson: string },
+  ): Promise<{ flowId: string; validationErrors: FlowValidationError[] }> {
+    if (!f.categories.length) throw new ProviderError('bad_request', false, 'flow_categories');
+    const flowId = `9${createHash('sha256').update(`${f.name}:${randomUUID()}`).digest('hex').replace(/\D/g, '').slice(0, 14).padEnd(14, '7')}`;
+    this.#flows.set(flowId, { name: f.name, status: 'draft', json: f.flowJson });
+    return { flowId, validationErrors: sandboxFlowErrors(f.flowJson) };
+  }
+  async updateFlowJson(_ctx: AdapterContext, flowId: string, flowJson: string) {
+    const f = this.#flows.get(flowId) ?? { name: 'Form', status: 'draft', json: '' };
+    if (f.status !== 'draft') throw new ProviderError('bad_request', false, '139001');
+    this.#flows.set(flowId, { ...f, json: flowJson });
+    return { validationErrors: sandboxFlowErrors(flowJson) };
+  }
+  async publishFlow(_ctx: AdapterContext, flowId: string): Promise<void> {
+    const f = this.#flows.get(flowId);
+    // A worker restart forgets drafts; treat an unknown id as valid so demos keep working.
+    if (f && sandboxFlowErrors(f.json).length)
+      throw new ProviderError('bad_request', false, '139002');
+    this.#flows.set(flowId, { name: f?.name ?? 'Form', json: f?.json ?? '', status: 'published' });
+  }
+  async deprecateFlow(_ctx: AdapterContext, flowId: string): Promise<void> {
+    const f = this.#flows.get(flowId);
+    this.#flows.set(flowId, { name: f?.name ?? 'Form', json: f?.json ?? '', status: 'deprecated' });
+  }
+  async deleteFlow(_ctx: AdapterContext, flowId: string): Promise<void> {
+    this.#flows.delete(flowId);
+  }
+  async getFlow(_ctx: AdapterContext, flowId: string): Promise<FlowInfo> {
+    const f = this.#flows.get(flowId);
+    return {
+      id: flowId,
+      name: f?.name ?? 'Form',
+      status: f?.status ?? 'published',
+      validationErrors: f ? sandboxFlowErrors(f.json) : [],
+    };
+  }
+  async setFlowPublicKey(): Promise<void> {}
+
   verifyWebhook(): boolean {
     return false; // the sandbox never receives webhooks
   }
@@ -174,4 +218,18 @@ export class SandboxWhatsAppProvider implements WhatsAppProvider {
         ]
       : [delivered];
   }
+}
+
+/** The few checks the test number makes on Flow JSON (Meta checks far more). */
+function sandboxFlowErrors(json: string): FlowValidationError[] {
+  let o: { version?: unknown; screens?: unknown };
+  try {
+    o = JSON.parse(json) as typeof o;
+  } catch {
+    return [{ message: 'INVALID_JSON: The Flow JSON is not valid JSON.' }];
+  }
+  if (typeof o.version !== 'string') return [{ message: 'MISSING_REQUIRED_PROPERTY: version' }];
+  if (!Array.isArray(o.screens) || !o.screens.length)
+    return [{ message: 'MISSING_REQUIRED_PROPERTY: screens' }];
+  return [];
 }

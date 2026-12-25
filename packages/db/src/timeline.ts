@@ -230,7 +230,9 @@ export async function contactTimeline(
                   ? ['🛍️ View product']
                   : im.kind === 'product_list'
                     ? ['🛍️ View items']
-                    : ['🛍️ View catalog'];
+                    : im.kind === 'flow'
+                      ? [`📝 ${im.flowCta}`]
+                      : ['🛍️ View catalog'];
         const session = !m.template;
         const problem =
           m.status === 'failed'

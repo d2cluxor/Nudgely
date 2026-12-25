@@ -15,6 +15,25 @@ export interface WhatsAppTemplateInput {
   media?: Record<string, { bytes: Uint8Array; mime: string; filename: string }>;
 }
 
+/** One problem Meta found in Flow JSON. */
+export interface FlowValidationError {
+  message: string;
+  line?: number;
+  column?: number;
+  /** JSON pointer-ish path, e.g. screens[0].layout.children[1]. */
+  path?: string;
+}
+
+export interface FlowInfo {
+  id: string;
+  name: string;
+  /** Lower case: draft, published, deprecated, blocked, throttled. */
+  status: string;
+  validationErrors: FlowValidationError[];
+  /** A web preview link Meta generates (expires). */
+  previewUrl?: string;
+}
+
 export type WhatsAppBillingMode = 'merchant_direct_meta' | 'platform_wallet';
 
 export interface WhatsAppProvider {
@@ -115,6 +134,27 @@ export interface WhatsAppProvider {
     catalogId: string,
     after?: string,
   ): Promise<{ items: CatalogProduct[]; next?: string }>;
+
+  // flows (WhatsApp Flows, shown as "forms") [EXT-VERIFY]
+  /** Create a draft Flow with its JSON. Meta keeps the draft even when the JSON has errors. */
+  createFlow(
+    ctx: AdapterContext,
+    f: { name: string; categories: string[]; flowJson: string; endpointUri?: string },
+  ): Promise<{ flowId: string; validationErrors: FlowValidationError[] }>;
+  /** Replace a draft Flow's JSON (published Flows cannot change). */
+  updateFlowJson(
+    ctx: AdapterContext,
+    flowId: string,
+    flowJson: string,
+  ): Promise<{ validationErrors: FlowValidationError[] }>;
+  publishFlow(ctx: AdapterContext, flowId: string): Promise<void>;
+  /** Retire a published Flow (it can no longer be sent). */
+  deprecateFlow(ctx: AdapterContext, flowId: string): Promise<void>;
+  /** Delete a draft Flow. */
+  deleteFlow(ctx: AdapterContext, flowId: string): Promise<void>;
+  getFlow(ctx: AdapterContext, flowId: string): Promise<FlowInfo>;
+  /** Upload the number's public key for Flows with live data (RSA-2048, PEM). */
+  setFlowPublicKey(ctx: AdapterContext, publicKeyPem: string): Promise<void>;
 
   // webhooks
   verifyWebhook(rawBody: Uint8Array, headers: Headers, appSecret: string): boolean;

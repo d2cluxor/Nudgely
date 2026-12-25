@@ -789,6 +789,20 @@ Open a draft campaign (Campaigns → a draft). Pick one of these; a campaign can
 
 The minute campaign sweep in the worker also picks A/B winners and starts due follow-ups. Migration `060_campaign_plans.sql` adds the columns and two worker lookups (`app.campaigns_awaiting_ab_winner`, `app.due_drip_steps`).
 
+## WhatsApp forms (Flows)
+
+Templates → **Forms**. A form opens inside WhatsApp, so customers sign up, rate an order, ask for a callback, pick a product, request a return or update an address without leaving the chat.
+
+- **Build.** Start from one of six ready-made forms or a blank one. Up to 5 pages and 8 questions a page: short and long answers, email, phone, number, date, dropdown, pick one, pick any and an opt-in tick box. The phone preview on the right shows the message and each page as WhatsApp draws it. Each answer can be saved to the contact (first or last name, email, birthday, a custom field), people who submit can get a tag, and an opt-in tick box records WhatsApp marketing consent (source `optin_form`, with the form id as evidence). Names and email only fill in blanks; an email another contact already owns is not moved.
+- **Publish.** _Publish on WhatsApp_ creates the Flow on the number's WhatsApp Business account and publishes it. Meta keeps a published Flow fixed, so _Publish changes_ creates a new Flow and retires the old one; messages already sent keep opening the old version and their answers still arrive. Meta's validation problems are shown on the form page. Flow status webhooks (blocked, throttled) update the form; subscribe the app to the `flows` field.
+- **Send.** In the inbox, the form button next to the message box sends a published form in an open chat (24-hour window). For campaigns and journeys, add an _Open a form_ button to a WhatsApp template.
+- **Answers.** Each submission appears in the chat as a summary, fires the `inbound.form_submitted` webhook, and is listed under _Responses_ (with a CSV download for people who may export personal data) and on the contact page. An optional thank-you reply is sent automatically. Erasing a contact clears their answers.
+- **Test number.** With the sandbox number, _Try it with the test number_ in the inbox lets you fill in the last form sent to the open chat as the customer would.
+
+**Live forms** (B8.4). Tick _Fill in the name we already know_, or set a first-page dropdown to _List in-stock products from the number's WhatsApp catalog_, and the form becomes live: when it opens, WhatsApp asks `POST {INGRESS_PUBLIC_URL}/flows/<number id>` for the first page. Publishing makes an RSA key pair for the number once and uploads the public key to Meta; the private key is stored sealed (AES-256-GCM, bound to the number) in `wa_flow_keys`. Ingress checks Meta's signature (`META_APP_SECRET`), decrypts the request, and answers the health check, INIT (the customer's name when the form was sent from the inbox, and up to 200 in-stock catalog products) and error reports. Set `FLOW_KEYS_SECRET` (32 bytes, `openssl rand -base64 32`) to the same value on web and ingress, and an `https` `INGRESS_PUBLIC_URL`; changing the secret means publishing live forms again. Ingress reads only through `app.flow_endpoint_key` and `app.flow_endpoint_init`.
+
+Migrations `061_forms.sql` (forms, retired Flows, responses) and `062_live_forms.sql` (keys, inbox form tokens, the two ingress functions).
+
 ## Back in stock, price drop, birthday and custom event journeys
 
 - **Back in stock / Price drop.** When a Shopify product update shows a variant going from sold

@@ -270,6 +270,9 @@ async function eraseContact(db: Queryable, workspaceId: string, contactId: strin
     `update inbound_messages set from_address = null, body = null, payload = '{}'
       where contact_id = $1 and (from_address is not null or body is not null or payload <> '{}')`,
   );
+  // Form answers are what the customer typed: keep that a form was filled in, drop the answers.
+  await n(`update wa_form_responses set answers = '[]', saved = '{}' where contact_id = $1 and (answers <> '[]' or saved <> '{}')`);
+  await n(`delete from wa_form_tokens where contact_id = $1`);
   // Ad clicks carry Meta's per-person click id: drop the id, keep the ad counts.
   await n(`update ad_clicks set ctwa_clid = null where contact_id = $1 and ctwa_clid is not null`);
   await n(`update ad_conversions set status = 'skipped', last_error = 'Contact erased'
@@ -283,7 +286,7 @@ async function eraseContact(db: Queryable, workspaceId: string, contactId: strin
       where contact_id = $1 and (email is not null or phone_e164 is not null or raw is not null or status_url is not null)`,
   );
   // Stored webhook payloads carry phone, email and reply text when the endpoint asked for them.
-  const strip = `payload #- '{data,object,phone}' #- '{data,object,email}' #- '{data,object,text}'`;
+  const strip = `payload #- '{data,object,phone}' #- '{data,object,email}' #- '{data,object,text}' #- '{data,object,answers}'`;
   const webhookPayloads =
     (await n(
       `update webhook_deliveries set payload = ${strip}

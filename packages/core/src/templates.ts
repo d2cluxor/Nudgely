@@ -47,7 +47,9 @@ export type TemplateButton =
   | { type: 'quick_reply'; text: string }
   | { type: 'url'; text: string; url: string }
   | { type: 'phone'; text: string; phone: string }
-  | { type: 'copy_code'; example: string };
+  | { type: 'copy_code'; example: string }
+  /** Opens one of the brand's forms (a published WhatsApp Flow) inside the chat. */
+  | { type: 'form'; text: string; formId: string; flowId: string; screen?: string; live?: boolean };
 
 /** A card of a media carousel (marketing): its own image or video, short text and 1–2 buttons. */
 export interface CarouselCard {
@@ -68,6 +70,8 @@ export interface TemplateOffer {
 
 /** Internal keys kept in stored components; replaced or dropped before submission. */
 const MEDIA_KEY = 'nudgely_media_file_id';
+/** Our form id on a FLOW button (Meta only knows the Flow id). */
+const FORM_KEY = 'nudgely_form_id';
 const HOURS_KEY = 'nudgely_expiry_hours';
 /** Send-time placeholder for a stored file; the worker swaps it for a Meta media id. */
 export const MEDIA_REF_PREFIX = 'nudgely-media:';
@@ -349,6 +353,13 @@ export function lintTemplate(d: TemplateDraft): LintIssue[] {
       field: 'buttons',
       message: 'Use at most one call button.',
     });
+  if (count('form') > 1)
+    issues.push({
+      code: 'form_buttons_many',
+      severity: 'error',
+      field: 'buttons',
+      message: 'Use at most one form button.',
+    });
   if (count('copy_code') > L.copyCodeButtonsMax)
     issues.push({
       code: 'copy_buttons_many',
@@ -385,6 +396,13 @@ export function lintTemplate(d: TemplateDraft): LintIssue[] {
         });
       return;
     }
+    if (b.type === 'form' && !/^\d{1,30}$/.test(b.flowId))
+      issues.push({
+        code: 'form_unpublished',
+        severity: 'error',
+        field,
+        message: `Button ${i + 1}: publish the form first (Forms page).`,
+      });
     if (!b.text.trim())
       issues.push({
         code: 'button_text',
@@ -727,6 +745,16 @@ export function toMetaComponents(d: TemplateDraft): Component[] {
             };
           case 'copy_code':
             return { type: 'COPY_CODE', example: b.example };
+          case 'form':
+            return {
+              type: 'FLOW',
+              text: b.text,
+              flow_id: b.flowId,
+              ...(b.live
+                ? { flow_action: 'data_exchange' }
+                : { navigate_screen: b.screen ?? 'PAGE_A', flow_action: 'navigate' }),
+              [FORM_KEY]: b.formId,
+            };
           case 'url': {
             const sample = d.variables[`button.${i}.1`]?.sample;
             return {
@@ -774,7 +802,7 @@ export function toSubmissionComponents(
     if (!v || typeof v !== 'object') return v;
     const out: Record<string, unknown> = {};
     for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
-      if (k === HOURS_KEY) continue;
+      if (k === HOURS_KEY || k === FORM_KEY) continue;
       if (k === MEDIA_KEY) {
         const h = typeof x === 'string' ? handles[x] : undefined;
         if (h) out.example = { header_handle: [h] };
@@ -977,6 +1005,19 @@ export function fromMetaComponents(
             { type: 'phone', text: String(b.text ?? ''), phone: String(b.phone_number ?? '') },
           ];
         if (t === 'COPY_CODE') return [{ type: 'copy_code', example: String(b.example ?? '') }];
+        if (t === 'FLOW') {
+          const screen = typeof b.navigate_screen === 'string' ? b.navigate_screen : undefined;
+          return [
+            {
+              type: 'form',
+              text: String(b.text ?? ''),
+              formId: typeof b[FORM_KEY] === 'string' ? (b[FORM_KEY] as string) : '',
+              flowId: String(b.flow_id ?? ''),
+              ...(screen ? { screen } : {}),
+              ...(b.flow_action === 'data_exchange' ? { live: true } : {}),
+            },
+          ];
+        }
         return [];
       });
     }
@@ -1032,6 +1073,23 @@ export function parseDraft(input: unknown): TemplateDraft | null {
       buttons.push({ type: 'phone', text, phone: raw.phone as string });
     else if (raw.type === 'copy_code' && str(raw.example, 50) !== null)
       buttons.push({ type: 'copy_code', example: raw.example as string });
+    else if (
+      raw.type === 'form' &&
+      typeof raw.formId === 'string' &&
+      /^[0-9a-f-]{36}$/i.test(raw.formId) &&
+      typeof raw.flowId === 'string' &&
+      raw.flowId.length <= 30
+    )
+      buttons.push({
+        type: 'form',
+        text,
+        formId: raw.formId,
+        flowId: raw.flowId,
+        ...(typeof raw.screen === 'string' && /^[A-Z_]{1,20}$/.test(raw.screen)
+          ? { screen: raw.screen }
+          : {}),
+        ...(raw.live === true ? { live: true } : {}),
+      });
     else return null;
   }
 

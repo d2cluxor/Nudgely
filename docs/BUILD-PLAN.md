@@ -62,8 +62,8 @@ so nothing waits on paperwork.
 | B5  | **Public REST API** with key management and OpenAPI docs (build step 7) — ✅ Done                                         | M      | No                  |
 | B6  | **New journeys**: back in stock, price drop, birthday, custom API event — ✅ Done                                         | M      | Shopify Partner app |
 | B7  | **Campaigns**: A/B tests, recurring and drip, send to a CSV — ✅ Done                                                     | M      | No                  |
-| B8  | **WhatsApp Flows** (in-chat forms): static first, then dynamic with an encrypted endpoint per brand — **Next**            | M / L  | Meta app            |
-| B9  | **Pay inside WhatsApp**: payment-link templates, then "review and pay" order messages with Razorpay or UPI                | S → M  | Razorpay; Meta      |
+| B8  | **WhatsApp Flows** (in-chat forms): static first, then dynamic with an encrypted endpoint per brand — ✅ Done             | M / L  | Meta app            |
+| B9  | **Pay inside WhatsApp**: payment-link templates, then "review and pay" order messages with Razorpay or UPI — **Next**     | S → M  | Razorpay; Meta      |
 | B10 | **Phone-friendly inbox** (installable web app with notifications)                                                         | M      | No                  |
 | B11 | **Visual journey editor** (build step 9)                                                                                  | L      | No                  |
 

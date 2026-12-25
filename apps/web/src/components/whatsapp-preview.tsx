@@ -86,7 +86,9 @@ export function WhatsAppPreview({
           ? 'phone'
           : b.type === 'copy_code'
             ? 'copy'
-            : 'reply',
+            : b.type === 'form'
+              ? 'form'
+              : 'reply',
   }));
   if (visible.length > 3) shown.push({ text: 'See all options', kind: 'reply' });
 

@@ -3,6 +3,7 @@ import type { CredentialVault } from './credentials';
 import { recordMessageStatus } from './campaigns';
 import { ChannelError, channelAccountById, type ChannelAccount } from './channels';
 import { applyCoexistenceSlice } from './embedded-signup';
+import { applyFlowStatus } from './forms';
 import { activateReadyJourneys } from './journeys';
 import { processInboundMessage, type InboundOptions } from './replies';
 import { MAX_INBOUND_ATTEMPTS } from './shopify-sync';
@@ -313,6 +314,7 @@ export async function processWhatsAppEvents(pool: Pool, workspaceId: string, lim
             receivedAt: p.occurredAt,
             media: p.media ?? null,
             order: p.order ?? null,
+            flowReply: p.flowReply ?? null,
           }, opts);
         } else if (p.kind === 'template_status') {
           await withWorkspace(pool, sys(workspaceId), async (db) => {
@@ -326,6 +328,12 @@ export async function processWhatsAppEvents(pool: Pool, workspaceId: string, lim
               note = 'template not found';
             }
           });
+        } else if (p.kind === 'flow_status') {
+          const hit = await withWorkspace(pool, sys(workspaceId), (db) => applyFlowStatus(db, p));
+          if (!hit) {
+            status = 'ignored';
+            note = 'form not found';
+          }
         } else if (p.kind === 'template_category') {
           // Meta re-categorised a template: marketing ones must go to the Marketing Messages API.
           await withWorkspace(pool, sys(workspaceId), async (db) => {

@@ -503,6 +503,9 @@ async function buildObject(db: Queryable, ev: EventRow, pii: boolean): Promise<R
       button_payload: (msg.payload.button_payload as string | undefined) ?? null,
       keyword: (msg.payload.keyword as string | undefined) ?? null,
       journey: msg.payload.journey_enrollment_id ? { enrollment_id: msg.payload.journey_enrollment_id, choice: msg.payload.choice ?? null } : null,
+      ...(ev.event_type === 'inbound.form_submitted'
+        ? { form_id: (msg.payload.form_id as string | undefined) ?? null, answers: pii ? await formAnswers(db, msg.id) : null }
+        : {}),
       received_at: msg.received_at,
       ...(await contactBits(db, ev.contact_id, pii)),
     };
@@ -743,4 +746,14 @@ export async function workspacesWithWebhookWork(pool: Pool, limit = 200): Promis
 /** Personal data shown on the endpoint page is masked (doc 10). */
 export function maskedContact(phone: string | null, email: string | null): string {
   return phone ? maskPhone(phone) : email ? maskEmail(email) : '—';
+}
+
+/** A form submission's answers ({key: text}) for the webhook payload. */
+async function formAnswers(db: Queryable, inboundId: string): Promise<Record<string, string> | null> {
+  const r = await db.query<{ answers: Array<{ key: string; text: string }> }>(
+    `select answers from wa_form_responses where inbound_message_id = $1`,
+    [inboundId],
+  );
+  const a = r.rows[0]?.answers;
+  return Array.isArray(a) ? Object.fromEntries(a.map((x) => [x.key, x.text])) : null;
 }

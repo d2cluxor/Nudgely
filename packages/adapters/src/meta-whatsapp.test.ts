@@ -540,3 +540,130 @@ describe('Click-to-WhatsApp ad events', () => {
     await expect(meta.connectCatalog(ctx, '../me')).rejects.toBeInstanceOf(ProviderError);
   });
 });
+
+describe('WhatsApp Flows (forms)', () => {
+  it('creates, updates, publishes, reads and retires a Flow', async () => {
+    const calls: Array<{ url: string; method: string; body: unknown; form?: FormData }> = [];
+    const replies: unknown[] = [
+      { id: '1234567890', success: true, validation_errors: [] },
+      {
+        success: true,
+        validation_errors: [
+          {
+            error: 'INVALID_PROPERTY_VALUE',
+            error_type: 'FLOW_JSON_ERROR',
+            message: 'Invalid value found for property label.',
+            line_start: 10,
+            column_start: 21,
+            pointers: [{ path: 'screens[0].layout.children[1].label' }],
+          },
+          { nothing: true },
+        ],
+      },
+      { success: true },
+      {
+        id: '1234567890',
+        name: 'VIP list',
+        status: 'PUBLISHED',
+        validation_errors: [],
+        preview: {
+          preview_url: 'https://business.facebook.com/wa/manage/flows/1234567890/preview/?token=x',
+        },
+      },
+      { success: true },
+      { success: true },
+      { success: true },
+    ];
+    const fn = (async (url: string, init: RequestInit) => {
+      calls.push({
+        url,
+        method: init.method ?? 'GET',
+        body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined,
+        ...(init.body instanceof FormData ? { form: init.body } : {}),
+      });
+      return new Response(JSON.stringify(replies.shift() ?? {}), { status: 200 });
+    }) as unknown as typeof fetch;
+    const meta = new MetaCloudWhatsAppProvider({ fetch: fn, graphVersion: 'v23.0' });
+    const json = JSON.stringify({ version: '7.3', screens: [] });
+
+    const created = await meta.createFlow(ctx, {
+      name: 'VIP list',
+      categories: ['SIGN_UP'],
+      flowJson: json,
+    });
+    expect(created).toEqual({ flowId: '1234567890', validationErrors: [] });
+    expect(calls[0]).toMatchObject({
+      url: 'https://graph.facebook.com/v23.0/102290129340398/flows',
+      method: 'POST',
+      body: { name: 'VIP list', categories: ['SIGN_UP'], flow_json: json },
+    });
+
+    const upd = await meta.updateFlowJson(ctx, '1234567890', json);
+    expect(upd.validationErrors).toEqual([
+      {
+        message: 'INVALID_PROPERTY_VALUE: Invalid value found for property label.',
+        line: 10,
+        column: 21,
+        path: 'screens[0].layout.children[1].label',
+      },
+    ]);
+    expect(calls[1]!.url).toBe('https://graph.facebook.com/v23.0/1234567890/assets');
+    expect(calls[1]!.form?.get('asset_type')).toBe('FLOW_JSON');
+    expect(calls[1]!.form?.get('name')).toBe('flow.json');
+    expect(await (calls[1]!.form?.get('file') as Blob).text()).toBe(json);
+
+    await meta.publishFlow(ctx, '1234567890');
+    expect(calls[2]).toMatchObject({
+      url: 'https://graph.facebook.com/v23.0/1234567890/publish',
+      method: 'POST',
+    });
+
+    const info = await meta.getFlow(ctx, '1234567890');
+    expect(info).toEqual({
+      id: '1234567890',
+      name: 'VIP list',
+      status: 'published',
+      validationErrors: [],
+      previewUrl: 'https://business.facebook.com/wa/manage/flows/1234567890/preview/?token=x',
+    });
+    expect(decodeURIComponent(calls[3]!.url)).toContain(
+      'fields=id,name,status,validation_errors,preview.invalidate(false)',
+    );
+
+    await meta.deprecateFlow(ctx, '1234567890');
+    await meta.deleteFlow(ctx, '1234567890');
+    expect(calls[4]).toMatchObject({
+      url: 'https://graph.facebook.com/v23.0/1234567890/deprecate',
+      method: 'POST',
+    });
+    expect(calls[5]).toMatchObject({
+      url: 'https://graph.facebook.com/v23.0/1234567890',
+      method: 'DELETE',
+    });
+
+    const pem = '-----BEGIN PUBLIC KEY-----\nMIIBIjANBg\n-----END PUBLIC KEY-----\n';
+    await meta.setFlowPublicKey(ctx, pem);
+    expect(calls[6]!.url).toBe(
+      'https://graph.facebook.com/v23.0/106540352242922/whatsapp_business_encryption',
+    );
+    expect(calls[6]!.form?.get('business_public_key')).toBe(pem.trim());
+
+    await expect(meta.publishFlow(ctx, '../etc')).rejects.toMatchObject({
+      providerCode: 'bad_flow_id',
+    });
+    await expect(meta.setFlowPublicKey(ctx, 'nope')).rejects.toMatchObject({
+      providerCode: 'bad_public_key',
+    });
+  });
+
+  it('maps a publish refusal to a final error', async () => {
+    const fn = (async () =>
+      new Response(JSON.stringify({ error: { code: 139002, message: 'Publishing failed' } }), {
+        status: 400,
+      })) as unknown as typeof fetch;
+    const meta = new MetaCloudWhatsAppProvider({ fetch: fn });
+    const err = await meta.publishFlow(ctx, '1234567890').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect(err).toMatchObject({ kind: 'bad_request', providerCode: '139002', retryable: false });
+  });
+});

@@ -21,6 +21,7 @@ export * from './notifications';
 export * from './meta-whatsapp';
 export * from './meta-rules';
 export * from './interactive';
+export * from './flows';
 export * from './catalog';
 export * from './chat-menu';
 export * from './media';

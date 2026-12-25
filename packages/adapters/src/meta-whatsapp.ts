@@ -14,6 +14,8 @@ import {
 import {
   ProviderError,
   type AdapterContext,
+  type FlowInfo,
+  type FlowValidationError,
   type NormalizedEvent,
   type SendResult,
   type WhatsAppProvider,
@@ -671,6 +673,113 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
     return { items, ...(cursor ? { next: cursor } : {}) };
   }
 
+  // -- flows (forms) ------------------------------------------------------------------------
+
+  /** Multipart POST (Flow JSON upload, public key), with the same error mapping as #call. */
+  async #form(ctx: AdapterContext, path: string, form: FormData): Promise<Json> {
+    return ctx.credentials.use(async (secret) => {
+      let res: Response;
+      try {
+        res = await this.#fetch(`${this.#base}${path}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${secret.toString('utf8')}` },
+          body: form,
+          signal: ctx.signal
+            ? AbortSignal.any([ctx.signal, AbortSignal.timeout(this.#timeout * 2)])
+            : AbortSignal.timeout(this.#timeout * 2),
+        });
+      } catch {
+        throw new ProviderError('provider_unavailable', true, 'network');
+      }
+      const data = ((await res.json().catch(() => ({}))) ?? {}) as Json;
+      if (!res.ok || data.error) {
+        const code = (data.error as { code?: number } | undefined)?.code;
+        const { kind, retryable } = metaErrorKind(code, res.status);
+        throw new ProviderError(
+          kind,
+          retryable,
+          code !== undefined ? String(code) : `http_${res.status}`,
+        );
+      }
+      return data;
+    });
+  }
+
+  #flowId(id: string): string {
+    if (!/^\d{1,30}$/.test(id)) throw new ProviderError('bad_request', false, 'bad_flow_id');
+    return id;
+  }
+
+  async createFlow(
+    ctx: AdapterContext,
+    f: { name: string; categories: string[]; flowJson: string; endpointUri?: string },
+  ): Promise<{ flowId: string; validationErrors: FlowValidationError[] }> {
+    const r = await this.#call(ctx, 'POST', `/${this.#waba(ctx)}/flows`, {
+      name: f.name.slice(0, 200),
+      categories: f.categories,
+      flow_json: f.flowJson,
+      ...(f.endpointUri ? { endpoint_uri: f.endpointUri } : {}),
+    });
+    const flowId = typeof r.id === 'string' || typeof r.id === 'number' ? String(r.id) : '';
+    if (!/^\d{1,30}$/.test(flowId))
+      throw new ProviderError('provider_unavailable', true, 'bad_flow_response');
+    return { flowId, validationErrors: parseFlowErrors(r.validation_errors) };
+  }
+
+  async updateFlowJson(
+    ctx: AdapterContext,
+    flowId: string,
+    flowJson: string,
+  ): Promise<{ validationErrors: FlowValidationError[] }> {
+    const form = new FormData();
+    form.set('file', new Blob([flowJson], { type: 'application/json' }), 'flow.json');
+    form.set('name', 'flow.json');
+    form.set('asset_type', 'FLOW_JSON');
+    const r = await this.#form(ctx, `/${this.#flowId(flowId)}/assets`, form);
+    return { validationErrors: parseFlowErrors(r.validation_errors) };
+  }
+
+  async publishFlow(ctx: AdapterContext, flowId: string): Promise<void> {
+    await this.#call(ctx, 'POST', `/${this.#flowId(flowId)}/publish`);
+  }
+
+  async deprecateFlow(ctx: AdapterContext, flowId: string): Promise<void> {
+    await this.#call(ctx, 'POST', `/${this.#flowId(flowId)}/deprecate`);
+  }
+
+  async deleteFlow(ctx: AdapterContext, flowId: string): Promise<void> {
+    await this.#call(ctx, 'DELETE', `/${this.#flowId(flowId)}`);
+  }
+
+  async getFlow(ctx: AdapterContext, flowId: string): Promise<FlowInfo> {
+    const fields = 'id,name,status,validation_errors,preview.invalidate(false)';
+    const r = await this.#call(
+      ctx,
+      'GET',
+      `/${this.#flowId(flowId)}?fields=${encodeURIComponent(fields)}`,
+    );
+    const preview = (r.preview ?? {}) as { preview_url?: unknown };
+    const url =
+      typeof preview.preview_url === 'string' && /^https:\/\//.test(preview.preview_url)
+        ? preview.preview_url
+        : undefined;
+    return {
+      id: flowId,
+      name: typeof r.name === 'string' ? r.name.slice(0, 200) : '',
+      status: typeof r.status === 'string' ? r.status.toLowerCase() : 'draft',
+      validationErrors: parseFlowErrors(r.validation_errors),
+      ...(url ? { previewUrl: url } : {}),
+    };
+  }
+
+  async setFlowPublicKey(ctx: AdapterContext, publicKeyPem: string): Promise<void> {
+    if (!/^-----BEGIN PUBLIC KEY-----[\s\S]+-----END PUBLIC KEY-----\s*$/.test(publicKeyPem))
+      throw new ProviderError('bad_request', false, 'bad_public_key');
+    const form = new FormData();
+    form.set('business_public_key', publicKeyPem.trim());
+    await this.#form(ctx, `/${this.#phone(ctx)}/whatsapp_business_encryption`, form);
+  }
+
   // -- webhooks (signature is verified in ingress) ------------------------------------------
 
   verifyWebhook(): boolean {
@@ -689,4 +798,26 @@ function firstMessageId(r: Json): string {
     string | undefined;
   if (!id) throw new ProviderError('unknown', false, 'no_message_id');
   return id;
+}
+
+/** Meta's validation_errors array, kept short and readable. */
+export function parseFlowErrors(raw: unknown): FlowValidationError[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 50).flatMap((e) => {
+    if (!e || typeof e !== 'object') return [];
+    const o = e as Record<string, unknown>;
+    const message = [o.error, o.message].filter((x) => typeof x === 'string' && x).join(': ');
+    if (!message) return [];
+    const ptr = Array.isArray(o.pointers)
+      ? (o.pointers[0] as { path?: unknown } | undefined)
+      : undefined;
+    return [
+      {
+        message: message.slice(0, 300),
+        ...(typeof o.line_start === 'number' ? { line: o.line_start } : {}),
+        ...(typeof o.column_start === 'number' ? { column: o.column_start } : {}),
+        ...(typeof ptr?.path === 'string' ? { path: ptr.path.slice(0, 200) } : {}),
+      },
+    ];
+  });
 }

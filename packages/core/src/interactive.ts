@@ -63,7 +63,25 @@ export type InteractiveMessage =
       sections: ProductSection[];
     }
   /** The whole catalog, with a "View catalog" button. */
-  | { kind: 'catalog'; body: string; footer?: string; thumbnailRetailerId?: string };
+  | { kind: 'catalog'; body: string; footer?: string; thumbnailRetailerId?: string }
+  /** A WhatsApp Flow (form) opened by a button; the reply carries `flowToken`. */
+  | {
+      kind: 'flow';
+      body: string;
+      header?: string;
+      footer?: string;
+      flowId: string;
+      flowCta: string;
+      flowToken: string;
+      /** First screen; Meta defaults to the Flow's entry screen. */
+      screen?: string;
+      /** A draft Flow can be sent for testing only in draft mode. */
+      draft?: boolean;
+      /** Our form's name, for previews. */
+      formName?: string;
+      /** A live form opens by asking our endpoint for its first screen. */
+      live?: boolean;
+    };
 
 export interface ProductSection {
   title: string;
@@ -79,6 +97,16 @@ export function validateInteractive(m: InteractiveMessage): string[] {
   const len = (v: string | undefined) => (v ?? '').trim().length;
   if (m.kind === 'product' || m.kind === 'product_list' || m.kind === 'catalog')
     return validateProductMessage(m, len);
+  if (m.kind === 'flow') {
+    if (!len(m.body)) errs.push('The message text is empty.');
+    if (len(m.body) > L.body) errs.push(`Keep the message under ${L.body} characters.`);
+    if (len(m.header) > L.header) errs.push(`Keep the heading under ${L.header} characters.`);
+    if (len(m.footer) > L.footer) errs.push(`Keep the footer under ${L.footer} characters.`);
+    if (!len(m.flowCta) || len(m.flowCta) > 30) errs.push('The form button needs 1–30 characters.');
+    if (!/^\d{1,30}$/.test(m.flowId)) errs.push('Publish the form first.');
+    if (!m.flowToken || m.flowToken.length > 200) errs.push('The form link is missing.');
+    return errs;
+  }
   if (!len(m.body)) errs.push('The message text is empty.');
   if (len(m.body) > L.body) errs.push(`Keep the message under ${L.body} characters.`);
   if (len(m.header) > L.header) errs.push(`Keep the heading under ${L.header} characters.`);
@@ -203,6 +231,27 @@ export function toMetaInteractive(m: InteractiveMessage): Record<string, unknown
           : {}),
       },
     };
+  if (m.kind === 'flow')
+    return {
+      type: 'flow',
+      ...common,
+      action: {
+        name: 'flow',
+        parameters: {
+          flow_message_version: '3',
+          flow_id: m.flowId,
+          flow_cta: m.flowCta.trim(),
+          flow_token: m.flowToken,
+          ...(m.draft ? { mode: 'draft' } : {}),
+          ...(m.live
+            ? { flow_action: 'data_exchange' }
+            : {
+                flow_action: 'navigate',
+                ...(m.screen ? { flow_action_payload: { screen: m.screen } } : {}),
+              }),
+        },
+      },
+    };
   if (m.kind === 'buttons')
     return {
       type: 'button',
@@ -253,6 +302,7 @@ export function interactivePreview(m: InteractiveMessage): string {
     return `🛍️ ${m.header ?? 'Products'} (${n} ${n === 1 ? 'product' : 'products'})\n${m.body.trim()}`;
   }
   if (m.kind === 'catalog') return `🛍️ Catalog\n${m.body.trim()}`;
+  if (m.kind === 'flow') return `${m.body.trim()}\n[📝 ${m.flowCta}]`;
   return `${m.body.trim()}\n[${m.displayText}] ${m.url}`;
 }
 
@@ -310,6 +360,21 @@ export function parseInteractive(raw: unknown): InteractiveMessage | null {
           : [],
       })),
     };
+  if (o.kind === 'flow') {
+    const screen = opt(o.screen);
+    const formName = opt(o.formName);
+    return {
+      kind: 'flow',
+      ...base,
+      flowId: s(o.flowId),
+      flowCta: s(o.flowCta),
+      flowToken: s(o.flowToken),
+      ...(screen ? { screen } : {}),
+      ...(o.draft === true ? { draft: true } : {}),
+      ...(formName ? { formName } : {}),
+      ...(o.live === true ? { live: true } : {}),
+    };
+  }
   if (o.kind === 'catalog') {
     const thumb = opt(o.thumbnailRetailerId);
     return {

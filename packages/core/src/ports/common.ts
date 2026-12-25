@@ -92,7 +92,7 @@ export type NormalizedEvent =
       /** The name on the customer's WhatsApp profile (used only to name a new contact). */
       profileName?: string;
       occurredAt: Date;
-      type: 'text' | 'button' | 'interactive' | 'media' | 'order' | 'other';
+      type: 'text' | 'button' | 'interactive' | 'media' | 'order' | 'flow' | 'other';
       text?: string;
       buttonPayload?: string;
       contextProviderMessageId?: string;
@@ -100,6 +100,8 @@ export type NormalizedEvent =
       referral?: AdReferral;
       /** A cart the customer sent from the catalog. */
       order?: InboundOrder;
+      /** A filled-in WhatsApp Flow (form): Meta's response_json string (holds our flow token). */
+      flowReply?: { responseJson: string };
       /** A photo, video, voice note, sticker or document: Meta's media id, to download later. */
       media?: {
         kind: 'image' | 'video' | 'audio' | 'document' | 'sticker';
@@ -111,6 +113,14 @@ export type NormalizedEvent =
       };
     }
   | { kind: 'template_status'; externalTemplateId: string; status: string; reason?: string }
+  /** A Flow changed status (published, blocked, throttled...) or raised an endpoint alert. */
+  | {
+      kind: 'flow_status';
+      externalFlowId: string;
+      event: string;
+      status?: string;
+      message?: string;
+    }
   /** Meta re-categorised an approved template (e.g. utility → marketing). */
   | { kind: 'template_category'; externalTemplateId: string; category: string }
   | {

@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  ClipboardList,
   FileText,
   Lock,
   MessageSquareText,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import { startTransition, useActionState, useEffect, useRef, useState } from 'react';
 import type { FormState } from '@/app/actions';
+import { FormPicker, type FormPickerActions } from './form-picker';
 import { ProductPicker, type ProductActions } from './product-picker';
 
 const QUICK = ['🙏', '😊', '👍', '🎉', '🚚', '✅'];
@@ -52,9 +54,12 @@ export function WaComposer({
   savedReplies = [],
   firstName,
   products,
+  forms,
 }: {
   /** Catalog products (search + send); shows the shopping-bag button when given. */
   products?: ProductActions;
+  /** Published forms to send; shows the form button when given. */
+  forms?: FormPickerActions;
   action: (prev: FormState, form: FormData) => Promise<FormState>;
   /** Sends a photo or PDF (field `file`) with an optional caption (`text`). */
   attachAction?: (prev: FormState, form: FormData) => Promise<FormState>;
@@ -80,6 +85,7 @@ export function WaComposer({
   const [savedId, setSavedId] = useState<string | null>(null);
   const [picker, setPicker] = useState(false);
   const [shop, setShop] = useState(false);
+  const [formOpen, setFormOpen] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -292,6 +298,9 @@ export function WaComposer({
       {shop && products && mode === 'reply' ? (
         <ProductPicker actions={products} onClose={() => setShop(false)} />
       ) : null}
+      {formOpen && forms && mode === 'reply' ? (
+        <FormPicker actions={forms} onClose={() => setFormOpen(false)} />
+      ) : null}
       {emoji ? (
         <div className="mb-2 flex gap-1" role="group" aria-label="Add an emoji">
           {QUICK.map((e) => (
@@ -346,6 +355,17 @@ export function WaComposer({
             className="grid size-10 shrink-0 place-items-center rounded-full text-wa-meta hover:bg-black/5"
           >
             <ShoppingBag aria-hidden className="size-5" />
+          </button>
+        ) : null}
+        {forms && mode === 'reply' ? (
+          <button
+            type="button"
+            aria-label="Send a form"
+            aria-pressed={formOpen}
+            onClick={() => setFormOpen((v) => !v)}
+            className="grid size-10 shrink-0 place-items-center rounded-full text-wa-meta hover:bg-black/5"
+          >
+            <ClipboardList aria-hidden className="size-5" />
           </button>
         ) : null}
         {attachAction && mode === 'reply' ? (

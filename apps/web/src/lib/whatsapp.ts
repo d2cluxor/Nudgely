@@ -1,6 +1,7 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { contextForAccount } from '@nudgely/adapters';
+import { flowKeysSecret } from '@nudgely/crypto';
 import { META_GRAPH_VERSION_DEFAULT } from '@nudgely/core';
 import type { AdapterContext } from '@nudgely/core/ports';
 import { sendAccount } from '@nudgely/db';
@@ -64,4 +65,21 @@ export function embeddedSignupConfig(): {
     // Overridable for tests only; production always loads Meta's SDK.
     sdkUrl: process.env.META_SDK_URL || 'https://connect.facebook.net/en_US/sdk.js',
   };
+}
+
+/** Live forms: our data endpoint for a number, and the key-sealing secret. Null when not set up. */
+export function flowEndpointSetup(): {
+  endpointUrl: (accountId: string) => string;
+  secret: Buffer;
+} | null {
+  const base = (process.env.INGRESS_PUBLIC_URL || '').replace(/\/+$/, '');
+  let secret: Buffer | null;
+  try {
+    secret = flowKeysSecret();
+  } catch {
+    secret = null;
+  }
+  if (!base.startsWith('https://') || !secret) return null;
+  const key = secret;
+  return { endpointUrl: (accountId) => `${base}/flows/${accountId}`, secret: key };
 }

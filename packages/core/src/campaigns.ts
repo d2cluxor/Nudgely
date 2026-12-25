@@ -5,6 +5,7 @@ import {
   type TemplateDraft,
   type TemplateCategory,
 } from './templates';
+import { flowToken } from './flows';
 
 /**
  * Broadcast campaign rules (FR-CMP-*, doc 03 F-09). Pure logic shared by the web app, the
@@ -364,6 +365,13 @@ export function buildSendComponents(
     });
   }
   d.buttons.forEach((b, i) => {
+    if (b.type === 'form')
+      components.push({
+        type: 'button',
+        sub_type: 'flow',
+        index: String(i),
+        parameters: [{ type: 'action', action: { flow_token: flowToken(b.formId, 'tpl') } }],
+      });
     if (b.type === 'copy_code')
       components.push({
         type: 'button',

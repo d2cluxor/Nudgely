@@ -73,7 +73,7 @@ describe('sandbox WhatsApp', () => {
     await expect(
       p.sendSessionMessage(ctx, {
         to: '+919876543210',
-        body: { type: 'interactive', payload: { type: 'flow' } },
+        body: { type: 'interactive', payload: { type: 'location_request_message' } },
         clientReference: 'm5',
       }),
     ).rejects.toBeInstanceOf(ProviderError);
@@ -89,5 +89,39 @@ describe('sandbox WhatsApp', () => {
   it('picks the Meta adapter for meta_cloud and refuses unknown providers', () => {
     expect(whatsAppProviderFor('meta_cloud').id).toBe('meta_cloud');
     expect(() => whatsAppProviderFor('bsp_unknown')).toThrow(ProviderError);
+  });
+});
+
+describe('sandbox forms', () => {
+  it('creates, publishes and sends a form on the test number', async () => {
+    const p = new SandboxWhatsAppProvider();
+    const sctx = {
+      workspaceId: 'ws',
+      channelAccountId: 'a',
+      requestId: 'r',
+      credentials: { use: async <T>(f: (b: Buffer) => Promise<T>) => f(Buffer.from('')) },
+    };
+    const bad = await p.createFlow(sctx, {
+      name: 'X',
+      categories: ['OTHER'],
+      flowJson: '{"screens":[]}',
+    });
+    expect(bad.validationErrors[0]!.message).toContain('version');
+    await expect(p.publishFlow(sctx, bad.flowId)).rejects.toBeInstanceOf(ProviderError);
+    const fixed = await p.updateFlowJson(
+      sctx,
+      bad.flowId,
+      '{"version":"7.3","screens":[{"id":"PAGE_A"}]}',
+    );
+    expect(fixed.validationErrors).toEqual([]);
+    await p.publishFlow(sctx, bad.flowId);
+    expect((await p.getFlow(sctx, bad.flowId)).status).toBe('published');
+    await expect(p.updateFlowJson(sctx, bad.flowId, '{}')).rejects.toBeInstanceOf(ProviderError);
+    const sent = await p.sendSessionMessage(sctx, {
+      to: '+919876543210',
+      body: { type: 'interactive', payload: { type: 'flow' } },
+      clientReference: 'f1',
+    });
+    expect(sent.providerMessageId).toMatch(/^sbx\./);
   });
 });

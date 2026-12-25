@@ -4,7 +4,7 @@ import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { MARKETING_TTL_OPTIONS, can } from '@nudgely/core';
 import { TEMPLATE_LANGUAGES } from '@nudgely/core/templates';
-import { getTemplate, listChannelAccounts } from '@nudgely/db';
+import { getTemplate, listChannelAccounts, publishedForms } from '@nudgely/db';
 import {
   addLanguageAction,
   deleteTemplateAction,
@@ -47,6 +47,7 @@ export default async function TemplatePage({
         (a) => a.channel === 'whatsapp' && a.status === 'active',
       )
     : undefined;
+  const forms = canWrite ? await publishedForms(appPool(), actor) : [];
   const otherLanguages = TEMPLATE_LANGUAGES.filter((l) => l.code !== t.draft.language);
 
   return (
@@ -136,6 +137,14 @@ export default async function TemplatePage({
           save={saveTemplateAction.bind(null, slug, t.id)}
           uploadMedia={uploadTemplateMediaAction.bind(null, slug)}
           mediaBase={`/w/${slug}/media`}
+          forms={forms.map((f) => ({
+            id: f.id,
+            name: f.name,
+            flowId: f.flowId,
+            cta: f.cta,
+            live: f.live,
+          }))}
+          formsHref={`/w/${slug}/templates/forms`}
         />
 
         <div className="grid gap-6 md:grid-cols-2">

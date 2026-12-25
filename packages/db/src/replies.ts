@@ -30,6 +30,7 @@ import { attachSimulatedMedia, recordInboundMedia } from './media';
 import { applyEntryPoint, matchEntryPoint, prepareEntryContact, type EntryOutcome } from './entry-points';
 import type { IdentityHasher } from './identity-hasher';
 import { handleMenuInbound, type MenuOutcome } from './chat-menu';
+import { applyFormReply, latestFormSentTo, prepareFormReply } from './forms';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -79,6 +80,8 @@ export interface InboundMessage {
   media?: { kind: string; id: string; mime?: string | null; filename?: string | null; sha256?: string | null; voice?: boolean } | null;
   /** A cart sent from the WhatsApp catalog. */
   order?: InboundOrder | null;
+  /** A filled-in form (WhatsApp Flow): Meta's response_json. */
+  flowReply?: { responseJson: string } | null;
   /** The test number only: a file the simulated customer sent, stored directly. */
   simulatedFile?: { bytes: Uint8Array; name?: string | null } | null;
 }
@@ -103,6 +106,8 @@ export interface InboundResult {
   mediaPending?: boolean;
   /** The message came from a link, QR code or the website button. */
   entryPoint?: EntryOutcome | null;
+  /** A form submission was stored (and applied to the contact). */
+  form?: { formId: string; responseId: string | null; optedIn: boolean; thankYouQueued: boolean } | null;
 }
 
 export interface InboundOptions {
@@ -136,12 +141,16 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
     throw new ReplyError('invalid', 'Malformed inbound message.');
   // Hashing needs the workspace key, so it happens before the transaction (only for "(ref: …)").
   const prepared = await prepareEntryContact(opts.hasher, workspaceId, { text: msg.text ?? null, from: phoneOk ? msg.from : null, profileName: msg.profileName ?? null });
+  const formPrepared = msg.flowReply ? await prepareFormReply(opts.hasher, workspaceId, msg.flowReply.responseJson) : null;
   const adPrepared = prepared
     ? null
     : await prepareAdContact(opts.hasher, workspaceId, { from: phoneOk ? msg.from : null, profileName: msg.profileName ?? null, referral: msg.referral ?? null });
   return withWorkspace(pool, { workspaceId, actorType: 'system' }, async (db) => {
     const rules = await activeRules(db);
-    const cls = classifyInbound({ type: msg.type, text: msg.text, payload: msg.payload }, rules);
+    // A form submission is not a keyword or a question (its text is just "Sent").
+    const cls = msg.flowReply
+      ? { intent: 'other' as InboundIntent, action: null, matched: null }
+      : classifyInbound({ type: msg.type, text: msg.text, payload: msg.payload }, rules);
     // Match on the phone first, then on the BSUID (a customer who switched to a WhatsApp
     // username keeps their contact). A phone match learns the BSUID for next time.
     const contact = await db.query<{ id: string; phone_e164: string | null; whatsapp_bsuid: string | null }>(
@@ -203,6 +212,13 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
         if (mediaFileId) await db.query(`update media_files set contact_id = $2 where id = $1 and contact_id is null`, [mediaFileId, contactId]);
       }
     }
+    let form: Awaited<ReturnType<typeof applyFormReply>> = null;
+    if (msg.flowReply)
+      form = await applyFormReply(db, workspaceId, {
+        inboundId: id, contactId, channelAccountId: msg.channelAccountId, responseJson: msg.flowReply.responseJson,
+        contextProviderMessageId: msg.contextProviderMessageId ?? null, to: replyTo, receivedAt: msg.receivedAt,
+        providerMessageId: msg.providerMessageId, ...(formPrepared ? { prepared: formPrepared } : {}),
+      });
     if (msg.simulatedFile)
       await attachSimulatedMedia(db, workspaceId, { inboundId: id, contactId, channelAccountId: msg.channelAccountId, ...msg.simulatedFile });
 
@@ -266,7 +282,7 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
     // Doc 08 §11 routing order: opt-out/opt-in keywords first (above), then the chat menu
     // (its own list choices, and "hi"/"menu"), then journey replies, then the AI assistant.
     let menu: MenuOutcome = null;
-    if (contactId && !cls.action && replyTo)
+    if (contactId && !cls.action && replyTo && !msg.flowReply)
       menu = await handleMenuInbound(db, workspaceId, {
         inboundId: id, contactId, to: replyTo, channelAccountId: msg.channelAccountId, text: msg.text ?? null, payload: msg.payload ?? null,
       });
@@ -286,10 +302,12 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
     // Free text no keyword or journey handled: the AI assistant may answer it (if switched on).
     let aiQueued = false;
     // A cart is for the team (or a flow), not a question for the assistant.
-    if (contactId && !msg.order && !cls.action && !journey && !menu && !entryPoint?.optedIn && msg.text?.trim() && (cls.intent === 'free_text' || cls.intent === 'other'))
+    if (contactId && !msg.order && !msg.flowReply && !cls.action && !journey && !menu && !entryPoint?.optedIn && msg.text?.trim() && (cls.intent === 'free_text' || cls.intent === 'other'))
       aiQueued = await queueAiTask(db, workspaceId, { inboundId: id, contactId, channelAccountId: msg.channelAccountId, receivedAt: msg.receivedAt });
     // For outbound webhooks ("customer replied"): one event per inbound message.
-    const eventType = msg.order
+    const eventType = form
+      ? 'inbound.form_submitted'
+      : msg.order
       ? 'inbound.order'
       : cls.action === 'optout_marketing' || cls.action === 'optout_all'
         ? 'inbound.opt_out'
@@ -305,6 +323,7 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
         [workspaceId, eventType, id, contactId, {
           intent: cls.intent, journey_enrollment_id: journey?.enrollmentId ?? null,
           ...(msg.order ? { order: { ...orderPayload(msg.order), ...cartTotal(msg.order.items) } } : {}),
+          ...(form ? { form_id: form.formId, answers: form.answers.map((a) => ({ key: a.key, label: a.label, text: a.text })) } : {}),
         }],
       );
     // Team inbox: give the chat to its owner or the next available teammate (if switched on).
@@ -314,6 +333,7 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
     return {
       duplicate: false, intent: cls.intent, action: cls.action, contactId, consentChanged, journey, confirmationQueued, journeysEnded, aiQueued, menu,
       mediaPending: mediaFileId !== null, entryPoint,
+      form: form ? { formId: form.formId, responseId: form.responseId, optedIn: form.optedIn, thankYouQueued: form.thankYouQueued } : null,
     };
   });
 }
@@ -584,5 +604,39 @@ export async function simulateSandboxReply(
     contextProviderMessageId: found.context,
     receivedAt: new Date(),
     profileName: input.profileName ?? null,
+  }, opts);
+}
+
+/**
+ * Dev/demo only: pretend the customer filled in the latest form sent to a sandbox number, with
+ * these answers (by question key). Goes through the same processing as a real submission.
+ */
+export async function simulateFormSubmission(
+  pool: Pool,
+  actor: Actor,
+  input: { phone: string; values: Record<string, string | string[] | boolean> },
+  opts: InboundOptions = {},
+): Promise<InboundResult> {
+  assertCan(actor.role, 'campaigns.send');
+  const phone = normalizePhone(input.phone);
+  if (!phone.ok) throw new ReplyError('invalid', 'Enter a valid phone number.');
+  const sent = await latestFormSentTo(pool, actor, phone.e164);
+  if (!sent) throw new ReplyError('not_found', 'No form was sent to this number yet.');
+  const account = await withWorkspace(pool, ctx(actor), (db) =>
+    db.query<{ id: string }>(`select id from channel_accounts where provider = 'sandbox' and channel = 'whatsapp' and status = 'active' limit 1`),
+  );
+  const accountId = account.rows[0]?.id;
+  if (!accountId) throw new ReplyError('not_found', 'Add a test number in Settings → Channels first.');
+  const keys = new Set(sent.definition.pages.flatMap((p) => p.fields.map((f) => f.id)));
+  const values = Object.fromEntries(Object.entries(input.values).filter(([k]) => keys.has(k)));
+  return processInboundMessage(pool, actor.workspaceId, {
+    channelAccountId: accountId,
+    providerMessageId: `sbx.in.${crypto.randomUUID()}`,
+    from: phone.e164,
+    type: 'flow',
+    text: 'Sent',
+    flowReply: { responseJson: JSON.stringify({ flow_token: sent.flowToken, ...values }) },
+    contextProviderMessageId: sent.providerMessageId,
+    receivedAt: new Date(),
   }, opts);
 }

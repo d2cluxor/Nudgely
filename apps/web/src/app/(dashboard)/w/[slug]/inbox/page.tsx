@@ -25,6 +25,8 @@ import {
   getChatAi,
   getContact,
   getInboxSettings,
+  latestFormSentTo,
+  publishedForms,
   listChannelAccounts,
   listInboxMembers,
   listSavedReplies,
@@ -66,6 +68,8 @@ import {
   SavedReplyRow,
 } from '@/components/team-inbox-forms';
 import { searchProductsAction, sendProductsAction } from '@/app/catalog-actions';
+import { sendFormAction, simulateFormAction } from '@/app/form-actions';
+import { SimulateFormPanel } from '@/components/form-picker';
 import { TopBar } from '@/components/top-bar';
 import { Avatar, listTime, Ticks, WaConversation, WaHeader, WaNote } from '@/components/wa-chat';
 import { WaComposer } from '@/components/wa-composer';
@@ -244,6 +248,7 @@ export default async function InboxPage({
       listSavedReplies(pool, actor),
       getInboxSettings(pool, actor),
     ]);
+  const forms = can(membership.role, 'inbox.reply') ? await publishedForms(pool, actor) : [];
   const meMember = members.find((m) => m.userId === user.id) ?? null;
   const canAdmin = can(membership.role, 'members.manage');
   const [timeline, window, contact, chatAi, memories] = selected
@@ -259,6 +264,8 @@ export default async function InboxPage({
     sandboxChannelEnabled() &&
     can(membership.role, 'campaigns.send') &&
     accounts.some((a) => a.sandbox && a.status === 'active');
+  const simForm =
+    offerSimulate && contact?.phone ? await latestFormSentTo(pool, actor, contact.phone) : null;
   const builtIn = keywords.filter((k) => k.builtIn);
   const custom = keywords.filter((k) => !k.builtIn);
   const qs = (extra: Record<string, string | null>) => {
@@ -522,6 +529,16 @@ export default async function InboxPage({
                           search: searchProductsAction.bind(null, slug, selected),
                           send: sendProductsAction.bind(null, slug, selected),
                         },
+                        forms: {
+                          forms: forms.map((f) => ({
+                            id: f.id,
+                            name: f.name,
+                            cta: f.cta,
+                            body: f.body,
+                          })),
+                          send: sendFormAction.bind(null, slug, selected),
+                          href: `/w/${slug}/templates/forms`,
+                        },
                       }
                     : {})}
                   windowNote={
@@ -750,6 +767,15 @@ export default async function InboxPage({
                   change their consent.
                 </p>
                 <SimulateReplyForm action={simulateReplyAction.bind(null, slug)} />
+                {simForm && contact?.phone ? (
+                  <div className="border-t border-border pt-3">
+                    <SimulateFormPanel
+                      formName={simForm.name}
+                      fields={simForm.definition.pages.flatMap((p) => p.fields)}
+                      submit={simulateFormAction.bind(null, slug, contact.phone)}
+                    />
+                  </div>
+                ) : null}
               </section>
             ) : null}
           </div>
