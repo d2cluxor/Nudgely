@@ -46,6 +46,18 @@ export interface ChannelAccount {
   onboarding: 'manual' | 'embedded_signup' | 'coexistence' | 'sandbox' | null;
   /** Coexistence: the number also works in the WhatsApp Business app. */
   coexistence: AppSync | null;
+  /** Meta's Marketing Messages API for this number's marketing templates (BUILD-PLAN B1). */
+  marketing: {
+    route: 'mm_api' | 'cloud_api';
+    status: 'unknown' | 'not_eligible' | 'eligible' | 'requested' | 'onboarded';
+    checkedAt: Date | null;
+    requestedAt: Date | null;
+    /** We know the brand's business portfolio, so we can send Meta's onboarding request. */
+    canRequest: boolean;
+    /** Marketing messages sent in the last 30 days, and how many went through the API. */
+    sent30d: number;
+    viaApi30d: number;
+  };
 }
 
 export interface AppSync {
@@ -84,10 +96,22 @@ type Row = {
   app_messages_imported: number;
   app_contacts_imported: number;
   app_sync_error: string | null;
+  marketing_route: 'mm_api' | 'cloud_api';
+  mm_status: ChannelAccount['marketing']['status'];
+  mm_checked_at: Date | null;
+  mm_requested_at: Date | null;
+  has_business: boolean;
+  mkt_30d: number;
+  mkt_api_30d: number;
 };
 const COLS = `id, channel::text as channel, provider, display_name, status, phone_e164, quality_rating, messaging_limit_tier, throughput_mps, connected_at, last_health_check_at, config->>'last_error' as last_error, billing_currency,
   onboarding_method, coexistence, app_sync_due_at, contacts_sync_status, history_sync_status, history_progress,
   app_messages_imported, app_contacts_imported, app_sync_error,
+  marketing_route, mm_status, mm_checked_at, mm_requested_at, business_portfolio_id is not null as has_business,
+  (select count(*)::int from messages m where m.channel_account_id = channel_accounts.id and m.pricing_category = 'marketing'
+      and m.sent_at > now() - interval '30 days') as mkt_30d,
+  (select count(*)::int from messages m where m.channel_account_id = channel_accounts.id and m.pricing_category = 'marketing'
+      and m.send_route = 'mm_api' and m.sent_at > now() - interval '30 days') as mkt_api_30d,
   (select count(*)::int from messages m where m.channel_account_id = channel_accounts.id and m.pricing_category = 'service'
      and m.sent_at is not null and m.created_at >= date_trunc('month', now() at time zone 'UTC') at time zone 'UTC') as service_month`;
 const toAccount = (r: Row): ChannelAccount => ({
@@ -118,6 +142,15 @@ const toAccount = (r: Row): ChannelAccount => ({
         error: r.app_sync_error,
       }
     : null,
+  marketing: {
+    route: r.marketing_route ?? 'mm_api',
+    status: r.mm_status ?? 'unknown',
+    checkedAt: r.mm_checked_at ?? null,
+    requestedAt: r.mm_requested_at ?? null,
+    canRequest: Boolean(r.has_business),
+    sent30d: r.mkt_30d ?? 0,
+    viaApi30d: r.mkt_api_30d ?? 0,
+  },
 });
 
 export async function listChannelAccounts(pool: Pool, actor: Actor): Promise<ChannelAccount[]> {

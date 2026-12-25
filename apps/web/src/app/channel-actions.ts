@@ -6,10 +6,14 @@ import { contextForAccount, metaProvider } from '@nudgely/adapters';
 import { ProviderError } from '@nudgely/core/ports';
 import {
   ChannelError,
+  MarketingMessagesError,
   SignupError,
   applyTemplateStatuses,
   completeEmbeddedSignup,
   recordSignupAbandoned,
+  refreshMarketingMessages,
+  requestMarketingMessages,
+  setMarketingRoute,
   requestCoexistenceSync,
   connectMetaWhatsApp,
   disconnectChannel,
@@ -128,6 +132,13 @@ export async function checkChannelAction(
       if (!r.next) break;
       cursor = r.next;
     }
+    await refreshMarketingMessages(
+      appPool(),
+      credentialVault(),
+      actor.workspaceId,
+      a.id,
+      meta,
+    ).catch(() => null);
   } catch (err) {
     if (err instanceof ProviderError)
       await recordChannelHealth(appPool(), actor.workspaceId, a.id, { error: err.kind });
@@ -244,4 +255,43 @@ export async function signupAbandonedAction(
   } catch {
     // Roles without channel access get nothing to record.
   }
+}
+
+/** Ask Meta to offer the Marketing Messages API terms to this brand (B1). */
+export async function requestMarketingMessagesAction(
+  slug: string,
+  accountId: string,
+  _prev: FormState,
+): Promise<FormState> {
+  const actor = await actorFor(slug);
+  try {
+    await requestMarketingMessages(appPool(), credentialVault(), actor, accountId, metaProvider());
+  } catch (err) {
+    if (err instanceof MarketingMessagesError) return { error: err.message };
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/settings/channels`);
+  return { ok: true };
+}
+
+/** Send this number's marketing through the Marketing Messages API or the plain Cloud API. */
+export async function setMarketingRouteAction(
+  slug: string,
+  accountId: string,
+  route: 'mm_api' | 'cloud_api',
+  _prev: FormState,
+): Promise<FormState> {
+  const actor = await actorFor(slug);
+  try {
+    await setMarketingRoute(appPool(), actor, accountId, route);
+  } catch (err) {
+    if (err instanceof MarketingMessagesError) return { error: err.message };
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/settings/channels`);
+  return { ok: true };
 }

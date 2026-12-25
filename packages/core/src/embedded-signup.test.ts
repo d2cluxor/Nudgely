@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   parseCoexSlice,
+  parseMetaSlice,
   parseSignupMessage,
   routeMetaWebhook,
   signupExtras,
@@ -230,5 +231,70 @@ describe('coexistence webhooks', () => {
     ]);
     expect(parseCoexSlice(slices[1]!.slice)).toMatchObject([{ kind: 'contact', action: 'remove' }]);
     expect(parseCoexSlice(slices[2]!.slice)).toEqual([]);
+  });
+});
+
+describe('Marketing Messages API helpers', () => {
+  it('maps the sign-up states and the route from pricing', async () => {
+    const { marketingMessagesStatus, routeFromPricing } = await import('./index');
+    expect(
+      ['ONBOARDED', 'ELIGIBLE', 'INELIGIBLE', 'weird', undefined].map(marketingMessagesStatus),
+    ).toEqual(['onboarded', 'eligible', 'not_eligible', 'unknown', 'unknown']);
+    expect(marketingMessagesStatus({ status: 'REQUEST_SENT', time: 'x' })).toBe('requested');
+    expect(marketingMessagesStatus({ status: 'TERM_OF_SERVICE_SIGNED' })).toBe('onboarded');
+    expect([
+      routeFromPricing('marketing_lite'),
+      routeFromPricing('marketing'),
+      routeFromPricing('utility'),
+    ]).toEqual(['mm_api', 'cloud_api', null]);
+  });
+
+  it('routes the terms-signed and re-categorised webhooks', () => {
+    const terms = routeMetaWebhook({
+      object: 'whatsapp_business_account',
+      entry: [
+        {
+          id: '2729063490586005',
+          changes: [
+            {
+              field: 'account_update',
+              value: {
+                event: 'MM_LITE_TERMS_SIGNED',
+                waba_info: { owner_business_id: '2729063490586005', waba_id: '102290129340398' },
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(terms[0]).toMatchObject({
+      externalAccountId: '102290129340398',
+      topic: 'account_update',
+    });
+    expect(parseMetaSlice(terms[0]!.slice)).toEqual([
+      { kind: 'account_update', field: 'marketing_messages', value: 'onboarded' },
+    ]);
+    const cat = routeMetaWebhook({
+      object: 'whatsapp_business_account',
+      entry: [
+        {
+          id: '102290129340398',
+          changes: [
+            {
+              field: 'template_category_update',
+              value: {
+                message_template_id: 9876,
+                message_template_name: 'order_update',
+                previous_category: 'UTILITY',
+                new_category: 'MARKETING',
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(parseMetaSlice(cat[0]!.slice)).toEqual([
+      { kind: 'template_category', externalTemplateId: '9876', category: 'marketing' },
+    ]);
   });
 });

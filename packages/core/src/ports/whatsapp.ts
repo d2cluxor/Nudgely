@@ -5,6 +5,8 @@ export interface WhatsAppTemplateInput {
   language: string;
   category: 'marketing' | 'utility' | 'authentication';
   components: unknown[]; // header/body/footer/buttons (Graph API shape)
+  /** Marketing only: stop delivering after this many seconds (12 h to 30 days; MM API only). */
+  messageTtlSeconds?: number;
 }
 
 export type WhatsAppBillingMode = 'merchant_direct_meta' | 'platform_wallet';
@@ -63,6 +65,8 @@ export interface WhatsAppProvider {
       language: string;
       components: unknown[];
       clientReference: string; // our message id
+      /** Our stored template category; marketing goes to the Marketing Messages API. */
+      category?: string;
     },
   ): Promise<SendResult>;
   /** Only inside the customer service window [EXT-VERIFY 24h]. */

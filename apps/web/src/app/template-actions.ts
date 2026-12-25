@@ -15,6 +15,7 @@ import {
   deleteTemplate,
   listChannelAccounts,
   saveTemplate,
+  setTemplateTtl,
   submitTemplate,
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
@@ -150,6 +151,28 @@ export async function submitTemplateAction(
     throw err;
   }
   revalidatePath(`/w/${slug}/templates`);
+  revalidatePath(`/w/${slug}/templates/${id}`);
+  return { ok: true };
+}
+
+/** Marketing templates: stop delivering after a chosen time (sent to Meta with the next submission). */
+export async function setTemplateTtlAction(
+  slug: string,
+  id: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const { user, membership } = await requireMembership(slug);
+  const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
+  const raw = String(form.get('ttl') ?? '');
+  const seconds = raw === '' ? null : Number(raw);
+  try {
+    await setTemplateTtl(appPool(), actor, id, seconds);
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
   revalidatePath(`/w/${slug}/templates/${id}`);
   return { ok: true };
 }

@@ -305,3 +305,109 @@ describe('Meta Embedded Signup calls', () => {
     );
   });
 });
+
+describe('Marketing Messages API', () => {
+  const tpl = {
+    to: '+919876543210',
+    templateName: 'diwali_sale',
+    language: 'en',
+    components: [],
+    clientReference: 'm1',
+  };
+  const ok = { body: { messaging_product: 'whatsapp', messages: [{ id: 'wamid.MM1' }] } };
+
+  it('sends marketing templates to /marketing_messages and everything else to /messages', async () => {
+    const f = fakeFetch([ok, ok, ok]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn, graphVersion: 'v23.0' });
+    expect(await meta.sendTemplate(ctx, { ...tpl, category: 'marketing' })).toMatchObject({
+      route: 'mm_api',
+      providerMessageId: 'wamid.MM1',
+    });
+    expect(f.calls[0]!.url).toMatch(/\/v23\.0\/106540352242922\/marketing_messages$/);
+    expect(f.calls[0]!.body).toMatchObject({
+      type: 'template',
+      template: { name: 'diwali_sale' },
+      biz_opaque_callback_data: 'm1',
+    });
+    expect(await meta.sendTemplate(ctx, { ...tpl, category: 'utility' })).toMatchObject({
+      route: 'cloud_api',
+    });
+    expect(f.calls[1]!.url).toMatch(/\/messages$/);
+    // A number switched to the plain Cloud API keeps marketing there.
+    await meta.sendTemplate(
+      { ...ctx, account: { ...ctx.account, marketingRoute: 'cloud_api' } },
+      { ...tpl, category: 'marketing' },
+    );
+    expect(f.calls[2]!.url).toMatch(/\/messages$/);
+  });
+
+  it('falls back to the Cloud API once when Meta refuses the template there, not for other errors', async () => {
+    const f = fakeFetch([
+      { status: 400, body: { error: { code: 134101, message: 'Your template is still syncing' } } },
+      ok,
+    ]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn });
+    expect(await meta.sendTemplate(ctx, { ...tpl, category: 'marketing' })).toMatchObject({
+      route: 'cloud_api',
+    });
+    expect(f.calls.map((c) => c.url.split('/').pop())).toEqual(['marketing_messages', 'messages']);
+    const g = fakeFetch([
+      { status: 400, body: { error: { code: 131026, message: 'Message undeliverable' } } },
+    ]);
+    await expect(
+      new MetaCloudWhatsAppProvider({ fetch: g.fn }).sendTemplate(ctx, {
+        ...tpl,
+        category: 'marketing',
+      }),
+    ).rejects.toMatchObject({
+      providerCode: '131026',
+    });
+    expect(g.calls).toHaveLength(1);
+  });
+
+  it('sends the delivery window with marketing template submissions only', async () => {
+    const f = fakeFetch([
+      { body: { id: '1', status: 'PENDING' } },
+      { body: { id: '2', status: 'PENDING' } },
+    ]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn });
+    await meta.submitTemplate(ctx, {
+      name: 'flash',
+      language: 'en',
+      category: 'marketing',
+      components: [],
+      messageTtlSeconds: 43200,
+    });
+    await meta.submitTemplate(ctx, {
+      name: 'order',
+      language: 'en',
+      category: 'utility',
+      components: [],
+      messageTtlSeconds: 43200,
+    });
+    expect(f.calls[0]!.body).toMatchObject({
+      category: 'MARKETING',
+      message_send_ttl_seconds: 43200,
+    });
+    expect(f.calls[1]!.body).not.toHaveProperty('message_send_ttl_seconds');
+  });
+
+  it('reads the sign-up state and sends the onboarding request (a repeat counts as sent)', async () => {
+    const f = fakeFetch([
+      { body: { marketing_messages_onboarding_status: 'ELIGIBLE', id: '102290129340398' } },
+      { body: { request_id: 'req-1' } },
+      { status: 400, body: { error: { code: 1752041, message: 'Duplicate Request' } } },
+    ]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn });
+    expect(await meta.marketingMessagesStatus(ctx)).toBe('eligible');
+    expect(f.calls[0]!.url).toContain(
+      '/102290129340398?fields=marketing_messages_onboarding_status',
+    );
+    expect(await meta.requestMarketingMessages(ctx, '2729063490586005')).toBe('req-1');
+    expect(f.calls[1]).toMatchObject({
+      method: 'POST',
+      url: expect.stringContaining('/2729063490586005/onboard_partners_to_mm_lite'),
+    });
+    expect(await meta.requestMarketingMessages(ctx, '2729063490586005')).toBe('duplicate');
+  });
+});

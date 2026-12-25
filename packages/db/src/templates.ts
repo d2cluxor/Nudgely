@@ -9,6 +9,8 @@ import {
   type TemplateDraft,
   type VariableSpec,
   type WorkspaceRole,
+  MARKETING_TTL_MAX,
+  MARKETING_TTL_MIN,
 } from '@nudgely/core';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 
@@ -126,6 +128,8 @@ export interface TemplateDetail {
   status: TemplateStatus;
   rejectionReason: string | null;
   attached: boolean;
+  /** Marketing: stop delivering after this many seconds (null = Meta's 30 days). */
+  messageTtlSeconds: number | null;
   draft: TemplateDraft;
   version: number;
   versionStatus: string;
@@ -143,9 +147,9 @@ export async function getTemplate(pool: Pool, actor: Actor, id: string): Promise
     const t = await db.query<{
       id: string; name: string; category: TemplateCategory; language: string; status: TemplateStatus; rejection_reason: string | null;
       channel_account_id: string | null; updated_at: Date; components: Array<Record<string, unknown>>; variable_bindings: Record<string, VariableSpec>;
-      version: number; version_status: string;
+      version: number; version_status: string; message_ttl_seconds: number | null;
     }>(
-      `select t.id, t.name, t.category, t.language, t.status, t.rejection_reason, t.channel_account_id, t.updated_at,
+      `select t.id, t.name, t.category, t.language, t.status, t.rejection_reason, t.channel_account_id, t.updated_at, t.message_ttl_seconds,
               v.components, v.variable_bindings, v.version, v.status as version_status
          from templates t join template_versions v on v.id = t.current_version_id
         where t.id = $1 and t.channel = 'whatsapp'`,
@@ -164,6 +168,7 @@ export async function getTemplate(pool: Pool, actor: Actor, id: string): Promise
       status: row.status,
       rejectionReason: row.rejection_reason,
       attached: !!row.channel_account_id,
+      messageTtlSeconds: row.message_ttl_seconds,
       draft: fromMetaComponents(row.components, row.variable_bindings, row),
       version: row.version,
       versionStatus: row.version_status,
@@ -267,6 +272,7 @@ export interface SubmitInput {
   language: string;
   category: TemplateCategory;
   components: unknown[];
+  messageTtlSeconds?: number;
 }
 export type SubmitFn = (input: SubmitInput) => Promise<{ externalTemplateId: string; status: string }>;
 
@@ -275,6 +281,21 @@ export type SubmitFn = (input: SubmitInput) => Promise<{ externalTemplateId: str
  * template to the channel account (FR-TPL-003). Requires no lint errors. The provider is called
  * outside any transaction; if it refuses, the template returns to draft with the reason.
  */
+/** Marketing templates: how long Meta keeps trying to deliver (sent with the next submission). */
+export async function setTemplateTtl(pool: Pool, actor: Actor, id: string, seconds: number | null): Promise<void> {
+  assertCan(actor.role, 'templates.write');
+  if (!isUuid(id)) throw new TemplateError('not_found', 'Template not found.');
+  if (seconds !== null && (!Number.isInteger(seconds) || seconds < MARKETING_TTL_MIN || seconds > MARKETING_TTL_MAX))
+    throw new TemplateError('invalid', 'Choose between 12 hours and 30 days.');
+  await withWorkspace(pool, ctx(actor), async (db) => {
+    const r = await db.query<{ category: string }>(`select category from templates where id = $1 and channel = 'whatsapp'`, [id]);
+    if (!r.rows[0]) throw new TemplateError('not_found', 'Template not found.');
+    if (r.rows[0].category !== 'marketing') throw new TemplateError('invalid', 'Only marketing templates can expire.');
+    await db.query(`update templates set message_ttl_seconds = $2, updated_at = now() where id = $1`, [id, seconds]);
+    await audit(db, actor, 'template.ttl_changed', id, { seconds });
+  });
+}
+
 export async function submitTemplate(
   pool: Pool,
   actor: Actor,
@@ -287,9 +308,9 @@ export async function submitTemplate(
   const input = await withWorkspace(pool, ctx(actor), async (db) => {
     const t = await db.query<{
       name: string; language: string; category: TemplateCategory; status: TemplateStatus; version_id: string; version_status: string;
-      components: Array<Record<string, unknown>>; variable_bindings: Record<string, VariableSpec>;
+      components: Array<Record<string, unknown>>; variable_bindings: Record<string, VariableSpec>; message_ttl_seconds: number | null;
     }>(
-      `select t.name, t.language, t.category, t.status, v.id as version_id, v.status as version_status, v.components, v.variable_bindings
+      `select t.name, t.language, t.category, t.status, v.id as version_id, v.status as version_status, v.components, v.variable_bindings, t.message_ttl_seconds
          from templates t join template_versions v on v.id = t.current_version_id
         where t.id = $1 and t.channel = 'whatsapp' for update of t`,
       [id],
@@ -310,7 +331,16 @@ export async function submitTemplate(
     }
     await db.query(`update template_versions set status = 'submitted', submitted_at = now(), requested_category = $2 where id = $1`, [row.version_id, row.category]);
     await audit(db, actor, 'template.submitted', id, { name: row.name, language: row.language, category: row.category });
-    return { versionId: row.version_id, submit: { name: row.name, language: row.language, category: row.category, components: toMetaComponents(draft) } };
+    return {
+      versionId: row.version_id,
+      submit: {
+        name: row.name,
+        language: row.language,
+        category: row.category,
+        components: toMetaComponents(draft),
+        ...(row.category === 'marketing' && row.message_ttl_seconds ? { messageTtlSeconds: row.message_ttl_seconds } : {}),
+      },
+    };
   });
 
   let result: { externalTemplateId: string; status: string };

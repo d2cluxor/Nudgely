@@ -110,11 +110,13 @@ export function providerSend(workspaceId: string, deps?: SendDeps) {
         language: req.language,
         components: req.components,
         clientReference: req.messageId,
+        ...(req.category ? { category: req.category } : {}),
       });
       return {
         ok: true,
         providerMessageId: r.providerMessageId,
         pricingCategory: r.pricingHint?.category,
+        ...(r.route ? { route: r.route } : {}),
       };
     } catch (err) {
       return sendFailure(err);

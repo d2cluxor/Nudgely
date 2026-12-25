@@ -53,7 +53,7 @@ describe.skipIf(!url)('campaigns against Postgres', () => {
   const fakeSend = async (_provider: string, req: SendRequest): Promise<SendOutcome> => {
     sent.push(req);
     if (req.to.endsWith('0000')) return { ok: false, errorKind: 'invalid_recipient', errorCode: '131026' };
-    return { ok: true, providerMessageId: `test.${req.messageId}`, pricingCategory: 'marketing' };
+    return { ok: true, providerMessageId: `test.${req.messageId}`, pricingCategory: 'marketing', route: 'mm_api' };
   };
 
   beforeAll(async () => {
@@ -144,7 +144,9 @@ describe.skipIf(!url)('campaigns against Postgres', () => {
     expect(d!.status).toBe('completed');
     expect(d!.run).toMatchObject({ sent: 2, failed: 1, failedBy: { invalid_recipient: 1 }, skipped: { no_consent: 2, invalid_recipient: 1, suppressed: 1 } });
     const asha = sent.find((s) => s.to === '+919876543210')!;
-    expect(asha).toMatchObject({ templateName: 'diwali_sale', language: 'en' });
+    // Marketing templates carry their category so the adapter can use the Marketing Messages API.
+    expect(asha).toMatchObject({ templateName: 'diwali_sale', language: 'en', category: 'marketing' });
+    expect((await pool.query(`select send_route from messages where provider_message_id = $1`, [`test.${asha.messageId}`])).rows[0].send_route).toBe('mm_api');
     expect(asha.components).toEqual([{ type: 'body', parameters: [{ type: 'text', text: 'asha' }, { type: 'text', text: 'Chai Co' }] }]);
     const noname = sent.find((s) => s.to === '+919876543212')!;
     expect((noname.components[0] as { parameters: { text: string }[] }).parameters[0]!.text).toBe('there');

@@ -541,6 +541,35 @@ DATABASE_URL_TEST=postgres://postgres@localhost:5432/platform_test pnpm test
   payloads of `history`, `smb_app_state_sync` and `smb_message_echoes` (our parser follows the
   published examples; check with a real number before launch).
 
+## Marketing Messages API (marketing templates)
+
+Meta's Marketing Messages API (GA November 2025) delivers marketing templates with Meta's own
+timing and targeting. WhatsApp accounts created from **13 April 2027** can only send marketing
+through it, and from **13 October 2027** marketing sent on the plain Cloud API fails. Service,
+utility and login templates are not affected.
+
+- **Sending**: every marketing template (campaigns and journeys) goes to
+  `POST /<phone>/marketing_messages` with the same body as `/messages`. Until the brand has
+  accepted Meta's terms, Meta sends it on the Cloud API for us (`product_policy`
+  `CLOUD_API_FALLBACK`, the default). If Meta answers 131055, 134100, 134101 or 134102 we send the
+  same message once on `/messages`. `messages.send_route` records the route, and the status
+  webhook corrects it: pricing category `marketing_lite` means it went through the API (billing
+  still counts it as `marketing`). Migration 053.
+- **Turning it on** (Settings → Channels, "Marketing Messages API"): the status comes from
+  `GET /<waba>?fields=marketing_messages_onboarding_status` (hourly check and "Check now") and the
+  `account_update` webhook event `MM_LITE_TERMS_SIGNED`. "Turn on" sends Meta's Tech Provider
+  request (`POST /<business>/onboard_partners_to_mm_lite`) when we know the business portfolio
+  (Embedded Signup gives it); the brand then accepts the terms in WhatsApp Manager → Overview →
+  Alerts. Owners and admins can switch a number to the plain Cloud API until Meta's cut-off.
+- **Delivery window**: a marketing template can stop delivering after 12 hours to 7 days (Meta
+  allows up to 30), sent as `message_send_ttl_seconds` with the next submission. Meta applies it on
+  the API route only.
+- **Re-categorised templates**: the `template_category_update` webhook and the hourly template list
+  keep `templates.category` in step with Meta, so a utility template Meta moves to marketing is
+  sent through the API.
+- **Not confirmed yet**: Meta's full list of onboarding status values (we read ELIGIBLE and
+  ONBOARDED), and delivery to Indian numbers in practice (India is not on Meta's restricted list).
+
 ## Shopify app notes
 
 - **Set-up** (once per server): create an app in the Shopify Partner Dashboard, then set

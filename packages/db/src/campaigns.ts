@@ -2,6 +2,7 @@ import {
   CAMPAIGN_LIMITS,
   DEFAULT_FREQUENCY_CAP,
   DEFAULT_WEEKLY_CAP,
+  routeFromPricing,
   DEFAULT_QUIET_HOURS,
   assertCan,
   broadcastBindingProblems,
@@ -886,17 +887,26 @@ async function startEmailRun(db: Queryable, workspaceId: string, c: CampaignRow,
   return queued ? runId : null;
 }
 
+/** Only the two known routes are stored. */
+export function sendRoute(route: string | undefined): 'mm_api' | 'cloud_api' | null {
+  return route === 'mm_api' || route === 'cloud_api' ? route : null;
+}
+
 export interface SendRequest {
   messageId: string;
   to: string;
   templateName: string;
   language: string;
   components: unknown[];
+  /** The template's category: marketing goes to Meta's Marketing Messages API. */
+  category?: string;
 }
 export interface SendOutcome {
   ok: boolean;
   providerMessageId?: string;
   pricingCategory?: string;
+  /** Which Meta endpoint took it (mm_api or cloud_api). */
+  route?: string;
   errorKind?: string;
   errorCode?: string;
   retryable?: boolean;
@@ -1056,7 +1066,7 @@ export async function sendRunBatch(
     try {
       outcomes.push({
         id: m.id,
-        out: await send(claim.provider, { messageId: m.id, to: m.to_address, templateName: claim.tpl.name, language: claim.tpl.language, components }),
+        out: await send(claim.provider, { messageId: m.id, to: m.to_address, templateName: claim.tpl.name, language: claim.tpl.language, components, category: claim.tpl.category }),
       });
     } catch (err) {
       outcomes.push({ id: m.id, out: { ok: false, errorKind: 'unknown', errorCode: String((err as Error)?.message ?? err).slice(0, 60) } });
@@ -1083,13 +1093,13 @@ async function recordBatch(
       if (out.ok) {
         const r = await db.query<{ sent_at: Date }>(
           `with u as (
-             update messages set status = 'sent', provider_message_id = $2, pricing_category = $3, sent_at = now(), updated_at = now()
+             update messages set status = 'sent', provider_message_id = $2, pricing_category = $3, send_route = $5, sent_at = now(), updated_at = now()
               where id = $1 and status = 'sending' returning id, created_at, sent_at),
            ev as (
              insert into message_events (workspace_id, occurred_at, message_id, message_created_at, event_type, provider_status)
              select $4, now(), id, created_at, 'sent', 'accepted' from u)
            select sent_at from u`,
-          [id, out.providerMessageId, out.pricingCategory ?? null, workspaceId],
+          [id, out.providerMessageId, out.pricingCategory ?? null, workspaceId, sendRoute(out.route)],
         );
         if (r.rows[0]) {
           sent++;
@@ -1276,10 +1286,16 @@ export async function recordMessageStatus(
   return withWorkspace(pool, sys(workspaceId), async (db) => {
     // Meta's own pricing beats our guess, whichever status carries it (sent, delivered or read).
     if (ev.pricing) {
+      // Marketing Messages API sends are priced as "marketing_lite": charged like marketing, and
+      // they tell us which route Meta really used (it falls back to the Cloud API on its own).
+      const route = routeFromPricing(ev.pricing.category);
+      const category = route ? 'marketing' : ev.pricing.category.slice(0, 32);
       await db.query(
-        `update messages set pricing_category = $2, pricing_type = coalesce($3, pricing_type), billable = $4, updated_at = now()
-          where provider_message_id = $1 and (pricing_category is distinct from $2 or pricing_type is distinct from coalesce($3, pricing_type) or billable is distinct from $4)`,
-        [ev.providerMessageId, ev.pricing.category.slice(0, 32), ev.pricing.type?.slice(0, 48) ?? null, ev.pricing.billable],
+        `update messages set pricing_category = $2, pricing_type = coalesce($3, pricing_type), billable = $4,
+                send_route = coalesce($5, send_route), updated_at = now()
+          where provider_message_id = $1 and (pricing_category is distinct from $2 or pricing_type is distinct from coalesce($3, pricing_type)
+                or billable is distinct from $4 or ($5::text is not null and send_route is distinct from $5))`,
+        [ev.providerMessageId, category, ev.pricing.type?.slice(0, 48) ?? null, ev.pricing.billable, route],
       );
     }
     // Timestamps stay in SQL: a JS Date would drop the microseconds the partition key needs.

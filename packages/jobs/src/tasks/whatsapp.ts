@@ -3,6 +3,7 @@ import { ProviderError } from '@nudgely/core/ports';
 import {
   applyTemplateStatuses,
   coexistenceSyncsDue,
+  refreshMarketingMessages,
   requestCoexistenceSync,
   metaAccountsToCheck,
   processWhatsAppEvents,
@@ -84,6 +85,10 @@ export const whatsappAccountCheck = defineTask<{ workspaceId: string; accountId:
           accountId: a.id,
           updated,
         });
+      // Marketing Messages API sign-up state; a failure here must not mark the number unhealthy.
+      await refreshMarketingMessages(pool, services.vault, p.workspaceId, a.id, meta).catch(
+        () => null,
+      );
     } catch (err) {
       const kind = err instanceof ProviderError ? err.kind : 'unknown';
       await recordChannelHealth(pool, p.workspaceId, a.id, { error: kind });

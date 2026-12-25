@@ -113,6 +113,7 @@ export function routeMetaWebhook(payload: unknown): MetaRouteSlice[] {
       } else if (
         wabaId &&
         (field === 'message_template_status_update' ||
+          field === 'template_category_update' ||
           field === 'phone_number_quality_update' ||
           field === 'account_update')
       ) {
@@ -126,9 +127,14 @@ export function routeMetaWebhook(payload: unknown): MetaRouteSlice[] {
           typeof value.timestamp === 'number' || typeof value.timestamp === 'string'
             ? String(value.timestamp)
             : '';
+        // The Marketing Messages terms webhook names its WABA (the entry may be the business).
+        const termsWaba = str(obj(value.waba_info)?.waba_id);
         out.push({
-          externalAccountId: wabaId,
-          dedupeKey: `${field}:${ref}:${ev}:${stamp}`.slice(0, 200),
+          externalAccountId: field === 'account_update' && termsWaba ? termsWaba : wabaId,
+          dedupeKey: `${field}:${ref}:${ev || str(value.new_category) || ''}:${stamp}`.slice(
+            0,
+            200,
+          ),
           topic: field,
           slice: { type: field, value },
         });
@@ -304,7 +310,17 @@ export function parseMetaSlice(slice: unknown): NormalizedEvent[] {
   }
   if (s.type === 'account_update') {
     const event = str(obj(s.value)?.event);
+    if (event === 'MM_LITE_TERMS_SIGNED')
+      return [{ kind: 'account_update', field: 'marketing_messages', value: 'onboarded' }];
     return event ? [{ kind: 'account_update', field: 'status', value: event }] : [];
+  }
+  if (s.type === 'template_category_update') {
+    const v = obj(s.value);
+    const id = v?.message_template_id;
+    const cat = str(v?.new_category)?.toLowerCase();
+    if ((typeof id !== 'string' && typeof id !== 'number') || !cat) return [];
+    if (!['marketing', 'utility', 'authentication'].includes(cat)) return [];
+    return [{ kind: 'template_category', externalTemplateId: String(id), category: cat }];
   }
   return [];
 }
@@ -393,3 +409,67 @@ function toHex(v: string): string | undefined {
     return undefined;
   }
 }
+
+// -- Marketing Messages API (BUILD-PLAN B1) -------------------------------------------------
+
+export type MarketingMessagesStatus =
+  'unknown' | 'not_eligible' | 'eligible' | 'requested' | 'onboarded';
+
+/** New WhatsApp accounts (created from this date) cannot send marketing on the plain Cloud API. */
+export const MM_API_NEW_ACCOUNT_DEADLINE = '2027-04-13';
+/** From this date marketing sent on the plain Cloud API fails for every account. */
+export const MM_API_SUNSET = '2027-10-13';
+
+/**
+ * Meta's marketing_messages_onboarding_status → ours. On a WABA it is a string (ELIGIBLE,
+ * ONBOARDED…); on a business it is an object with `status` (NOT_STARTED, REQUEST_SENT,
+ * TERM_OF_SERVICE_SIGNED). Anything unknown stays 'unknown'.
+ */
+export function marketingMessagesStatus(raw: unknown): MarketingMessagesStatus {
+  const v = typeof raw === 'string' ? raw : obj(raw)?.status;
+  switch (typeof v === 'string' ? v.toUpperCase() : '') {
+    case 'ONBOARDED':
+    case 'TERM_OF_SERVICE_SIGNED':
+    case 'TERMS_SIGNED':
+      return 'onboarded';
+    case 'ELIGIBLE':
+    case 'NOT_STARTED':
+      return 'eligible';
+    case 'REQUEST_SENT':
+    case 'PENDING':
+    case 'IN_PROGRESS':
+      return 'requested';
+    case 'INELIGIBLE':
+    case 'NOT_ELIGIBLE':
+      return 'not_eligible';
+    default:
+      return 'unknown';
+  }
+}
+
+/** Meta error codes on /marketing_messages that mean "send this one on the Cloud API instead". */
+export const MM_API_FALLBACK_CODES: readonly string[] = [
+  '131055', // only marketing templates (our category was out of date)
+  '134100', // only marketing messages supported
+  '134101', // template still syncing with ads (about 10 minutes)
+  '134102', // template unavailable: ad sync failed or the account is not eligible
+];
+
+/** Where a message actually went, from the status webhook's pricing category. */
+export function routeFromPricing(category: string | undefined): 'mm_api' | 'cloud_api' | null {
+  if (category === 'marketing_lite') return 'mm_api';
+  if (category === 'marketing') return 'cloud_api';
+  return null;
+}
+
+/** "Stop delivering after" choices for marketing templates (Meta allows 12 hours to 30 days). */
+export const MARKETING_TTL_OPTIONS: ReadonlyArray<{ seconds: number | null; label: string }> = [
+  { seconds: null, label: '30 days (Meta’s default)' },
+  { seconds: 43_200, label: '12 hours' },
+  { seconds: 86_400, label: '1 day' },
+  { seconds: 172_800, label: '2 days' },
+  { seconds: 259_200, label: '3 days' },
+  { seconds: 604_800, label: '7 days' },
+];
+export const MARKETING_TTL_MIN = 43_200;
+export const MARKETING_TTL_MAX = 2_592_000;

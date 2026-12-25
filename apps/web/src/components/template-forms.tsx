@@ -147,3 +147,42 @@ export function AddLanguageForm({
     </form>
   );
 }
+
+/** "Stop delivering after" for a marketing template; saves when changed. */
+export function TemplateTtlSelect({
+  action,
+  current,
+  options,
+  disabled,
+}: {
+  action: Action;
+  current: number | null;
+  options: ReadonlyArray<{ seconds: number | null; label: string }>;
+  disabled?: boolean;
+}) {
+  const [state, formAction, pending] = useActionState(action, {});
+  return (
+    <form action={formAction} className="flex flex-wrap items-center gap-2" data-testid="ttl-form">
+      <label htmlFor="tpl-ttl" className="text-sm font-medium">
+        Stop delivering after
+      </label>
+      <select
+        id="tpl-ttl"
+        name="ttl"
+        defaultValue={current === null ? '' : String(current)}
+        disabled={disabled || pending}
+        onChange={(e) => e.currentTarget.form?.requestSubmit()}
+        className="min-h-9 rounded-md border border-border-input bg-bg px-2 text-sm"
+      >
+        {options.map((o) => (
+          <option key={o.label} value={o.seconds === null ? '' : String(o.seconds)}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+      {pending ? <span className="text-xs text-fg-muted">Saving…</span> : null}
+      {state.ok && !pending ? <span className="text-xs text-success">Saved</span> : null}
+      <FormError state={state} />
+    </form>
+  );
+}

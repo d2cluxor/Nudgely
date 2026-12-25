@@ -12,7 +12,12 @@ export interface AdapterContext {
   requestId: string;
   signal?: AbortSignal;
   /** Provider-side ids of the channel account (WhatsApp: WABA id and phone number id). */
-  account?: { wabaId?: string | null; phoneNumberId?: string | null };
+  account?: {
+    wabaId?: string | null;
+    phoneNumberId?: string | null;
+    /** Marketing templates: Meta's Marketing Messages API (default) or the plain Cloud API. */
+    marketingRoute?: 'mm_api' | 'cloud_api';
+  };
 }
 
 export type ProviderErrorKind =
@@ -45,6 +50,8 @@ export class ProviderError extends Error {
 export interface SendResult {
   providerMessageId: string;
   acceptedAt: Date;
+  /** Which Meta endpoint took a template: Marketing Messages API or the Cloud API. */
+  route?: 'mm_api' | 'cloud_api';
   pricingHint?: {
     category: 'marketing' | 'utility' | 'authentication' | 'service';
     billable: boolean;
@@ -86,9 +93,12 @@ export type NormalizedEvent =
       };
     }
   | { kind: 'template_status'; externalTemplateId: string; status: string; reason?: string }
+  /** Meta re-categorised an approved template (e.g. utility → marketing). */
+  | { kind: 'template_category'; externalTemplateId: string; category: string }
   | {
       kind: 'account_update';
-      field: 'quality_rating' | 'messaging_limit' | 'status';
+      /** marketing_messages: the business signed the Marketing Messages API terms. */
+      field: 'quality_rating' | 'messaging_limit' | 'status' | 'marketing_messages';
       value: string;
     }
   | {

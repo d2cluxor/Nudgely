@@ -53,19 +53,19 @@ so nothing waits on paperwork.
 
 ### Phase B: January to March 2027
 
-| #   | Gap                                                                                                             | Effort | Needs an account    |
-| --- | --------------------------------------------------------------------------------------------------------------- | ------ | ------------------- |
-| B1  | **Marketing Messages API** send path (required for new accounts from 13 April 2027) — **Next**                  | M      | Meta app            |
-| B2  | **Click-to-WhatsApp ads**: store the ad click, send purchases back to Meta (Conversions API), ad revenue report | M      | Meta app + dataset  |
-| B3  | **Team inbox**: auto-assignment, saved replies, internal notes, SLA timers, agent report                        | M      | No                  |
-| B4  | **Catalog and product messages**; carousel, limited-time-offer and coupon templates                             | M–L    | Meta app            |
-| B5  | **Public REST API** with key management and OpenAPI docs (build step 7)                                         | M      | No                  |
-| B6  | **New journeys**: back in stock, price drop, birthday                                                           | M      | Shopify Partner app |
-| B7  | **Campaigns**: A/B tests, recurring and drip, send to a CSV                                                     | M      | No                  |
-| B8  | **WhatsApp Flows** (in-chat forms): static first, then dynamic with an encrypted endpoint per brand             | M / L  | Meta app            |
-| B9  | **Pay inside WhatsApp**: payment-link templates, then "review and pay" order messages with Razorpay or UPI      | S → M  | Razorpay; Meta      |
-| B10 | **Phone-friendly inbox** (installable web app with notifications)                                               | M      | No                  |
-| B11 | **Visual journey editor** (build step 9)                                                                        | L      | No                  |
+| #   | Gap                                                                                                                        | Effort | Needs an account    |
+| --- | -------------------------------------------------------------------------------------------------------------------------- | ------ | ------------------- |
+| B1  | **Marketing Messages API** send path (required for new accounts from 13 April 2027) — ✅ done                              | M      | Meta app            |
+| B2  | **Click-to-WhatsApp ads**: store the ad click, send purchases back to Meta (Conversions API), ad revenue report — **Next** | M      | Meta app + dataset  |
+| B3  | **Team inbox**: auto-assignment, saved replies, internal notes, SLA timers, agent report                                   | M      | No                  |
+| B4  | **Catalog and product messages**; carousel, limited-time-offer and coupon templates                                        | M–L    | Meta app            |
+| B5  | **Public REST API** with key management and OpenAPI docs (build step 7)                                                    | M      | No                  |
+| B6  | **New journeys**: back in stock, price drop, birthday                                                                      | M      | Shopify Partner app |
+| B7  | **Campaigns**: A/B tests, recurring and drip, send to a CSV                                                                | M      | No                  |
+| B8  | **WhatsApp Flows** (in-chat forms): static first, then dynamic with an encrypted endpoint per brand                        | M / L  | Meta app            |
+| B9  | **Pay inside WhatsApp**: payment-link templates, then "review and pay" order messages with Razorpay or UPI                 | S → M  | Razorpay; Meta      |
+| B10 | **Phone-friendly inbox** (installable web app with notifications)                                                          | M      | No                  |
+| B11 | **Visual journey editor** (build step 9)                                                                                   | L      | No                  |
 
 ### Phase C: April 2027 onward
 

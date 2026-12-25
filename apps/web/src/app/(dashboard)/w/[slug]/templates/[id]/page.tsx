@@ -2,17 +2,18 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
-import { can } from '@nudgely/core';
+import { MARKETING_TTL_OPTIONS, can } from '@nudgely/core';
 import { TEMPLATE_LANGUAGES } from '@nudgely/core/templates';
 import { getTemplate, listChannelAccounts } from '@nudgely/db';
 import {
   addLanguageAction,
   deleteTemplateAction,
   saveTemplateAction,
+  setTemplateTtlAction,
   submitTemplateAction,
 } from '@/app/template-actions';
 import { ActionButton } from '@/components/forms';
-import { AddLanguageForm } from '@/components/template-forms';
+import { AddLanguageForm, TemplateTtlSelect } from '@/components/template-forms';
 import { TemplateBuilder } from '@/components/template-builder';
 import { TemplateStatusBadge } from '@/components/template-status';
 import { TopBar } from '@/components/top-bar';
@@ -98,6 +99,29 @@ export default async function TemplatePage({
                 Settings → Channels
               </Link>
             )}
+          </section>
+        ) : null}
+
+        {t.draft.category === 'marketing' && canWrite ? (
+          <section
+            aria-labelledby="ttl-title"
+            className="rounded-lg border border-border bg-surface p-4"
+          >
+            <h2 id="ttl-title" className="font-semibold">
+              Delivery window
+            </h2>
+            <p className="mt-1 text-sm text-fg-muted">
+              For flash sales and limited offers: if a customer’s phone is off, Meta stops trying
+              after this time, so nobody gets an expired offer. Applies through the Marketing
+              Messages API, and is sent to Meta with your next submission.
+            </p>
+            <div className="mt-3">
+              <TemplateTtlSelect
+                action={setTemplateTtlAction.bind(null, slug, t.id)}
+                current={t.messageTtlSeconds}
+                options={MARKETING_TTL_OPTIONS}
+              />
+            </div>
           </section>
         ) : null}
 

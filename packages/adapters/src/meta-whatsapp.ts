@@ -1,6 +1,9 @@
 import {
   META_GRAPH_VERSION_DEFAULT,
+  MM_API_FALLBACK_CODES,
+  marketingMessagesStatus,
   metaErrorKind,
+  type MarketingMessagesStatus,
   parseMetaSlice,
   routeMetaWebhook,
 } from '@nudgely/core';
@@ -293,6 +296,9 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
       language: t.language,
       category: t.category.toUpperCase(),
       components: t.components,
+      ...(t.category === 'marketing' && t.messageTtlSeconds
+        ? { message_send_ttl_seconds: t.messageTtlSeconds }
+        : {}),
     });
     return { externalTemplateId: String(r.id ?? ''), status: String(r.status ?? 'PENDING') };
   }
@@ -339,9 +345,10 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
       language: string;
       components: unknown[];
       clientReference: string;
+      category?: string;
     },
   ): Promise<SendResult> {
-    const r = await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/messages`, {
+    const body: Json = {
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
       to: msg.to.replace(/^\+/, ''),
@@ -352,8 +359,54 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
         components: msg.components,
       },
       biz_opaque_callback_data: msg.clientReference,
-    });
-    return { providerMessageId: firstMessageId(r), acceptedAt: new Date() };
+    };
+    // Marketing templates go to the Marketing Messages API (BUILD-PLAN B1). Meta's default
+    // product_policy (CLOUD_API_FALLBACK) sends on the Cloud API while the business has not
+    // signed up; when Meta refuses the template there (re-categorised, still syncing with ads)
+    // we send it once on the Cloud API ourselves.
+    if (msg.category === 'marketing' && ctx.account?.marketingRoute !== 'cloud_api') {
+      try {
+        const r = await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/marketing_messages`, body);
+        return { providerMessageId: firstMessageId(r), acceptedAt: new Date(), route: 'mm_api' };
+      } catch (err) {
+        if (
+          !(err instanceof ProviderError) ||
+          !MM_API_FALLBACK_CODES.includes(err.providerCode ?? '')
+        )
+          throw err;
+      }
+    }
+    const r = await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/messages`, body);
+    return { providerMessageId: firstMessageId(r), acceptedAt: new Date(), route: 'cloud_api' };
+  }
+
+  /** Marketing Messages API sign-up state of a WABA (marketing_messages_onboarding_status). */
+  async marketingMessagesStatus(ctx: AdapterContext): Promise<MarketingMessagesStatus> {
+    const waba = ctx.account?.wabaId;
+    if (!waba) throw new ProviderError('bad_request', false, 'waba_missing');
+    const r = await this.#call(
+      ctx,
+      'GET',
+      `/${encodeURIComponent(waba)}?fields=marketing_messages_onboarding_status`,
+    );
+    return marketingMessagesStatus(r.marketing_messages_onboarding_status);
+  }
+
+  /**
+   * Asks Meta to offer the Marketing Messages API terms to the brand's business (Tech Provider
+   * onboarding request). The brand accepts them in WhatsApp Manager; Meta then sends the
+   * MM_LITE_TERMS_SIGNED webhook. One request per business; a repeat returns the same request.
+   */
+  async requestMarketingMessages(ctx: AdapterContext, businessId: string): Promise<string> {
+    if (!/^\d{5,30}$/.test(businessId))
+      throw new ProviderError('bad_request', false, 'business_missing');
+    try {
+      const r = await this.#call(ctx, 'POST', `/${businessId}/onboard_partners_to_mm_lite`);
+      return typeof r.request_id === 'string' ? r.request_id : '';
+    } catch (err) {
+      if (err instanceof ProviderError && err.providerCode === '1752041') return 'duplicate';
+      throw err;
+    }
   }
 
   async sendSessionMessage(

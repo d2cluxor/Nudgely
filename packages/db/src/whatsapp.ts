@@ -125,6 +125,8 @@ export interface WhatsAppSendAccount {
   phoneNumberId: string | null;
   /** Decrypted access token; null for the sandbox. Keep it in memory only for the current run. */
   token: string | null;
+  /** Marketing templates: Marketing Messages API (default) or the plain Cloud API. */
+  marketingRoute: 'mm_api' | 'cloud_api';
 }
 
 /** The channel account a queued message goes out through. */
@@ -143,8 +145,8 @@ export async function sendAccount(pool: Pool, vault: CredentialVault, workspaceI
 }
 
 async function accountWithToken(db: Queryable, vault: CredentialVault, workspaceId: string, id: string): Promise<WhatsAppSendAccount | null> {
-  const a = await db.query<{ id: string; provider: string; waba_id: string | null; phone_number_id: string | null; credential_id: string | null }>(
-    `select id, provider, waba_id, phone_number_id, credential_id from channel_accounts where id = $1`,
+  const a = await db.query<{ id: string; provider: string; waba_id: string | null; phone_number_id: string | null; credential_id: string | null; marketing_route: 'mm_api' | 'cloud_api' }>(
+    `select id, provider, waba_id, phone_number_id, credential_id, marketing_route from channel_accounts where id = $1`,
     [id],
   );
   const acc = a.rows[0];
@@ -157,7 +159,7 @@ async function accountWithToken(db: Queryable, vault: CredentialVault, workspace
       token = null;
     }
   }
-  return { id: acc.id, provider: acc.provider, wabaId: acc.waba_id, phoneNumberId: acc.phone_number_id, token };
+  return { id: acc.id, provider: acc.provider, wabaId: acc.waba_id, phoneNumberId: acc.phone_number_id, token, marketingRoute: acc.marketing_route };
 }
 
 /** Record a health check result (quality, limit, status). */
@@ -198,7 +200,7 @@ export async function applyTemplateStatuses(
   pool: Pool,
   workspaceId: string,
   accountId: string,
-  items: Array<{ externalTemplateId: string; name: string; language: string; status: string; reason?: string }>,
+  items: Array<{ externalTemplateId: string; name: string; language: string; status: string; reason?: string; category?: string }>,
 ): Promise<number> {
   return withWorkspace(pool, sys(workspaceId), async (db) => {
     let n = 0;
@@ -209,6 +211,10 @@ export async function applyTemplateStatuses(
       );
       const id = r.rows[0]?.id;
       if (id && (await setTemplateStatus(db, id, it.externalTemplateId, it.status, it.reason))) n++;
+      // Meta's category decides the route (marketing → Marketing Messages API).
+      const cat = it.category?.toLowerCase();
+      if (id && cat && ['marketing', 'utility', 'authentication'].includes(cat))
+        await db.query(`update templates set category = $2, updated_at = now() where id = $1 and category is distinct from $2`, [id, cat]);
     }
     if (n) await activateReadyJourneys(db, workspaceId);
     return n;
@@ -318,6 +324,24 @@ export async function processWhatsAppEvents(pool: Pool, workspaceId: string, lim
               note = 'template not found';
             }
           });
+        } else if (p.kind === 'template_category') {
+          // Meta re-categorised a template: marketing ones must go to the Marketing Messages API.
+          await withWorkspace(pool, sys(workspaceId), async (db) => {
+            const t = await db.query(
+              `update templates set category = $2, updated_at = now()
+                where external_template_id = $1 and channel = 'whatsapp' and category is distinct from $2`,
+              [p.externalTemplateId, p.category],
+            );
+            if (!t.rowCount) status = 'ignored';
+          });
+        } else if (p.kind === 'account_update' && p.field === 'marketing_messages') {
+          await withWorkspace(pool, sys(workspaceId), (db) =>
+            db.query(
+              `update channel_accounts set mm_status = 'onboarded', mm_checked_at = now(), updated_at = now()
+                where provider = 'meta_cloud' and waba_id = $1`,
+              [ev.external_account_id],
+            ),
+          );
         } else if (p.kind === 'account_update') {
           await withWorkspace(pool, sys(workspaceId), (db) =>
             db.query(

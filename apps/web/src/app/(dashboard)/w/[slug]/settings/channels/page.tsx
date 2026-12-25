@@ -4,6 +4,7 @@ import {
   BadgeCheck,
   Gauge,
   History,
+  Megaphone,
   MessageCircle,
   Signal,
   Smartphone,
@@ -13,6 +14,8 @@ import {
   billingCurrencyState,
   can,
   COEXISTENCE_LIMITS,
+  MM_API_NEW_ACCOUNT_DEADLINE,
+  MM_API_SUNSET,
   daysUntilInrDeadline,
   FREE_SERVICE_MESSAGES_PER_MONTH,
   serviceUsage,
@@ -30,6 +33,8 @@ import {
   completeSignupAction,
   connectWhatsAppAction,
   disconnectChannelAction,
+  requestMarketingMessagesAction,
+  setMarketingRouteAction,
   signupAbandonedAction,
 } from '@/app/channel-actions';
 import { EmbeddedSignup } from '@/components/embedded-signup';
@@ -164,6 +169,104 @@ function AppSyncPanel({ a }: { a: ChannelAccount }) {
   );
 }
 
+const MM_STATUS: Record<string, { label: string; cls: string; body: string }> = {
+  onboarded: {
+    label: 'On',
+    cls: 'bg-success-bg text-success',
+    body: 'Your marketing templates go through Meta’s Marketing Messages API: Meta picks the best time to deliver them to the people most likely to read and tap.',
+  },
+  requested: {
+    label: 'Waiting for you in Meta',
+    cls: 'bg-info-bg text-info',
+    body: 'We asked Meta to switch it on. Open WhatsApp Manager → Overview → Alerts and accept the Marketing Messages API terms. Until then marketing goes out on the normal route.',
+  },
+  eligible: {
+    label: 'Not on yet',
+    cls: 'bg-warning-bg text-warning',
+    body: 'Your account can use it. Until you accept Meta’s terms, marketing still goes out on the normal route.',
+  },
+  not_eligible: {
+    label: 'Not available',
+    cls: 'bg-surface-2 text-fg-muted',
+    body: 'Meta says this account cannot use it yet. Marketing goes out on the normal route.',
+  },
+  unknown: {
+    label: 'Not checked yet',
+    cls: 'bg-surface-2 text-fg-muted',
+    body: 'Press Check now to ask Meta. Until it is on, marketing goes out on the normal route.',
+  },
+};
+
+function fmtDate(iso: string): string {
+  return new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+function MarketingApiPanel({
+  a,
+  slug,
+  canManage,
+}: {
+  a: ChannelAccount;
+  slug: string;
+  canManage: boolean;
+}) {
+  const m = a.marketing;
+  const st = MM_STATUS[m.status] ?? MM_STATUS.unknown!;
+  const cloud = m.route === 'cloud_api';
+  return (
+    <div className="mt-3 rounded-md border border-border p-3" data-testid="mm-api-panel">
+      <div className="flex flex-wrap items-center gap-2">
+        <Megaphone aria-hidden className="size-4 text-primary" />
+        <p className="flex-1 text-sm font-semibold">Marketing Messages API</p>
+        <span
+          className={`rounded-full px-2 py-0.5 text-xs font-semibold ${cloud ? 'bg-surface-2 text-fg-muted' : st.cls}`}
+          data-testid="mm-status"
+        >
+          {cloud ? 'Switched off for this number' : st.label}
+        </span>
+      </div>
+      <p className="mt-1 text-xs text-fg-muted">
+        {cloud ? 'Marketing templates from this number go out on the plain Cloud API.' : st.body}
+      </p>
+      {m.sent30d > 0 ? (
+        <p className="mt-2 text-xs" data-testid="mm-usage">
+          Last 30 days: {m.viaApi30d.toLocaleString('en-IN')} of {m.sent30d.toLocaleString('en-IN')}{' '}
+          marketing messages went through the API.
+        </p>
+      ) : null}
+      <p className="mt-2 text-xs text-fg-muted">
+        Meta requires it: WhatsApp accounts created from {fmtDate(MM_API_NEW_ACCOUNT_DEADLINE)}{' '}
+        cannot send marketing any other way, and from {fmtDate(MM_API_SUNSET)} nobody can. Service,
+        order and login messages are not affected.
+      </p>
+      {canManage ? (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          {!cloud && m.status !== 'onboarded' && m.status !== 'not_eligible' && m.canRequest ? (
+            <ActionButton
+              action={requestMarketingMessagesAction.bind(null, slug, a.id)}
+              label={m.status === 'requested' ? 'Ask Meta again' : 'Turn on'}
+            />
+          ) : null}
+          <ActionButton
+            action={setMarketingRouteAction.bind(null, slug, a.id, cloud ? 'mm_api' : 'cloud_api')}
+            label={cloud ? 'Use the Marketing Messages API' : 'Use the plain Cloud API instead'}
+            {...(cloud
+              ? {}
+              : {
+                  confirmText: `Send this number’s marketing on the plain Cloud API? It stops working for new accounts from ${fmtDate(MM_API_NEW_ACCOUNT_DEADLINE)} and for everyone from ${fmtDate(MM_API_SUNSET)}.`,
+                })}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function NumberCard({
   a,
   slug,
@@ -274,6 +377,9 @@ function NumberCard({
         </div>
       ) : null}
       {a.status !== 'disconnected' ? <AppSyncPanel a={a} /> : null}
+      {a.status !== 'disconnected' && a.provider === 'meta_cloud' ? (
+        <MarketingApiPanel a={a} slug={slug} canManage={canManage} />
+      ) : null}
       {billing !== 'ok' && a.status !== 'disconnected' ? (
         <div
           role="alert"

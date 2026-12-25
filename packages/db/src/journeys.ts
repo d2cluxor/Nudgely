@@ -44,7 +44,7 @@ import {
   type WorkspaceRole,
   skipInfo,
 } from '@nudgely/core';
-import { approvedTemplate, messagingPolicies, type SendOutcome, type SendRequest } from './campaigns';
+import { approvedTemplate, messagingPolicies, sendRoute, type SendOutcome, type SendRequest } from './campaigns';
 import { libraryDraft } from '@nudgely/core/template-library';
 import { createTemplate, saveTemplate } from './templates';
 import { activeEmailSender, emailGate, emailTemplateRow, prepareEmail, senderHeaders, type EmailSendRequest } from './email';
@@ -1841,6 +1841,7 @@ interface PendingSend {
   templateName?: string;
   language?: string;
   components?: unknown[];
+  category?: string;
   text?: string;
 }
 
@@ -2218,7 +2219,7 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
     }
     const buttons = d.buttons.map((b, i) => (b.type === 'quick_reply' ? { text: b.text, payload: quickReplyPayloads[i] ?? null } : { text: 'text' in b ? b.text : '' }));
     rendered = { kind: 'template', template_name: approved.name, language: approved.language, components, buttons };
-    pending = { messageId: msgId, provider: account.provider, to: contact.phone_e164, kind: 'template', templateName: approved.name, language: approved.language, components };
+    pending = { messageId: msgId, provider: account.provider, to: contact.phone_e164, kind: 'template', templateName: approved.name, language: approved.language, components, category: approved.category };
   }
   await db.query(`update messages set rendered = $2 where id = $1`, [msgId, rendered]);
   await db.query(`update journey_enrollments set next_run_at = now() + make_interval(mins => $2) where id = $1`, [e.id, STALE_SEND_MINUTES]);
@@ -2601,13 +2602,14 @@ async function recordSend(pool: Pool, workspaceId: string, s: PendingSend, out: 
     if (out.ok) {
       const r = await db.query<{ sent_at: Date }>(
         `with u as (
-           update messages set status = 'sent', provider_message_id = $2, pricing_category = coalesce($3, pricing_category), sent_at = now(), updated_at = now()
+           update messages set status = 'sent', provider_message_id = $2, pricing_category = coalesce($3, pricing_category),
+                  send_route = coalesce($5, send_route), sent_at = now(), updated_at = now()
             where id = $1 and status = 'sending' returning id, created_at, sent_at),
          ev as (
            insert into message_events (workspace_id, occurred_at, message_id, message_created_at, event_type, provider_status)
            select $4, now(), id, created_at, 'sent', 'accepted' from u)
          select sent_at from u`,
-        [s.messageId, out.providerMessageId, out.pricingCategory ?? null, workspaceId],
+        [s.messageId, out.providerMessageId, out.pricingCategory ?? null, workspaceId, sendRoute(out.route)],
       );
       if (r.rows[0]) sent = { providerMessageId: out.providerMessageId!, sentAt: r.rows[0].sent_at };
     } else if (out.retryable) {
@@ -2737,6 +2739,7 @@ export async function advanceDueEnrollments(
                   templateName: r.send.templateName ?? '',
                   language: r.send.language ?? 'en',
                   components: r.send.components ?? [],
+                  ...(r.send.category ? { category: r.send.category } : {}),
                 });
         } catch (err) {
           out = { ok: false, errorKind: 'unknown', errorCode: String((err as Error)?.message ?? err).slice(0, 60), retryable: false };

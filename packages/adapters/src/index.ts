@@ -44,13 +44,23 @@ export function isSandbox(provider: string): boolean {
 /** Adapter context for a channel account whose token was read from the vault. */
 export function contextForAccount(
   workspaceId: string,
-  a: { id: string; wabaId: string | null; phoneNumberId: string | null; token: string | null },
+  a: {
+    id: string;
+    wabaId: string | null;
+    phoneNumberId: string | null;
+    token: string | null;
+    marketingRoute?: 'mm_api' | 'cloud_api';
+  },
 ): AdapterContext {
   return {
     workspaceId,
     channelAccountId: a.id,
     requestId: randomUUID(),
-    account: { wabaId: a.wabaId, phoneNumberId: a.phoneNumberId },
+    account: {
+      wabaId: a.wabaId,
+      phoneNumberId: a.phoneNumberId,
+      ...(a.marketingRoute ? { marketingRoute: a.marketingRoute } : {}),
+    },
     credentials: a.token
       ? { use: (fn) => fn(Buffer.from(a.token!, 'utf8')) }
       : { use: () => Promise.reject(new ProviderError('auth_expired', false, 'token_missing')) },
