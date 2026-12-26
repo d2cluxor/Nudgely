@@ -38,3 +38,4 @@ export * from './shopify-app';
 export * from './ai';
 export * from './email';
 export * from './push';
+export * from './partners';

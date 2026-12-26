@@ -18,6 +18,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
       href: '/admin/brands',
       label: staff.level === 'sales' ? 'My brands' : 'All brands',
     },
+    { key: 'partners' as const, href: '/admin/partners', label: 'Agencies' },
     ...(can.manageStaff(staff.level)
       ? [{ key: 'team' as const, href: '/admin/team', label: 'Nudgely team' }]
       : []),

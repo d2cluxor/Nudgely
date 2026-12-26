@@ -3,11 +3,20 @@
 import clsx from 'clsx';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Activity, Building2, LayoutDashboard, ScrollText, ShieldCheck, Users } from 'lucide-react';
+import {
+  Activity,
+  Building2,
+  Handshake,
+  LayoutDashboard,
+  ScrollText,
+  ShieldCheck,
+  Users,
+} from 'lucide-react';
 
 const ICONS = {
   overview: LayoutDashboard,
   brands: Building2,
+  partners: Handshake,
   team: Users,
   health: Activity,
   audit: ScrollText,

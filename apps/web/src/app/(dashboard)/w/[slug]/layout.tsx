@@ -5,7 +5,7 @@ import { MobileNav } from '@/components/mobile-nav';
 import { ServiceWorkerRegister } from '@/components/pwa';
 import { Sidebar } from '@/components/sidebar';
 import { VerifyBanner } from '@/components/verify-banner';
-import { staffMe, workspaceSendStanding } from '@nudgely/db';
+import { staffMe, workspaceAgencyBadge, workspaceSendStanding } from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
 import { trialDaysLeft } from '@/lib/trial';
@@ -21,9 +21,10 @@ export default async function WorkspaceLayout({
   const { slug } = await params;
   const { user, membership } = await requireMembership(slug);
   const daysLeft = trialDaysLeft(membership.trialEndsAt);
-  const [staff, standing] = await Promise.all([
+  const [staff, standing, agency] = await Promise.all([
     staffMe(appPool(), user.id),
     workspaceSendStanding(appPool(), membership.workspaceId),
+    workspaceAgencyBadge(appPool(), { userId: user.id, workspaceId: membership.workspaceId }),
   ]);
 
   return (
@@ -33,6 +34,7 @@ export default async function WorkspaceLayout({
         workspaceName={membership.name}
         userEmail={user.email}
         role={membership.role}
+        agency={agency}
       />
       <div className="flex min-w-0 flex-1 flex-col">
         {staff ? (

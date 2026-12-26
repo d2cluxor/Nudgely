@@ -57,3 +57,4 @@ export * from './api-keys';
 export * from './api-v1';
 export * from './email';
 export * from './push';
+export * from './partners';

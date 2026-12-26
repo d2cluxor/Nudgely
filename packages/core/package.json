@@ -21,6 +21,7 @@
     "./instagram": "./src/instagram.ts",
     "./sms": "./src/sms.ts",
     "./rcs": "./src/rcs.ts",
+    "./partners": "./src/partners.ts",
     "./ai": "./src/ai.ts",
     "./alerts": "./src/alerts.ts",
     "./campaign-plans": "./src/campaign-plans.ts",

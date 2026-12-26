@@ -231,7 +231,7 @@ export async function billingOverview(pool: Pool, actor: Actor, now = new Date()
     const usage = await db.query<{ contacts: number; mmh: number; seats: number; ws_status: string }>(
       `select (select count(*)::int from contacts) as contacts,
               (select count(*)::int from messages where sent_at >= $1 and status in ('sent', 'delivered', 'read') and idempotency_key not like 'app:%') as mmh,
-              (select count(*)::int from workspace_members where status = 'active' and not platform_staff) as seats,
+              (select count(*)::int from workspace_members where status = 'active' and not platform_staff and not partner_seat) as seats,
               (select status::text from workspaces limit 1) as ws_status`,
       [usageStart(s)],
     );

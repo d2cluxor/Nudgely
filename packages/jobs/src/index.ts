@@ -62,6 +62,7 @@ import { mediaDownload, mediaSweep } from './tasks/media';
 import { pushNotify, pushNotifySweep } from './tasks/push';
 import { instagramEventsProcess, instagramEventsSweep, instagramWork } from './tasks/instagram';
 import { rcsEventsProcess, smsReportsProcess, smsSweep, smsWork } from './tasks/sms';
+import { partnerCommissionsSweep } from './tasks/partners';
 import {
   emailDomainCheck,
   emailDomainsSweep,
@@ -137,6 +138,7 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   pushNotifySweep,
   instagramEventsSweep,
   smsSweep,
+  partnerCommissionsSweep,
 ];
 /** Local concurrency per queue (doc 04 §7 lists the hosted limits). */
 export const DEFAULT_QUEUES: Record<string, number> = {

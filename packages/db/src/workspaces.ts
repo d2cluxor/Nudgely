@@ -103,17 +103,19 @@ export interface Member {
   role: WorkspaceRole;
   /** Joined from the Nudgely console (platform staff helping the brand). */
   platformStaff: boolean;
+  /** Agency staff (partner seat): not counted against the plan's seats. */
+  partnerSeat: boolean;
 }
 
 export function listMembers(pool: Pool, actor: { userId: string; workspaceId: string }): Promise<Member[]> {
   return withWorkspace(pool, { workspaceId: actor.workspaceId, userId: actor.userId, actorType: 'user' }, async (db) => {
-    const r = await db.query<{ user_id: string; email: string; name: string | null; role: WorkspaceRole; platform_staff: boolean }>(
-      `select m.user_id, u.email, u.name, m.role, m.platform_staff
+    const r = await db.query<{ user_id: string; email: string; name: string | null; role: WorkspaceRole; platform_staff: boolean; partner_seat: boolean }>(
+      `select m.user_id, u.email, u.name, m.role, m.platform_staff, m.partner_seat
          from workspace_members m join users u on u.id = m.user_id
         where m.status = 'active'
         order by array_position(enum_range(null::workspace_role), m.role), u.email`,
     );
-    return r.rows.map((x) => ({ userId: x.user_id, email: x.email, name: x.name, role: x.role, platformStaff: x.platform_staff }));
+    return r.rows.map((x) => ({ userId: x.user_id, email: x.email, name: x.name, role: x.role, platformStaff: x.platform_staff, partnerSeat: x.partner_seat }));
   });
 }
 

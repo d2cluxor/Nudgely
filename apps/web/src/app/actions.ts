@@ -18,6 +18,7 @@ import { appPool } from '@/lib/db';
 import { inviteEmail } from '@/lib/emails';
 import { getAuth } from '@/lib/auth';
 import { mailer } from '@/lib/mailer';
+import { applyReferral } from '@/lib/referral';
 import { requireMembership, requireUser } from '@/lib/session';
 
 export type FormState = {
@@ -36,6 +37,8 @@ export async function createWorkspaceAction(_prev: FormState, form: FormData): P
   let target: string;
   try {
     const ws = await createWorkspace(appPool(), user.id, { name, slug });
+    // Came from an agency's invite link: credit that agency (the brand grants access later).
+    await applyReferral(user.id, ws.workspaceId);
     // A brand-new workspace starts in the guided setup.
     target = `/w/${ws.slug}/setup`;
   } catch (err) {

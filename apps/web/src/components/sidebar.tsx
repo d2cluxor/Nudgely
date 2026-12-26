@@ -12,23 +12,41 @@ export function Sidebar({
   workspaceName,
   userEmail,
   role,
+  agency,
 }: {
   workspaceSlug: string;
   workspaceName: string;
   userEmail: string;
   role: string;
+  /** White label: the agency that runs this brand, shown in place of the Nudgely mark. */
+  agency?: { name: string; color: string | null } | null;
 }) {
   const pathname = usePathname();
   const base = `/w/${workspaceSlug}`;
 
   return (
     <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 flex-col border-r border-border bg-surface lg:flex">
-      <div className="flex items-center gap-2.5 px-5 pt-5 pb-3">
-        <span className="grid size-9 place-items-center rounded-xl bg-gradient-to-br from-[#25d366] via-[#14a37f] to-primary text-white shadow-md">
-          <MessageCircleHeart aria-hidden className="size-5" />
-        </span>
-        <span className="text-h4 font-bold tracking-tight">Nudgely</span>
-      </div>
+      {agency ? (
+        <div className="flex items-center gap-2.5 px-5 pt-5 pb-3" data-testid="agency-brand">
+          <span
+            className="grid size-9 shrink-0 place-items-center rounded-xl text-base font-bold text-white shadow-md"
+            style={{ backgroundColor: agency.color ?? '#4f46e5' }}
+          >
+            {agency.name.trim().charAt(0).toUpperCase() || 'A'}
+          </span>
+          <span className="min-w-0">
+            <span className="block truncate font-bold tracking-tight">{agency.name}</span>
+            <span className="block text-xs text-fg-subtle">Powered by Nudgely</span>
+          </span>
+        </div>
+      ) : (
+        <div className="flex items-center gap-2.5 px-5 pt-5 pb-3">
+          <span className="grid size-9 place-items-center rounded-xl bg-gradient-to-br from-[#25d366] via-[#14a37f] to-primary text-white shadow-md">
+            <MessageCircleHeart aria-hidden className="size-5" />
+          </span>
+          <span className="text-h4 font-bold tracking-tight">Nudgely</span>
+        </div>
+      )}
       <Link
         href="/workspaces"
         className="mx-3 mb-3 flex min-h-12 items-center gap-2.5 rounded-xl border border-border bg-bg px-2.5 text-left shadow-xs transition hover:border-border-input"

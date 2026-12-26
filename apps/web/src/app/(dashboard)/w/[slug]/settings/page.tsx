@@ -6,6 +6,12 @@ import { TopBar } from '@/components/top-bar';
 const SECTIONS = [
   { href: 'team', label: 'Team', description: 'Members, roles and invitations.', live: true },
   {
+    href: 'agency',
+    label: 'Agency',
+    description: 'Link the agency that runs your marketing and choose what it can do.',
+    live: true,
+  },
+  {
     href: 'notifications',
     label: 'Phone and notifications',
     description: 'Install Nudgely on your phone and get a ping for new chats.',

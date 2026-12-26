@@ -62,7 +62,7 @@ export default async function TeamPage({ params }: { params: Promise<{ slug: str
             <tbody className="divide-y divide-border">
               {members.map((m) => {
                 const isMe = m.userId === user.id;
-                const editable = canManage && m.role !== 'owner' && !isMe;
+                const editable = canManage && m.role !== 'owner' && !isMe && !m.partnerSeat;
                 return (
                   <tr key={m.userId}>
                     <td className="py-2">
@@ -71,6 +71,14 @@ export default async function TeamPage({ params }: { params: Promise<{ slug: str
                       {m.platformStaff ? (
                         <span className="ml-2 rounded-full bg-slate-900 px-2 py-0.5 text-xs text-amber-300">
                           Nudgely team
+                        </span>
+                      ) : null}
+                      {m.partnerSeat ? (
+                        <span
+                          className="ml-2 rounded-full bg-info-bg px-2 py-0.5 text-xs text-info"
+                          title="Agency seat: not counted against your plan"
+                        >
+                          Agency
                         </span>
                       ) : null}
                     </td>

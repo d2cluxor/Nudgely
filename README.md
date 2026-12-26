@@ -856,6 +856,17 @@ RCS shows an SMS as a branded card (verified name and logo, a picture, up to 4 b
 - **Test agent**: with `ENABLE_SANDBOX_CHANNEL=1`, "Add test RCS agent" sends nothing: numbers ending 2222 have no RCS, 3333 never open the card (so the SMS follows after the wait), and the rest get it at once.
 - Not yet confirmed against a live agent [EXT-VERIFY]: the event field names (`eventType`, `senderPhoneNumber`, `suggestionResponse.postbackData`) and that revoking a delivered card answers 404.
 
+## Agencies and partners (`/agency`, Settings → Agency, console → Agencies)
+
+An agency gets its own login area for all its client brands. Rules (tiers, shares, access levels, codes) are in `packages/core/src/partners.ts`; storage and checks in migration 069 and `packages/db/src/partners.ts`; the screens in `apps/web/src/app/(agency)/agency`, `apps/web/src/app/(dashboard)/w/[slug]/settings/agency` and `apps/web/src/app/(admin)/admin/partners`.
+
+- **Start:** from the workspaces page, "Run an agency? Start an agency account" (`/new-agency`). The agency picks a partner code (4–20 letters or numbers). One agency per person; the owner adds teammates by email.
+- **Linking brands:** three ways. The agency sets up a brand itself (it owns it, full access). A brand signs up from the invite link `/join/<CODE>` (linked with no access until the brand chooses). A brand already on Nudgely enters the code in Settings → Agency.
+- **Access:** the brand chooses No access, Reports only, Run campaigns or Full admin, and can change it or remove the agency at any time. Agency people open the brand from their dashboard and join as agency seats with that role. Agency seats never count against the brand's plan seats, are marked "Agency" on the Team page, and cannot change their own access. Removing the agency, or removing a person from the agency, takes their seats away.
+- **Commission (proposal, not signed-off terms):** 15% of each paid plan invoice before GST (Silver 20% from 5 paying brands, Gold 25% from 15) for the first 12 months after the brand first linked. Top-ups and WhatsApp charges do not count; unlinking and relinking does not restart the 12 months. The worker adds commission nightly (`partner-commissions-sweep`, 03:20 IST); the console page also refreshes it when opened. Nudgely staff can set a custom share (0–50%) or pause an agency, and record a bank payout with its reference; the agency sees each invoice, its share and the payout under Earnings. Money moves outside the app.
+- **White label:** the agency owner can switch on "Show my agency to client brands": client brands see the agency name and colour at the top of their sidebar, with "Powered by Nudgely".
+- **Not built yet:** the agency's own markup on the brand's price (the agency billing the brand itself), a custom domain or logo upload for white label, agency-level reports across brands, and automatic payouts.
+
 ## Nudgely on your phone (Settings → Phone and notifications)
 
 The team inbox works as an installable web app with push notifications, with no app store involved. The code is in migration 064, `packages/crypto/src/web-push.ts`, `packages/core/src/push.ts`, `packages/db/src/push.ts` and `apps/web/public/sw.js`.
