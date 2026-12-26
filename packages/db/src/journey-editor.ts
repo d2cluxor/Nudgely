@@ -28,6 +28,7 @@ import {
   type TemplateOption,
 } from './journeys';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
+import { smsTemplateOptions } from './sms';
 
 /**
  * The visual journey editor (BUILD-PLAN B11, doc 03 F-10). Edits are kept as a draft on the
@@ -79,6 +80,7 @@ export interface JourneyEditorData {
   versions: EditorVersion[];
   templates: TemplateOption[];
   emailTemplates: Array<{ id: string; name: string; purpose: string }>;
+  smsTemplates: Array<{ id: string; name: string; purpose: string; ready: boolean }>;
   triggers: Array<{ value: string; label: string }>;
   canEdit: boolean;
   canPublish: boolean;
@@ -177,6 +179,7 @@ export async function getJourneyEditor(
       versions: versionsRaw.rows.map((v) => ({ version: v.version, createdAt: v.created_at, publishedAt: v.published_at, by: v.by, note: v.note, live: v.live })),
       templates: await templateOptions(db),
       emailTemplates: emails.rows,
+      smsTemplates: await smsTemplateOptions(db),
       triggers: EDITOR_TRIGGERS.map((value) => ({ value, label: TRIGGER_LABELS[value] ?? value })),
       canEdit: can(actor.role, 'journeys.write'),
       canPublish: can(actor.role, 'journeys.publish'),

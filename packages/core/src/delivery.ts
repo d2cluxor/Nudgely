@@ -14,6 +14,26 @@ export interface ReasonInfo {
 }
 
 const SKIPS: Record<string, ReasonInfo> = {
+  not_indian_number: {
+    label: 'Not an Indian mobile',
+    fix: 'SMS go only to Indian mobile numbers (DLT). Use WhatsApp or email for this customer.',
+  },
+  dnd: {
+    label: 'On Do Not Disturb',
+    fix: 'The number is on the DND list, so promotional SMS are blocked. Order updates still go.',
+  },
+  template_not_registered: {
+    label: 'SMS template has no DLT id',
+    fix: 'Register the template on your DLT portal and add its template id in Templates → SMS.',
+  },
+  no_promo_header: {
+    label: 'No promotional header',
+    fix: 'Add your 6-digit promotional header in Settings → Channels → SMS.',
+  },
+  variable_too_long: {
+    label: 'A value is too long for SMS',
+    fix: 'DLT allows 30 characters per field. Shorten the text or use a shorter field.',
+  },
   no_consent: {
     label: 'No consent',
     fix: 'The customer has not agreed to these messages. Collect WhatsApp consent at checkout or with a sign-up form.',
@@ -83,6 +103,14 @@ const SKIPS: Record<string, ReasonInfo> = {
 };
 
 const FAILURES: Record<string, ReasonInfo> = {
+  dnd: {
+    label: 'On Do Not Disturb',
+    fix: 'Promotional SMS are blocked for DND numbers. We stop trying this number for 30 days.',
+  },
+  rejected: {
+    label: 'Rejected by the operator (DLT)',
+    fix: 'The header, template id or text did not match DLT. Compare the text with your DLT portal and send a test.',
+  },
   // Our kinds (the send call failed).
   invalid_recipient: {
     label: 'Not on WhatsApp',
@@ -224,6 +252,11 @@ const fallback = (code: string): ReasonInfo => ({
 
 /** Why a message was not sent. */
 export function skipInfo(reason: string): ReasonInfo {
+  // A WhatsApp step that could not send but queued its SMS backup ("no_consent+sms").
+  if (reason.endsWith('+sms')) {
+    const base = skipInfo(reason.slice(0, -4));
+    return { label: `${base.label} · SMS sent instead`, fix: base.fix };
+  }
   return SKIPS[reason] ?? fallback(reason);
 }
 /** Why a message did not arrive. */

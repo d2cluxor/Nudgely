@@ -27,6 +27,7 @@ import {
   Loader2,
   Mail,
   MessageCircle,
+  MessageSquareText,
   Reply,
   Tag,
   UserRound,
@@ -63,6 +64,7 @@ import { useBrowserValue } from './pwa';
 const ICONS: Record<string, typeof Mail> = {
   send_whatsapp: MessageCircle,
   send_email: Mail,
+  send_sms: MessageSquareText,
   wait_delay: Clock,
   wait_until_event: Reply,
   condition: GitBranch,
@@ -74,6 +76,7 @@ const ICONS: Record<string, typeof Mail> = {
 const TONE: Record<string, string> = {
   send_whatsapp: 'bg-[#25d366]/15 text-[#128c7e]',
   send_email: 'bg-info/15 text-info',
+  send_sms: 'bg-primary/15 text-primary',
   wait_delay: 'bg-warning/15 text-warning',
   wait_until_event: 'bg-warning/15 text-warning',
   condition: 'bg-primary/15 text-primary',

@@ -50,6 +50,7 @@ export const PALETTE: ReadonlyArray<{ type: string; label: string; hint: string 
     hint: 'A template, or a chat reply inside 24 hours',
   },
   { type: 'send_email', label: 'Send email', hint: 'One of your email templates' },
+  { type: 'send_sms', label: 'Send SMS', hint: 'A DLT-registered SMS template' },
   { type: 'wait_delay', label: 'Wait', hint: 'Pause for minutes, hours or days' },
   {
     type: 'wait_until_event',
@@ -242,6 +243,7 @@ export function newNodeId(def: JourneyDefinition, type: string): string {
   const names: Record<string, string> = {
     send_whatsapp: 'whatsapp',
     send_email: 'email',
+    send_sms: 'sms',
     wait_delay: 'wait',
     wait_until_event: 'reply',
     condition: 'check',
@@ -479,8 +481,20 @@ function cleanConfig(
       else if (typeof c.max_delay === 'string' && parseDuration(c.max_delay) != null)
         out.max_delay = c.max_delay;
       if (typeof c.skip_if_delivered === 'boolean') out.skip_if_delivered = c.skip_if_delivered;
+      if (c.sms_fallback_template_id === null || c.sms_fallback_template_id === '')
+        delete out.sms_fallback_template_id;
+      else if (
+        typeof c.sms_fallback_template_id === 'string' &&
+        /^[0-9a-f-]{36}$/i.test(c.sms_fallback_template_id)
+      )
+        out.sms_fallback_template_id = c.sms_fallback_template_id;
       return out;
     }
+    case 'send_sms':
+      delete out.sms_template_id;
+      if (typeof c.sms_template_id === 'string' && /^[0-9a-f-]{36}$/i.test(c.sms_template_id))
+        out.sms_template_id = c.sms_template_id;
+      return out;
     case 'send_email':
       delete out.email_template_id;
       if (typeof c.email_template_id === 'string' && /^[0-9a-f-]{36}$/i.test(c.email_template_id))

@@ -5,6 +5,7 @@ import { failureInfo, skipInfo } from './delivery';
 describe('delivery reasons', () => {
   it('explains skips and failures in plain English with a fix', () => {
     expect(skipInfo('frequency_cap')).toMatchObject({ label: 'Message limit reached' });
+    expect(skipInfo('no_consent+sms').label).toBe('No consent · SMS sent instead');
     expect(skipInfo('no_consent').fix).toMatch(/consent/);
     expect(failureInfo('131026').label).toBe('Not on WhatsApp');
     expect(failureInfo('invalid_recipient').label).toBe('Not on WhatsApp');

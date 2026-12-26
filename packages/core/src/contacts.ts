@@ -51,7 +51,11 @@ export const CHANNELS = [
 ] as const;
 export type Channel = (typeof CHANNELS)[number];
 /** Channels with consent in P1 (SMS arrives in P2). */
-export const P1_CONSENT_CHANNELS = ['whatsapp', 'email'] as const satisfies readonly Channel[];
+export const P1_CONSENT_CHANNELS = [
+  'whatsapp',
+  'email',
+  'sms',
+] as const satisfies readonly Channel[];
 
 export const CONSENT_PURPOSES = ['marketing', 'transactional', 'service'] as const;
 export type ConsentPurpose = (typeof CONSENT_PURPOSES)[number];

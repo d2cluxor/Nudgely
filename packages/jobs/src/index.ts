@@ -18,6 +18,7 @@ export * from './tasks/media';
 export * from './tasks/email';
 export * from './tasks/billing';
 export * from './tasks/instagram';
+export * from './tasks/sms';
 
 import type { AnyTask, ScheduleDef } from './task';
 import {
@@ -60,6 +61,7 @@ import {
 import { mediaDownload, mediaSweep } from './tasks/media';
 import { pushNotify, pushNotifySweep } from './tasks/push';
 import { instagramEventsProcess, instagramEventsSweep, instagramWork } from './tasks/instagram';
+import { smsReportsProcess, smsSweep, smsWork } from './tasks/sms';
 import {
   emailDomainCheck,
   emailDomainsSweep,
@@ -102,6 +104,8 @@ export const ALL_TASKS: AnyTask[] = [
   catalogSync,
   instagramEventsProcess,
   instagramWork,
+  smsWork,
+  smsReportsProcess,
 ];
 export const ALL_SCHEDULES: ScheduleDef[] = [
   segmentsDueSweep,
@@ -131,6 +135,7 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   mediaSweep,
   pushNotifySweep,
   instagramEventsSweep,
+  smsSweep,
 ];
 /** Local concurrency per queue (doc 04 §7 lists the hosted limits). */
 export const DEFAULT_QUEUES: Record<string, number> = {

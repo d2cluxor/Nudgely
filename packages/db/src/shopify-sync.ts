@@ -266,12 +266,13 @@ async function applyEmailMarketing(
   source: string,
   fallbackAt: Date,
   evidence: Record<string, unknown>,
+  channel: 'email' | 'sms' = 'email',
 ): Promise<void> {
   if (!m.state) return;
   const cur = await c.db.query<{ status: string; at: Date }>(
     `select status::text, coalesce(withdrawn_at, captured_at) as at from consents
-      where contact_id = $1 and channel = 'email' and purpose = 'marketing'`,
-    [contactId],
+      where contact_id = $1 and channel = $2 and purpose = 'marketing'`,
+    [contactId, channel],
   );
   const now = cur.rows[0];
   if (now?.status === m.state) return;
@@ -280,8 +281,8 @@ async function applyEmailMarketing(
   if (now && now.at > at) return;
   await c.db.query(
     `insert into consent_events (workspace_id, contact_id, channel, purpose, action, notice_version, source, actor_type, actor_id, evidence, occurred_at)
-     values ($1, $2, 'email', 'marketing', $3, 'shopify', $4, 'contact', $2, $5, $6)`,
-    [c.workspaceId, contactId, m.state === 'granted' ? 'grant' : 'withdraw', source, { ...evidence, store_id: c.store.id }, at],
+     values ($1, $2, $7, 'marketing', $3, 'shopify', $4, 'contact', $2, $5, $6)`,
+    [c.workspaceId, contactId, m.state === 'granted' ? 'grant' : 'withdraw', source, { ...evidence, store_id: c.store.id }, at, channel],
   );
   // The consent trigger writes consent.marketing_granted for every source (migration 024).
 }
@@ -597,6 +598,8 @@ async function handleCustomer(c: Ctx, payload: unknown): Promise<Outcome> {
   await applyEmailMarketing(c, contact.contactId, cu.emailMarketing, 'shopify_customer_accepts_marketing', cu.updatedAt ?? new Date(), {
     shopify_customer_id: cu.externalId,
   });
+  // Shopify's SMS marketing checkbox is SMS consent (not WhatsApp: doc 07 Q3).
+  if (cu.phone) await applyEmailMarketing(c, contact.contactId, cu.smsMarketing, 'shopify_sms_marketing', cu.updatedAt ?? new Date(), { shopify_customer_id: cu.externalId }, 'sms');
   return { status: 'processed' };
 }
 

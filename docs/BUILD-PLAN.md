@@ -72,7 +72,7 @@ so nothing waits on paperwork.
 | #   | Gap                                                                                      | Effort |
 | --- | ---------------------------------------------------------------------------------------- | ------ |
 | C1  | Instagram DMs and comment-to-DM — ✅ Done                                                | L      |
-| C2  | SMS fallback with DLT templates, then RCS — **Next**                                     | M + M  |
+| C2  | SMS fallback with DLT templates ✅ Done; RCS — **Next**                                  | M + M  |
 | C3  | Agency and partner program: many brands per agency, own markup, commissions, white label | M–L    |
 | C4  | Loyalty: Nector integration first                                                        | S      |
 | C5  | Integrations: Shiprocket delivery issues, GoKwik/Shopflo, Judge.me, Gorgias/Freshdesk    | S each |

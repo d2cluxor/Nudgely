@@ -109,7 +109,7 @@ describe.skipIf(!url)('contacts and consent against Postgres', () => {
 
     const p = (await getContact(pool, as(), asha.id))!;
     expect(p.consents.find((c) => c.channel === 'whatsapp' && c.purpose === 'marketing')?.state).toBe('withdrawn');
-    expect(p.consents).toHaveLength(6);
+    expect(p.consents).toHaveLength(9);
     expect(p.history.map((h) => h.action)).toEqual(['withdraw', 'grant']);
     expect(p.history[1]).toMatchObject({ actor: owner.email, note: 'Ticked the WhatsApp box at the Diwali pop-up stall' });
 

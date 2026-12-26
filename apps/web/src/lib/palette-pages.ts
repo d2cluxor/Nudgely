@@ -72,6 +72,13 @@ const PAGES: PalettePage[] = [
   },
   {
     group: 'Go to',
+    label: 'SMS templates',
+    path: '/templates/sms',
+    keywords: 'sms text dlt msg91 fallback',
+    perms: ['templates.read'],
+  },
+  {
+    group: 'Go to',
     label: 'Template library',
     path: '/templates/library',
     keywords: 'ready made premade examples festive diwali offers',

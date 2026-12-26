@@ -5,6 +5,7 @@ import {
   type AdapterContext,
   type AiResponder,
   type InstagramProvider,
+  type SmsProvider,
   type WhatsAppProvider,
 } from '@nudgely/core/ports';
 import { AnthropicResponder } from './anthropic-ai';
@@ -12,6 +13,7 @@ import { DemoResponder } from './demo-ai';
 import { MetaCloudWhatsAppProvider } from './meta-whatsapp';
 import { SandboxWhatsAppProvider } from './sandbox-whatsapp';
 import { MetaInstagramProvider, SandboxInstagramProvider } from './meta-instagram';
+import { Msg91SmsProvider, SandboxSmsProvider } from './msg91-sms';
 
 export { SandboxWhatsAppProvider } from './sandbox-whatsapp';
 export {
@@ -20,6 +22,28 @@ export {
   type MetaInstagramOptions,
 } from './meta-instagram';
 export { MetaCloudWhatsAppProvider, type MetaOptions } from './meta-whatsapp';
+export {
+  Msg91SmsProvider,
+  SandboxSmsProvider,
+  msg91State,
+  sandboxDeliveryState,
+  type Msg91Options,
+} from './msg91-sms';
+
+const smsSandbox = new SandboxSmsProvider();
+let msg91: Msg91SmsProvider | undefined;
+
+/** SMS provider for a channel account's `provider`: `sms_sandbox` or `sms_msg91`. */
+export function smsProviderFor(provider: string): SmsProvider {
+  if (provider === 'sms_sandbox') return smsSandbox;
+  if (provider === 'sms_msg91')
+    return (msg91 ??= new Msg91SmsProvider({ baseUrl: process.env.MSG91_BASE_URL || undefined }));
+  throw new ProviderError('provider_unavailable', false, `adapter_missing:${provider}`);
+}
+
+export function isSmsProvider(provider: string): boolean {
+  return provider === 'sms_sandbox' || provider === 'sms_msg91';
+}
 
 const sandbox = new SandboxWhatsAppProvider();
 const igSandbox = new SandboxInstagramProvider();

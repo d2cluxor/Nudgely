@@ -49,6 +49,7 @@ import { libraryDraft } from '@nudgely/core/template-library';
 import { createTemplate, saveTemplate } from './templates';
 import { activeEmailSender, emailGate, emailTemplateRow, prepareEmail, senderHeaders, type EmailSendRequest } from './email';
 import { activeGatewayFor } from './payments';
+import { queueSms, type SmsValues } from './sms';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -1182,6 +1183,25 @@ export async function journeyProblems(db: Queryable, def: JourneyDefinition): Pr
   if (!acc.rowCount) problems.push({ message: 'Connect a WhatsApp number first (Settings → Channels).' });
   if (def.trigger.type === 'order_cod_confirmed' && !(await hasCodConfirmation(db, true)))
     problems.push({ message: 'Turn on the COD confirmation journey first: this journey starts when customers confirm there.' });
+  const smsIds = def.nodes
+    .map((n) => (n.type === 'send_sms' ? n.config.sms_template_id : n.type === 'send_whatsapp' ? n.config.sms_fallback_template_id : null))
+    .filter(isUuid);
+  if (smsIds.length) {
+    const sender = await db.query(`select 1 from channel_accounts where channel = 'sms' and status = 'active' limit 1`);
+    if (!sender.rowCount) problems.push({ message: 'Connect an SMS provider first (Settings → Channels → SMS).' });
+    const t = await db.query<{ id: string; name: string; dlt_template_id: string | null }>(
+      `select id, name, dlt_template_id from sms_templates where id = any($1::uuid[]) and archived_at is null`,
+      [smsIds],
+    );
+    for (const n of def.nodes) {
+      const id = n.type === 'send_sms' ? n.config.sms_template_id : n.type === 'send_whatsapp' ? n.config.sms_fallback_template_id : null;
+      if (!isUuid(id)) continue;
+      const row = t.rows.find((x) => x.id === id);
+      const label = n.label ?? n.id;
+      if (!row) problems.push({ nodeId: n.id, message: `The SMS for "${label}" was deleted. Choose another.` });
+      else if (!row.dlt_template_id) problems.push({ nodeId: n.id, message: `SMS ${row.name} for "${label}" has no DLT template id yet.` });
+    }
+  }
   for (const n of def.nodes) {
     if (n.type !== 'send_whatsapp' || n.config.session_text) continue;
     const label = n.label ?? SESSION_LABELS[String(n.config.template_key ?? '')] ?? n.id;
@@ -1330,6 +1350,8 @@ function stepSummary(n: JourneyNode, templateNames: Map<string, string>): string
       return `Template ${templateNames.get(String(c.template_id)) ?? '(not chosen)'}`;
     case 'send_email':
       return `Email ${templateNames.get(String(c.email_template_id)) ?? '(not chosen)'}`;
+    case 'send_sms':
+      return `SMS ${templateNames.get(String(c.sms_template_id)) ?? '(not chosen)'}`;
     case 'wait_delay':
       return c.relative_to === 'enrollment_start' ? `Until ${describeDuration(c.duration)} after the journey started` : `For ${describeDuration(c.duration)}`;
     case 'wait_until_event': {
@@ -1379,6 +1401,9 @@ export async function getJourney(pool: Pool, actor: Actor, id: string): Promise<
     const names = new Map(
       (await db.query<{ id: string; name: string }>(`select id, name from templates where id = any($1::uuid[])`, [tids])).rows.map((t) => [t.id, t.name]),
     );
+    const sids = def.nodes.map((n) => n.config.sms_template_id).filter(isUuid);
+    if (sids.length)
+      for (const t of (await db.query<{ id: string; name: string }>(`select id, name from sms_templates where id = any($1::uuid[])`, [sids])).rows) names.set(t.id, t.name);
     const runs = await db.query<{ node_id: string; status: string; outcome: string | null; n: number }>(
       `select s.node_id, s.status, s.outcome, count(*)::int as n from journey_step_runs s
          join journey_enrollments e on e.id = s.enrollment_id where e.journey_id = $1
@@ -2112,9 +2137,35 @@ async function flagPaidThenCancel(db: Queryable, orderId: string) {
 }
 
 /** A send node: gate, then prepare the message (the provider call happens outside). */
+/** SMS values from the journey's context ({{first_name}} and {{brand_name}} are filled by queueSms). */
+function smsValues(e: EnrollmentRowFull): SmsValues {
+  const order = (e.context.order ?? {}) as Record<string, unknown>;
+  const checkout = (e.context.checkout ?? {}) as Record<string, unknown>;
+  const fulfillment = (e.context.fulfillment ?? {}) as Record<string, unknown>;
+  const payment = (e.context.payment ?? {}) as Record<string, unknown>;
+  return {
+    order_name: (order.name as string | null) ?? null,
+    order_total: formatInr(order.total),
+    tracking_url: (fulfillment.tracking_url as string | null) ?? null,
+    checkout_url: (checkout.recovery_url as string | null) ?? null,
+    payment_url: (payment.url as string | null) ?? null,
+  };
+}
+
+/** WhatsApp could not be tried for one of these reasons: the step's SMS fallback goes instead. */
+const SMS_FALLBACK_SKIPS = ['invalid_recipient', 'suppressed', 'no_consent', 'template_not_approved', 'channel_paused', 'outside_session_window'];
+
 async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull, node: JourneyNode, run: StepRun): Promise<StepResult> {
+  const fallbackTemplate = isUuid(node.config.sms_fallback_template_id) ? node.config.sms_fallback_template_id : null;
   const skip = async (reason: string) => {
-    await finishStep(db, run.id, 'skipped', `skipped_${reason}`);
+    let outcome = `skipped_${reason}`;
+    if (fallbackTemplate && SMS_FALLBACK_SKIPS.includes(reason)) {
+      const r = await queueSms(db, workspaceId, {
+        contactId: e.contact_id, templateId: fallbackTemplate, values: smsValues(e), key: `smsfb:jsr:${run.id}`, journeyId: e.journey_id, enrollmentId: e.id,
+      });
+      outcome = r.ok ? `${outcome}+sms` : outcome;
+    }
+    await finishStep(db, run.id, 'skipped', outcome);
     return moveOn(db, e, node);
   };
 
@@ -2376,6 +2427,8 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
     rendered = { kind: 'template', template_name: approved.name, language: approved.language, components, buttons };
     pending = { messageId: msgId, provider: account.provider, to: contact.phone_e164, kind: 'template', templateName: approved.name, language: approved.language, components, category: approved.category };
   }
+  // If this message fails (now or when WhatsApp reports it), one SMS goes instead.
+  if (fallbackTemplate) rendered.sms_fallback = { template_id: fallbackTemplate, values: smsValues(e) };
   await db.query(`update messages set rendered = $2 where id = $1`, [msgId, rendered]);
   await db.query(`update journey_enrollments set next_run_at = now() + make_interval(mins => $2) where id = $1`, [e.id, STALE_SEND_MINUTES]);
   return { kind: 'send', send: pending };
@@ -2478,6 +2531,26 @@ async function runSendEmail(db: Queryable, workspaceId: string, e: EnrollmentRow
       },
     },
   };
+}
+
+/** An SMS step: queued through the SMS gate; the SMS task sends it (promotional ones 10:00–21:00). */
+async function runSendSms(db: Queryable, workspaceId: string, e: EnrollmentRowFull, node: JourneyNode, run: StepRun): Promise<StepResult> {
+  const templateId = node.config.sms_template_id;
+  if (!isUuid(templateId)) {
+    await finishStep(db, run.id, 'skipped', 'skipped_template_missing');
+    return moveOn(db, e, node);
+  }
+  const r = await queueSms(db, workspaceId, { contactId: e.contact_id, templateId, values: smsValues(e), key: `jsr:${run.id}`, journeyId: e.journey_id, enrollmentId: e.id });
+  if (!r.ok) {
+    await finishStep(db, run.id, 'skipped', `skipped_${r.reason}`);
+    return moveOn(db, e, node);
+  }
+  await db.query(
+    `update journey_step_runs s set message_id = m.id, message_created_at = m.created_at from messages m where s.id = $1 and m.id = $2`,
+    [run.id, r.messageId],
+  );
+  await finishStep(db, run.id, 'succeeded', 'sent');
+  return moveOn(db, e, node);
 }
 
 /** Quick replies to a send are answered at the reply wait that follows it. */
@@ -2608,6 +2681,9 @@ async function runNode(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
     case 'send_email':
       return runSendEmail(db, workspaceId, e, node, run, linkBase);
 
+    case 'send_sms':
+      return runSendSms(db, workspaceId, e, node, run);
+
     case 'wait_delay': {
       const base = c.relative_to === 'enrollment_start' ? e.entered_at : run.started_at;
       const at = new Date(base.getTime() + (parseDuration(c.duration) ?? 0));
@@ -2708,7 +2784,7 @@ async function runNode(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
       return moveOn(db, e, node);
 
     default:
-      // send_sms (and anything unknown): passed over, recorded.
+      // Anything unknown: passed over, recorded.
       await finishStep(db, run.id, 'skipped', 'skipped_not_available');
       return moveOn(db, e, node);
   }

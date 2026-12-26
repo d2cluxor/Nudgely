@@ -1,16 +1,17 @@
 import Link from 'next/link';
 
-/** WhatsApp / Email / Forms switch at the top of Templates. */
+/** WhatsApp / Email / SMS / Forms switch at the top of Templates. */
 export function TemplateTabs({
   slug,
   current,
 }: {
   slug: string;
-  current: 'whatsapp' | 'email' | 'forms';
+  current: 'whatsapp' | 'email' | 'sms' | 'forms';
 }) {
   const tabs = [
     ['whatsapp', 'WhatsApp', `/w/${slug}/templates`],
     ['email', 'Email', `/w/${slug}/templates/email`],
+    ['sms', 'SMS', `/w/${slug}/templates/sms`],
     ['forms', 'Forms', `/w/${slug}/templates/forms`],
   ] as const;
   return (

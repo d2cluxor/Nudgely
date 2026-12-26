@@ -60,7 +60,12 @@ export default async function JourneyEditPage({
         problems={e.problems}
         stats={e.stats}
         versions={e.versions}
-        options={{ templates: e.templates, emailTemplates: e.emailTemplates, triggers: e.triggers }}
+        options={{
+          templates: e.templates,
+          emailTemplates: e.emailTemplates,
+          smsTemplates: e.smsTemplates,
+          triggers: e.triggers,
+        }}
         canEdit={e.canEdit}
         canPublish={e.canPublish}
         justPublished={

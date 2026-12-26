@@ -26,6 +26,8 @@ import {
   listCatalogLinks,
   listChannelAccounts,
   listEmailSenders,
+  listSmsSenders,
+  recentSms,
   type ChannelAccount,
   type CatalogLink,
 } from '@nudgely/db';
@@ -43,6 +45,7 @@ import { CatalogPanel } from '@/components/catalog-panel';
 import { EmbeddedSignup } from '@/components/embedded-signup';
 import { CheckChannelButton, ConnectWhatsAppForm, CopyField } from '@/components/channel-forms';
 import { EmailChannelSection } from '@/components/email-channel';
+import { SmsChannelSection } from '@/components/sms-channel';
 import { ActionButton } from '@/components/forms';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
@@ -467,10 +470,14 @@ export default async function ChannelsPage({
   const accounts = await listChannelAccounts(appPool(), actor);
   const catalogs = new Map((await listCatalogLinks(appPool(), actor)).map((c) => [c.accountId, c]));
   const canManage = can(membership.role, 'channels.manage');
-  const [emailSenders, emailSettings] = await Promise.all([
+  const [emailSenders, emailSettings, smsSenders, smsRecent] = await Promise.all([
     listEmailSenders(appPool(), actor),
     getEmailSettings(appPool(), actor),
+    listSmsSenders(appPool(), actor),
+    recentSms(appPool(), actor, 10),
   ]);
+  const ingressBase =
+    (process.env.INGRESS_PUBLIC_URL || process.env.LINK_BASE_URL || '').replace(/\/+$/, '') || null;
   const whatsapp = accounts.filter((a) => a.channel === 'whatsapp');
   const live = whatsapp.filter((a) => a.status !== 'disconnected');
   const realLive = live.filter((a) => !a.sandbox);
@@ -637,6 +644,15 @@ export default async function ChannelsPage({
           canManage={canManage}
           configured={resendConfigured()}
           sandboxEnabled={sandboxChannelEnabled()}
+        />
+
+        <SmsChannelSection
+          slug={slug}
+          senders={smsSenders}
+          recent={smsRecent}
+          canManage={canManage}
+          sandboxEnabled={sandboxChannelEnabled()}
+          ingressBase={ingressBase}
         />
       </main>
     </>

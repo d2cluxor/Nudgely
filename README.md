@@ -834,6 +834,17 @@ Instagram DMs come into the same inbox as WhatsApp, and a comment with a keyword
 - **Comment-to-DM rules**: match one of a few keywords (whole words, any case; emoji work too) or every comment, on all posts or only some. The DM can have a link button. Instagram allows one private reply per comment within 7 days, so each comment gets at most one DM, and one person gets a rule's DM at most once a day. Optional public replies under the comment take turns from a list. Replies to comments (threads) are skipped.
 - **Test account**: with `ENABLE_SANDBOX_CHANNEL=1`, "Add a test account" makes a pretend account, and "Play the customer" posts a comment or sends a DM as a made-up customer, so the whole flow can be tried without Meta.
 
+## SMS with DLT (Settings → Channels → SMS, Templates → SMS)
+
+SMS reaches customers who are not on WhatsApp, and is the backup when a WhatsApp message cannot be delivered. India requires DLT registration, so every SMS uses a header and a template registered on a DLT portal. Rules and text helpers are in `packages/core/src/sms.ts`, the MSG91 adapter in `packages/adapters/src/msg91-sms.ts`, storage and sending in `packages/db/src/sms.ts` (migration 067), the delivery-report webhook at `apps/ingress/src/app/webhooks/sms/[provider]/[key]/route.ts` and the worker tasks in `packages/jobs/src/tasks/sms.ts`.
+
+- **Connect**: paste the MSG91 auth key (checked with a balance call, then stored encrypted), the DLT Principal Entity ID, a 6-letter header for order updates and, for promotions, a 6-digit promotional header. Set the delivery report URL shown on the card in MSG91. MSG91 does not sign webhooks, so each sender has its own long random key in that URL; an unknown key gets the same answer and is parked. `MSG91_BASE_URL` overrides the API host.
+- **Templates**: write the text with fields (first name, brand, order number, order total, tracking / checkout / payment links). The page shows the exact text to register on DLT (`{#var#}` for fields, `{#url#}` for links), how it reads with sample values, and how many SMS parts it takes (160 characters, or 70 with Hindi or emoji). Promotions must say how to opt out. Nothing is sent until the DLT template id is filled in; "Send test" checks the header, id and text together and marks the template as tested. Editing the text clears that mark.
+- **Journeys**: a **Send SMS** step, and on every WhatsApp step **If WhatsApp fails, send SMS**. The backup goes once: when WhatsApp cannot be tried (no WhatsApp consent, not on WhatsApp, template not approved, number paused) or when the message fails later.
+- **Who gets SMS**: Indian mobiles only. Order updates go to people with an order or transactional consent who have not opted out of SMS. Promotions need SMS marketing consent (Shopify's "SMS marketing" checkbox counts) and wait for 10 am–9 pm India time. A DND delivery report blocks promotions to that number for 30 days; order updates still go.
+- **Test sender**: with `ENABLE_SANDBOX_CHANNEL=1`, "Add test SMS sender" sends nothing and reports delivery at once (numbers ending 1111 act as DND, 0000 as invalid).
+- RCS (the second half of C2) is not built yet.
+
 ## Nudgely on your phone (Settings → Phone and notifications)
 
 The team inbox works as an installable web app with push notifications, with no app store involved. The code is in migration 064, `packages/crypto/src/web-push.ts`, `packages/core/src/push.ts`, `packages/db/src/push.ts` and `apps/web/public/sw.js`.

@@ -33,6 +33,7 @@ import type { TemplateOption } from '@nudgely/db';
 export interface EditorOptions {
   templates: TemplateOption[];
   emailTemplates: Array<{ id: string; name: string; purpose: string }>;
+  smsTemplates: Array<{ id: string; name: string; purpose: string; ready: boolean }>;
   triggers: Array<{ value: string; label: string }>;
 }
 
@@ -67,6 +68,10 @@ export function stepSummary(n: JourneyNode, o: EditorOptions): string {
     case 'send_email': {
       const t = o.emailTemplates.find((x) => x.id === c.email_template_id);
       return t ? `Email ${t.name}` : 'Choose an email';
+    }
+    case 'send_sms': {
+      const t = o.smsTemplates.find((x) => x.id === c.sms_template_id);
+      return t ? `SMS ${t.name}${t.ready ? '' : ' (needs DLT id)'}` : 'Choose an SMS';
     }
     case 'wait_delay':
       return c.relative_to === 'enrollment_start'
@@ -534,6 +539,28 @@ export function Inspector({
               </span>
             </label>
           )}
+          <label className="block text-sm font-medium">
+            If WhatsApp fails, send SMS
+            <select
+              value={String(c.sms_fallback_template_id ?? '')}
+              disabled={disabled}
+              onChange={(e) => set({ ...c, sms_fallback_template_id: e.target.value })}
+              className={input}
+              name="sms_fallback"
+            >
+              <option value="">No SMS backup</option>
+              {options.smsTemplates.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.name}
+                  {x.ready ? '' : ' (needs DLT id)'}
+                </option>
+              ))}
+            </select>
+            <span className="mt-1 block text-xs font-normal text-fg-muted">
+              Sent once when the message fails or cannot be sent (not on WhatsApp, no WhatsApp
+              consent).
+            </span>
+          </label>
         </>
       );
       break;
@@ -563,6 +590,35 @@ export function Inspector({
               You have no email templates yet. Create one under Templates → Email.
             </p>
           ) : null}
+        </>
+      );
+      break;
+    case 'send_sms':
+      body = (
+        <>
+          <label className="block text-sm font-medium">
+            SMS
+            <select
+              value={String(c.sms_template_id ?? '')}
+              disabled={disabled}
+              onChange={(e) => set({ ...c, sms_template_id: e.target.value || undefined })}
+              className={input}
+              name="sms"
+            >
+              <option value="">Choose…</option>
+              {options.smsTemplates.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.name} ({x.purpose === 'marketing' ? 'promotion' : 'order update'})
+                  {x.ready ? '' : ' · needs DLT id'}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="text-xs text-fg-muted">
+            {options.smsTemplates.length
+              ? 'Promotions wait for 10 am–9 pm. Customers on DND get order updates only.'
+              : 'You have no SMS templates yet. Create one under Templates → SMS.'}
+          </p>
         </>
       );
       break;

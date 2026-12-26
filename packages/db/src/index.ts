@@ -18,6 +18,7 @@ export * from './stores';
 export * from './journeys';
 export * from './journey-editor';
 export * from './instagram';
+export * from './sms';
 export * from './cod';
 export * from './webhooks';
 export * from './timeline';
