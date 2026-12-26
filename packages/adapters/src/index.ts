@@ -4,17 +4,41 @@ import {
   ProviderError,
   type AdapterContext,
   type AiResponder,
+  type InstagramProvider,
   type WhatsAppProvider,
 } from '@nudgely/core/ports';
 import { AnthropicResponder } from './anthropic-ai';
 import { DemoResponder } from './demo-ai';
 import { MetaCloudWhatsAppProvider } from './meta-whatsapp';
 import { SandboxWhatsAppProvider } from './sandbox-whatsapp';
+import { MetaInstagramProvider, SandboxInstagramProvider } from './meta-instagram';
 
 export { SandboxWhatsAppProvider } from './sandbox-whatsapp';
+export {
+  MetaInstagramProvider,
+  SandboxInstagramProvider,
+  type MetaInstagramOptions,
+} from './meta-instagram';
 export { MetaCloudWhatsAppProvider, type MetaOptions } from './meta-whatsapp';
 
 const sandbox = new SandboxWhatsAppProvider();
+const igSandbox = new SandboxInstagramProvider();
+let igMeta: MetaInstagramProvider | undefined;
+
+/** Instagram provider for a channel account's `provider`: `instagram_sandbox` or `meta_instagram`. */
+export function instagramProviderFor(provider: string): InstagramProvider {
+  if (provider === 'instagram_sandbox') return igSandbox;
+  if (provider === 'meta_instagram')
+    return (igMeta ??= new MetaInstagramProvider({
+      graphVersion: process.env.META_GRAPH_VERSION || undefined,
+      baseUrl: process.env.META_IG_GRAPH_BASE_URL || undefined,
+    }));
+  throw new ProviderError('provider_unavailable', false, `adapter_missing:${provider}`);
+}
+
+export function isInstagramProvider(provider: string): boolean {
+  return provider === 'instagram_sandbox' || provider === 'meta_instagram';
+}
 let meta: MetaCloudWhatsAppProvider | undefined;
 
 /** The Meta adapter, configured from META_GRAPH_VERSION, META_APP_ID and META_APP_SECRET. */

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { assertCan, can, maskPhone, mediaLabel, type InboundIntent, type WorkspaceRole } from '@nudgely/core';
+import { assertCan, can, instagramReplyWindow, maskPhone, mediaLabel, type InboundIntent, type WorkspaceRole } from '@nudgely/core';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -17,7 +17,7 @@ interface Actor {
 }
 const ctx = (a: Actor) => ({ workspaceId: a.workspaceId, userId: a.userId, actorType: 'user' as const });
 
-export const CONVERSATION_FILTERS = ['all', 'mine', 'unassigned', 'waiting', 'overdue', 'needs_human', 'unread', 'closed', 'stop', 'buttons', 'free_text'] as const;
+export const CONVERSATION_FILTERS = ['all', 'mine', 'unassigned', 'waiting', 'overdue', 'needs_human', 'unread', 'closed', 'stop', 'buttons', 'free_text', 'instagram'] as const;
 export type ConversationFilter = (typeof CONVERSATION_FILTERS)[number];
 
 /** WhatsApp's customer-service window. */
@@ -27,6 +27,8 @@ export const AGENT_REPLY_MAX = 4096;
 export interface ConversationRow {
   contactId: string;
   name: string | null;
+  /** Where they last wrote to us. */
+  channel: 'whatsapp' | 'instagram';
   phone: string | null;
   lastAt: Date;
   /** Last message in the chat, as shown in the list ("You: …" when ours). */
@@ -73,20 +75,22 @@ export async function listConversations(
   return withWorkspace(pool, ctx(actor), async (db) => {
     const r = await db.query<{
       contact_id: string; first_name: string | null; last_name: string | null; phone_e164: string | null;
+      instagram_username: string | null; channel: string | null;
       in_at: Date | null; in_body: string | null; in_intent: InboundIntent | null; in_payload: Record<string, unknown> | null;
       out_at: Date | null; out_text: string | null; out_status: string | null; unread: number; needs_human: boolean;
       in_media_kind: string | null; in_media_voice: boolean | null; in_media_filename: string | null;
       assignee_id: string | null; assignee_name: string | null; closed: boolean; waiting_since: Date | null; overdue: boolean;
     }>(
       `with li as (
-         select distinct on (contact_id) contact_id, received_at, body, intent, payload, media_file_id
-           from inbound_messages where contact_id is not null
-          order by contact_id, received_at desc),
+         select distinct on (i.contact_id) i.contact_id, i.received_at, i.body, i.intent, i.payload, i.media_file_id, ca.channel::text as channel
+           from inbound_messages i join channel_accounts ca on ca.id = i.channel_account_id
+          where i.contact_id is not null
+          order by i.contact_id, i.received_at desc),
        lo as (
          select distinct on (m.contact_id) m.contact_id, coalesce(m.sent_at, m.created_at) as at, m.status::text as status,
                 coalesce(m.rendered->>'text', t.name) as text
            from messages m left join templates t on t.id = m.template_id
-          where m.contact_id is not null and m.channel = 'whatsapp' and m.created_at > now() - interval '180 days'
+          where m.contact_id is not null and m.channel in ('whatsapp', 'instagram') and m.created_at > now() - interval '180 days'
           order by m.contact_id, m.created_at desc),
        ids as (select contact_id from li union select contact_id from lo),
        hh as (
@@ -96,7 +100,7 @@ export async function listConversations(
                               and m.idempotency_key like 'auto:agent:%' and m.created_at > s.handoff_at)),
        target as (select coalesce((select inbox_first_reply_minutes from workspace_settings limit 1), 15) as minutes),
        base as (
-       select c.id as contact_id, c.first_name, c.last_name, c.phone_e164,
+       select c.id as contact_id, c.first_name, c.last_name, c.phone_e164, c.instagram_username, li.channel,
               li.received_at as in_at, li.body as in_body, li.intent as in_intent, li.payload as in_payload,
               lo.at as out_at, lo.text as out_text, lo.status as out_status,
               lf.kind as in_media_kind, lf.voice as in_media_voice, lf.filename as in_media_filename,
@@ -130,8 +134,9 @@ export async function listConversations(
                or ($1 = 'unread' and b.li_at > coalesce(b.lo_at, '-infinity'))
                or ($1 = 'stop' and b.in_intent = 'stop')
                or ($1 = 'buttons' and b.in_intent in ('button_reply', 'quick_reply'))
-               or ($1 = 'free_text' and b.in_intent in ('free_text', 'other')))
-          and ($2 = '' or lower(coalesce(b.first_name, '') || ' ' || coalesce(b.last_name, '')) like '%' || $2 || '%'
+               or ($1 = 'free_text' and b.in_intent in ('free_text', 'other'))
+               or ($1 = 'instagram' and b.channel = 'instagram'))
+          and ($2 = '' or lower(coalesce(b.first_name, '') || ' ' || coalesce(b.last_name, '') || ' ' || coalesce(b.instagram_username, '')) like '%' || $2 || '%'
                or ($4 and coalesce(b.phone_e164, '') like '%' || $2 || '%'))
         order by case when $1 in ('waiting', 'overdue') then b.waiting_since end asc nulls last,
                  greatest(coalesce(b.li_at, '-infinity'), coalesce(b.lo_at, '-infinity')) desc
@@ -153,10 +158,12 @@ export async function listConversations(
         : typed && !pii
           ? 'Message'
           : (x.in_body ?? (x.in_payload?.button_payload as string | undefined) ?? null);
-      const windowEnd = x.in_at ? x.in_at.getTime() + SERVICE_WINDOW_MS : 0;
+      const ig = x.channel === 'instagram';
+      const windowEnd = x.in_at ? x.in_at.getTime() + (ig ? 7 * SERVICE_WINDOW_MS : SERVICE_WINDOW_MS) : 0;
       return {
         contactId: x.contact_id,
-        name: [x.first_name, x.last_name].filter(Boolean).join(' ') || null,
+        name: [x.first_name, x.last_name].filter(Boolean).join(' ') || (x.instagram_username ? `@${x.instagram_username}` : null),
+        channel: ig ? ('instagram' as const) : ('whatsapp' as const),
         phone: x.phone_e164 ? (pii ? x.phone_e164 : maskPhone(x.phone_e164)) : null,
         lastAt: new Date(Math.max(inAt, outAt)),
         lastText: fromUs ? x.out_text : inText,
@@ -180,27 +187,49 @@ export interface ReplyWindow {
   open: boolean;
   endsAt: Date | null;
   reason: 'open' | 'window_closed' | 'opted_out' | 'no_number';
+  /** The channel the reply goes out on: where they last wrote to us. */
+  channel: 'whatsapp' | 'instagram';
+  /** Instagram, past 24 hours: only a person may answer (sent with the human-agent tag). */
+  humanAgent: boolean;
 }
 
 export async function replyWindow(pool: Pool, actor: Actor, contactId: string): Promise<ReplyWindow> {
   assertCan(actor.role, 'timeline.read');
-  return withWorkspace(pool, ctx(actor), (db) => windowFor(db, contactId));
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const { channelAccountId: _a, to: _t, ...w } = await windowFor(db, contactId, { anyChannel: true });
+    return w;
+  });
 }
 
-export async function windowFor(db: Queryable, contactId: string): Promise<ReplyWindow & { channelAccountId: string | null; to: string | null }> {
-  const r = await db.query<{ received_at: Date; channel_account_id: string; account_ok: boolean; phone: string | null; opted_out: boolean }>(
-    `select i.received_at, i.channel_account_id, a.status = 'active' as account_ok, c.phone_e164 as phone,
+/**
+ * The reply window for a contact. By default WhatsApp only (templates, forms, payments and the AI
+ * assistant are WhatsApp features); `anyChannel` answers on the channel they last used.
+ */
+export async function windowFor(
+  db: Queryable,
+  contactId: string,
+  opts: { anyChannel?: boolean } = {},
+): Promise<ReplyWindow & { channelAccountId: string | null; to: string | null }> {
+  const r = await db.query<{ received_at: Date; channel_account_id: string; channel: 'whatsapp' | 'instagram'; account_ok: boolean; phone: string | null; igsid: string | null; opted_out: boolean }>(
+    `select i.received_at, i.channel_account_id, a.channel::text as channel, a.status = 'active' as account_ok, c.phone_e164 as phone, c.instagram_id as igsid,
             coalesce((select k.status = 'withdrawn' from consents k where k.contact_id = c.id and k.channel = 'whatsapp' and k.purpose = 'transactional'), false) as opted_out
        from contacts c
        join inbound_messages i on i.contact_id = c.id
        join channel_accounts a on a.id = i.channel_account_id
-      where c.id = $1 order by i.received_at desc limit 1`,
-    [contactId],
+      where c.id = $1 and a.channel = any($2::channel_type[]) order by i.received_at desc limit 1`,
+    [contactId, opts.anyChannel ? ['whatsapp', 'instagram'] : ['whatsapp']],
   );
   const row = r.rows[0];
-  if (!row) return { open: false, endsAt: null, reason: 'window_closed', channelAccountId: null, to: null };
+  if (!row) return { open: false, endsAt: null, reason: 'window_closed', channel: 'whatsapp', humanAgent: false, channelAccountId: null, to: null };
+  if (row.channel === 'instagram') {
+    const ig = instagramReplyWindow(row.received_at);
+    const base = { endsAt: ig.endsAt, channelAccountId: row.channel_account_id, to: row.igsid, channel: 'instagram' as const, humanAgent: ig.humanAgent };
+    if (!row.igsid || !row.account_ok) return { ...base, open: false, reason: 'no_number' };
+    if (!ig.open) return { ...base, open: false, reason: 'window_closed' };
+    return { ...base, open: true, reason: 'open' };
+  }
   const endsAt = new Date(row.received_at.getTime() + SERVICE_WINDOW_MS);
-  const base = { endsAt: endsAt.getTime() > Date.now() ? endsAt : null, channelAccountId: row.channel_account_id, to: row.phone };
+  const base = { endsAt: endsAt.getTime() > Date.now() ? endsAt : null, channelAccountId: row.channel_account_id, to: row.phone, channel: 'whatsapp' as const, humanAgent: false };
   if (row.opted_out) return { ...base, open: false, reason: 'opted_out' };
   if (!row.phone || !row.account_ok) return { ...base, open: false, reason: 'no_number' };
   if (!base.endsAt) return { ...base, open: false, reason: 'window_closed' };
@@ -215,15 +244,24 @@ export async function sendAgentReply(pool: Pool, actor: Actor, contactId: string
   if (body.length > AGENT_REPLY_MAX) throw new InboxError('invalid', `Keep it under ${AGENT_REPLY_MAX} characters.`);
   if (!/^[0-9a-f-]{36}$/i.test(contactId)) throw new InboxError('not_found', 'Conversation not found.');
   return withWorkspace(pool, ctx(actor), async (db) => {
-    const w = await windowFor(db, contactId);
+    const w = await windowFor(db, contactId, { anyChannel: true });
+    const ig = w.channel === 'instagram';
     if (w.reason === 'opted_out') throw new InboxError('opted_out', 'They opted out of all WhatsApp messages, so you cannot reply.');
-    if (w.reason === 'no_number') throw new InboxError('not_found', 'This chat has no working WhatsApp number to reply from.');
+    if (w.reason === 'no_number')
+      throw new InboxError('not_found', ig ? 'This chat has no connected Instagram account to reply from.' : 'This chat has no working WhatsApp number to reply from.');
     if (!w.open)
-      throw new InboxError('window_closed', 'More than 24 hours since their last message. WhatsApp only allows an approved template now.');
+      throw new InboxError(
+        'window_closed',
+        ig
+          ? 'More than 7 days since their last message. Instagram does not allow a reply now; wait for them to write again.'
+          : 'More than 24 hours since their last message. WhatsApp only allows an approved template now.',
+      );
+    if (ig && body.length > 1000) throw new InboxError('invalid', 'Instagram messages can be up to 1000 characters.');
     const r = await db.query<{ id: string }>(
       `insert into messages (workspace_id, channel, channel_account_id, contact_id, to_address, purpose, idempotency_key, status, pricing_category, rendered)
-       values ($1, 'whatsapp', $2, $3, $4, 'service', $5, 'queued', 'service', $6) returning id`,
-      [actor.workspaceId, w.channelAccountId, contactId, w.to, `auto:agent:${randomUUID()}`, { kind: 'agent_reply', text: body, by: actor.userId }],
+       values ($1, $7::channel_type, $2, $3, $4, 'service', $5, 'queued', 'service', $6) returning id`,
+      [actor.workspaceId, w.channelAccountId, contactId, w.to, `auto:agent:${randomUUID()}`,
+       { kind: 'agent_reply', text: body, by: actor.userId, ...(w.humanAgent ? { human_agent: true } : {}) }, w.channel],
     );
     await db.query(
       `insert into audit_logs (workspace_id, actor_type, actor_id, actor_label, action, target_type, target_id, after)

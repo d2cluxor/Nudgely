@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import {
   ArrowLeft,
+  AtSign,
   CheckCheck,
   CircleSlash,
   Clock3,
@@ -102,6 +103,7 @@ const FILTER_LABEL: Record<ConversationFilter, string> = {
   stop: 'Opt-outs',
   buttons: 'Button replies',
   free_text: 'Messages',
+  instagram: 'Instagram',
 };
 
 const ACTION_TEXT: Record<KeywordAction, string> = {
@@ -168,6 +170,15 @@ function ChatRow({
             {!c.lastFromUs &&
             (c.lastIntent === 'button_reply' || c.lastIntent === 'quick_reply') ? (
               <MousePointerClick aria-label="Button reply" className="size-3.5 shrink-0" />
+            ) : null}
+            {c.channel === 'instagram' ? (
+              <span
+                className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[#fdeef4] px-1.5 text-[0.6875rem] font-medium text-[#b4235a]"
+                data-testid="chat-instagram"
+              >
+                <AtSign aria-hidden className="size-3" />
+                Instagram
+              </span>
             ) : null}
             <span className="flex-1 truncate">{c.lastText ?? 'Message'}</span>
             {c.waitingSince ? (
@@ -309,17 +320,22 @@ export default async function InboxPage({
           (c) => c.contactId === selected,
         ) ?? null)
       : null);
+  const ig = window?.channel === 'instagram';
   const locked = !window
     ? null
     : !canReply
       ? 'Your role can read chats but not reply.'
-      : window.reason === 'opted_out'
-        ? 'They opted out of all WhatsApp messages. You cannot reply.'
-        : window.reason === 'no_number'
-          ? 'No working WhatsApp number to reply from.'
-          : window.reason === 'window_closed'
-            ? 'More than 24 hours since their last message. WhatsApp only allows an approved template now.'
-            : null;
+      : ig && window.reason === 'no_number'
+        ? 'The Instagram account this chat came in on is disconnected.'
+        : ig && window.reason === 'window_closed'
+          ? 'More than 7 days since their last message. Instagram does not allow a reply until they write again.'
+          : window.reason === 'opted_out'
+            ? 'They opted out of all WhatsApp messages. You cannot reply.'
+            : window.reason === 'no_number'
+              ? 'No working WhatsApp number to reply from.'
+              : window.reason === 'window_closed'
+                ? 'More than 24 hours since their last message. WhatsApp only allows an approved template now.'
+                : null;
 
   return (
     <>
@@ -414,7 +430,9 @@ export default async function InboxPage({
             {selected && timeline ? (
               <>
                 <WaHeader
-                  name={contactName}
+                  name={
+                    contactName === 'Customer' && chatState?.name ? chatState.name : contactName
+                  }
                   avatar={
                     <span className="flex items-center gap-2">
                       <Link href={qs({ c: null })} aria-label="Back to chats" className="md:hidden">
@@ -424,9 +442,11 @@ export default async function InboxPage({
                     </span>
                   }
                   sub={
-                    window?.open && window.endsAt
-                      ? `${contact?.phone ?? ''} · reply window open for ${hoursLeft(window.endsAt)}`
-                      : (contact?.phone ?? undefined)
+                    ig
+                      ? `Instagram${window?.open && window.endsAt ? ` · ${window.humanAgent ? 'only a person can reply now, ' : ''}open for ${hoursLeft(window.endsAt)}` : ''}`
+                      : window?.open && window.endsAt
+                        ? `${contact?.phone ?? ''} · reply window open for ${hoursLeft(window.endsAt)}`
+                        : (contact?.phone ?? undefined)
                   }
                   right={
                     <span className="flex items-center gap-2 max-sm:w-full max-sm:overflow-x-auto max-sm:pb-0.5 sm:flex-wrap sm:justify-end">
@@ -564,6 +584,9 @@ export default async function InboxPage({
                 ) : null}
                 <div className="wa-wall flex-1 overflow-y-auto">
                   <WaConversation
+                    {...(ig
+                      ? { channelLabel: contact?.phone ? 'Instagram and WhatsApp' : 'Instagram' }
+                      : {})}
                     mediaBase={`/w/${slug}/media`}
                     items={timeline.items}
                     empty={<WaNote>No messages with this customer yet.</WaNote>}
@@ -584,12 +607,12 @@ export default async function InboxPage({
                 </div>
                 <WaComposer
                   action={sendReplyAction.bind(null, slug, selected)}
-                  attachAction={sendMediaAction.bind(null, slug, selected)}
+                  {...(ig ? {} : { attachAction: sendMediaAction.bind(null, slug, selected) })}
                   locked={locked}
                   noteAction={canReply ? addNoteAction.bind(null, slug, selected) : undefined}
                   savedReplies={savedReplies}
                   firstName={contact?.firstName ?? null}
-                  {...(canReply
+                  {...(canReply && !ig
                     ? {
                         products: {
                           search: searchProductsAction.bind(null, slug, selected),
@@ -608,9 +631,13 @@ export default async function InboxPage({
                       }
                     : {})}
                   windowNote={
-                    window?.open
-                      ? 'Replies inside the 24-hour window arrive within about a minute. Each number gets 1,000 free a month; after that Meta charges a small fee.'
-                      : null
+                    ig && window?.open
+                      ? window.humanAgent
+                        ? 'More than 24 hours since they wrote: Instagram lets a person on your team reply for up to 7 days. Text only.'
+                        : 'Replies go to their Instagram DMs within about a minute. Text only, up to 1,000 characters.'
+                      : window?.open
+                        ? 'Replies inside the 24-hour window arrive within about a minute. Each number gets 1,000 free a month; after that Meta charges a small fee.'
+                        : null
                   }
                 />
               </>

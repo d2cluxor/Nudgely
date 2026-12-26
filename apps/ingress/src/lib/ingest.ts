@@ -2,6 +2,7 @@ import { withRole, type Pool, type Queryable } from '@nudgely/db';
 
 export type InboundProvider =
   | 'meta_whatsapp'
+  | 'meta_instagram'
   | 'shopify'
   | 'woocommerce'
   | 'ses'

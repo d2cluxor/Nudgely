@@ -5,3 +5,4 @@ export * from './sms';
 export * from './commerce';
 export * from './ai';
 export * from './payments';
+export * from './instagram';

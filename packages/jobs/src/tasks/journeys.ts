@@ -1,5 +1,11 @@
 import { emailSend, sandboxEmailReceipts } from './email';
-import { isSandbox, SandboxWhatsAppProvider, whatsAppProviderFor } from '@nudgely/adapters';
+import {
+  instagramProviderFor,
+  isInstagramProvider,
+  isSandbox,
+  SandboxWhatsAppProvider,
+  whatsAppProviderFor,
+} from '@nudgely/adapters';
 import { parseInteractive, toMetaInteractive } from '@nudgely/core';
 import {
   advanceDueEnrollments,
@@ -28,6 +34,16 @@ export function journeySender(workspaceId: string, deps?: SendDeps): JourneySend
     async session(provider, req) {
       try {
         const ctx = await ctxFor(provider, req.messageId);
+        if (isInstagramProvider(provider)) {
+          // Instagram: text (with an optional link button); a private reply when `to` is a comment.
+          const r = await instagramProviderFor(provider).sendMessage(ctx, {
+            to: req.to,
+            text: req.text,
+            ...(req.button ? { button: req.button } : {}),
+            ...(req.humanAgent ? { humanAgent: true } : {}),
+          });
+          return { ok: true, providerMessageId: r.providerMessageId, pricingCategory: 'service' };
+        }
         const p = whatsAppProviderFor(provider);
         const ref = mediaRefFrom(req.media);
         if (ref) {

@@ -1953,7 +1953,17 @@ export interface JourneySender {
    */
   session(
     provider: string,
-    req: { messageId: string; to: string; text: string; interactive?: unknown; media?: unknown; caption?: string },
+    req: {
+      messageId: string;
+      to: string;
+      text: string;
+      interactive?: unknown;
+      media?: unknown;
+      caption?: string;
+      /** Instagram: a link button under the text, and the human-agent tag past 24 hours. */
+      button?: { title: string; url: string };
+      humanAgent?: boolean;
+    },
   ): Promise<SendOutcome>;
   /** Email steps (absent: the step is skipped as not available). */
   email?(req: EmailSendRequest): Promise<SendOutcome>;
@@ -2799,7 +2809,7 @@ async function sendAutoReplies(pool: Pool, workspaceId: string, sender: JourneyS
        select $2, now(), id, created_at, 'failed', error_code from u`,
       [STALE_SEND_MINUTES, workspaceId],
     );
-    const r = await db.query<{ id: string; to_address: string | null; text: string | null; interactive: unknown; media: unknown; caption: string | null; provider: string; tpl: { template_name: string; language: string; components: unknown[]; category?: string } | null }>(
+    const r = await db.query<{ id: string; to_address: string | null; text: string | null; interactive: unknown; media: unknown; caption: string | null; provider: string; tpl: { template_name: string; language: string; components: unknown[]; category?: string } | null; button: { title: string; url: string } | null; human_agent: boolean }>(
       `with c as (
          select m.id from messages m
           where m.status = 'queued' and m.idempotency_key like 'auto:%' and m.created_at > now() - interval '1 day'
@@ -2809,7 +2819,8 @@ async function sendAutoReplies(pool: Pool, workspaceId: string, sender: JourneyS
         where m.id = c.id and a.id = m.channel_account_id
        returning m.id, m.to_address, m.rendered->>'text' as text, m.rendered->'interactive' as interactive,
                  m.rendered->'media' as media, m.rendered->>'caption' as caption, a.provider,
-                 case when m.rendered->>'kind' = 'template' then m.rendered end as tpl`,
+                 case when m.rendered->>'kind' = 'template' then m.rendered end as tpl,
+                 m.rendered->'button' as button, coalesce((m.rendered->>'human_agent')::boolean, false) as human_agent`,
     );
     return r.rows;
   });
@@ -2832,6 +2843,8 @@ async function sendAutoReplies(pool: Pool, workspaceId: string, sender: JourneyS
         out = await sender.session(m.provider, {
           messageId: m.id, to: m.to_address, text: m.text, ...(m.interactive ? { interactive: m.interactive } : {}),
           ...(m.media ? { media: m.media, caption: m.caption ?? '' } : {}),
+          ...(m.button ? { button: m.button } : {}),
+          ...(m.human_agent ? { humanAgent: true } : {}),
         });
       } catch (err) {
         out = { ok: false, errorKind: 'unknown', errorCode: String((err as Error)?.message ?? err).slice(0, 60), retryable: false };

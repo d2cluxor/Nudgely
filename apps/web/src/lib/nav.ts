@@ -1,4 +1,5 @@
 import {
+  AtSign,
   BarChart3,
   Bot,
   FileText,
@@ -63,6 +64,13 @@ export const NAV_AREAS: NavArea[] = [
     icon: Inbox,
     description: 'WhatsApp chats with your customers: replies, button taps and opt-outs.',
     sprint: 'S3',
+  },
+  {
+    slug: 'instagram',
+    label: 'Instagram',
+    icon: AtSign,
+    description: 'Instagram DMs in the inbox, and an automatic DM when someone comments a keyword.',
+    sprint: 'C1',
   },
   {
     slug: 'ai',

@@ -594,7 +594,10 @@ export function WaConversation({
   empty,
   mediaBase,
   noteActions,
+  channelLabel = 'WhatsApp',
 }: {
+  /** Shown in the banner: "WhatsApp", or "Instagram and WhatsApp". */
+  channelLabel?: string;
   items: TimelineItem[];
   empty?: React.ReactNode;
   /** Where files are served from, e.g. /w/acme/media. */
@@ -749,7 +752,8 @@ export function WaConversation({
   return (
     <div className="px-3 pb-4 sm:px-[6%]">
       <WaNote icon={Lock}>
-        Messages to and from this customer on WhatsApp, with your journeys and orders in between.
+        Messages to and from this customer on {channelLabel}, with your journeys and orders in
+        between.
       </WaNote>
       {out.length ? out : empty}
     </div>

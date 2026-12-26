@@ -17,6 +17,7 @@ export * from './shopify-sync';
 export * from './stores';
 export * from './journeys';
 export * from './journey-editor';
+export * from './instagram';
 export * from './cod';
 export * from './webhooks';
 export * from './timeline';

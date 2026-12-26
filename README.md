@@ -825,6 +825,15 @@ Every journey can be seen and changed on a canvas built with React Flow (`@xyflo
 - **Live counts**: each step shows how many people are waiting there now, how many passed or were sent the message, and failures.
 - **Phones** show the canvas to look at; editing needs a computer (doc 03 F-10).
 
+## Instagram (sidebar → Instagram)
+
+Instagram DMs come into the same inbox as WhatsApp, and a comment with a keyword on a post or reel gets an automatic DM. Parsing and rules are in `packages/core/src/instagram.ts`, the Instagram API calls in `packages/adapters/src/meta-instagram.ts`, storage in `packages/db/src/instagram.ts` (migration 066), the webhook at `apps/ingress/src/app/webhooks/instagram/route.ts` and the worker tasks in `packages/jobs/src/tasks/instagram.ts`.
+
+- **Connect**: paste an Instagram user access token for a business or creator account (Instagram API with Instagram login). We check it with `GET /me`, keep it encrypted, and subscribe the account to messages and comments. The Meta app needs `instagram_business_basic`, `instagram_business_manage_messages` and `instagram_business_manage_comments`. Webhook: `https://<ingress>/webhooks/instagram`, verify token `META_IG_WEBHOOK_VERIFY_TOKEN` (falls back to `META_WEBHOOK_VERIFY_TOKEN`), signed with `META_IG_APP_SECRET` (falls back to `META_APP_SECRET`; `META_IG_APP_SECRET_PREVIOUS` during a rotation).
+- **Inbox**: Instagram chats have an Instagram badge and their own filter. Replies are text only (up to 1,000 characters). Instagram allows replies for 24 hours after the customer writes; after that a person on the team can still reply for up to 7 days (sent with the `HUMAN_AGENT` tag). Products, forms, payments, media, the chat menu and the AI assistant stay WhatsApp-only for now.
+- **Comment-to-DM rules**: match one of a few keywords (whole words, any case; emoji work too) or every comment, on all posts or only some. The DM can have a link button. Instagram allows one private reply per comment within 7 days, so each comment gets at most one DM, and one person gets a rule's DM at most once a day. Optional public replies under the comment take turns from a list. Replies to comments (threads) are skipped.
+- **Test account**: with `ENABLE_SANDBOX_CHANNEL=1`, "Add a test account" makes a pretend account, and "Play the customer" posts a comment or sends a DM as a made-up customer, so the whole flow can be tried without Meta.
+
 ## Nudgely on your phone (Settings → Phone and notifications)
 
 The team inbox works as an installable web app with push notifications, with no app store involved. The code is in migration 064, `packages/crypto/src/web-push.ts`, `packages/core/src/push.ts`, `packages/db/src/push.ts` and `apps/web/public/sw.js`.

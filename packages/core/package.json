@@ -18,6 +18,7 @@
     "./shopify": "./src/shopify.ts",
     "./journeys": "./src/journeys.ts",
     "./journey-editor": "./src/journey-editor.ts",
+    "./instagram": "./src/instagram.ts",
     "./ai": "./src/ai.ts",
     "./alerts": "./src/alerts.ts",
     "./campaign-plans": "./src/campaign-plans.ts",
