@@ -4,6 +4,7 @@ import {
   ProviderError,
   type AdapterContext,
   type AiResponder,
+  type MarketingPlanner,
   type InstagramProvider,
   type RcsProvider,
   type SmsProvider,
@@ -11,6 +12,8 @@ import {
 } from '@nudgely/core/ports';
 import { AnthropicResponder } from './anthropic-ai';
 import { DemoResponder } from './demo-ai';
+import { AnthropicPlanner } from './anthropic-planner';
+import { DemoPlanner } from './demo-planner';
 import { MetaCloudWhatsAppProvider } from './meta-whatsapp';
 import { SandboxWhatsAppProvider } from './sandbox-whatsapp';
 import { MetaInstagramProvider, SandboxInstagramProvider } from './meta-instagram';
@@ -172,6 +175,18 @@ export function aiResponder(): AiResponder {
         (['low', 'medium', 'high'] as const).find((e) => e === process.env.AI_EFFORT) ?? 'low',
     });
   return new DemoResponder();
+}
+export { AnthropicPlanner, plannerHistoryToMessages } from './anthropic-planner';
+export { DemoPlanner } from './demo-planner';
+
+/**
+ * The marketing planner (C9) for this process: Claude when ANTHROPIC_API_KEY is set (model from
+ * AI_PLANNER_MODEL, else the default), else the deterministic demo planner.
+ */
+export function aiPlanner(): MarketingPlanner {
+  if (process.env.ANTHROPIC_API_KEY)
+    return new AnthropicPlanner({ model: process.env.AI_PLANNER_MODEL || undefined });
+  return new DemoPlanner();
 }
 export { RazorpayProvider, razorpayProvider, toPaise, type RazorpayOptions } from './razorpay';
 export { platformBillingFromEnv, type PlatformBilling } from './platform-billing';

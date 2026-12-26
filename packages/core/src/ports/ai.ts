@@ -1,3 +1,5 @@
+import type { PlanKind } from '../marketing-plan';
+
 /**
  * Port for the model that writes WhatsApp replies. The Anthropic adapter implements it; tests and
  * workspaces without an API key use the demo responder in @nudgely/adapters.
@@ -40,4 +42,38 @@ export class AiProviderError extends Error {
     super(message);
     this.name = 'AiProviderError';
   }
+}
+
+// ---------------------------------------------------------------------------
+// Marketing planner (C9): drafts campaign and journey plans from a marketer's goal.
+// ---------------------------------------------------------------------------
+export interface PlannerTurn {
+  from: 'marketer' | 'planner';
+  text: string;
+}
+
+export interface MarketingPlanRequest {
+  kind: PlanKind;
+  /** Stable instructions (plannerSystemPrompt): cached by the provider. */
+  system: string;
+  /** The brand's data for this request (plannerContext). */
+  context: string;
+  /** Oldest first; the last turn is the marketer's latest ask. */
+  history: PlannerTurn[];
+  /** Problems our checks found in the previous draft: fix them. */
+  feedback: string[] | null;
+  /** The draft being fixed or refined (raw plan JSON). */
+  previous: unknown | null;
+}
+
+export interface MarketingPlanResult {
+  /** Raw plan JSON; the caller validates it with parseMarketingPlan. */
+  plan: unknown;
+  model: string;
+  usage: { input: number; output: number; cached: number };
+}
+
+export interface MarketingPlanner {
+  readonly name: string;
+  plan(req: MarketingPlanRequest): Promise<MarketingPlanResult>;
 }

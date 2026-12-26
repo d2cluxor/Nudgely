@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { Sparkles } from 'lucide-react';
 import { EDITOR_TRIGGERS, TRIGGER_LABELS, can } from '@nudgely/core';
 import { listJourneys, listPlaybooks } from '@nudgely/db';
 import { createBlankJourneyAction } from '@/app/journey-editor-actions';
@@ -116,13 +117,27 @@ export default async function JourneysPage({ params }: { params: Promise<{ slug:
             aria-labelledby="blank-title"
             className="rounded-lg border border-border bg-surface p-5"
           >
-            <h2 id="blank-title" className="font-semibold">
-              Build your own
-            </h2>
-            <p className="mt-1 text-sm text-fg-muted">
-              Start from an empty canvas: pick what starts the journey, then add messages, waits and
-              checks.
-            </p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 id="blank-title" className="font-semibold">
+                  Build your own
+                </h2>
+                <p className="mt-1 text-sm text-fg-muted">
+                  Start from an empty canvas: pick what starts the journey, then add messages, waits
+                  and checks.
+                </p>
+              </div>
+              {can(membership.role, 'campaigns.write') ? (
+                <Link
+                  href={`/w/${slug}/campaigns/ai?kind=journey`}
+                  data-testid="journeys-ai-link"
+                  className="inline-flex min-h-11 items-center gap-2 rounded-md border border-primary/40 bg-primary/5 px-4 text-sm font-semibold text-primary hover:bg-primary/10"
+                >
+                  <Sparkles aria-hidden className="size-4" />
+                  Draft a journey with AI
+                </Link>
+              ) : null}
+            </div>
             <BlankJourneyForm
               action={createBlankJourneyAction.bind(null, slug)}
               triggers={EDITOR_TRIGGERS.map((value) => ({

@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { Megaphone } from 'lucide-react';
+import { Megaphone, Sparkles } from 'lucide-react';
 import { can } from '@nudgely/core';
 import { campaignOptions, listCampaigns } from '@nudgely/db';
 import { createCampaignAction } from '@/app/campaign-actions';
@@ -49,10 +49,20 @@ export default async function CampaignsPage({ params }: { params: Promise<{ slug
     <>
       <TopBar title="Campaigns" />
       <main className="max-w-6xl space-y-6 p-4 lg:p-6">
-        <p className="text-sm text-fg-muted">
-          One-time WhatsApp or email broadcasts to a segment. Consent, opt-outs, quiet hours and the
-          frequency cap are checked again for every message at send time.
-        </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <p className="max-w-2xl text-sm text-fg-muted">
+            One-time WhatsApp or email broadcasts to a segment. Consent, opt-outs, quiet hours and
+            the frequency cap are checked again for every message at send time.
+          </p>
+          <Link
+            href={`/w/${slug}/campaigns/ai`}
+            data-testid="ai-plan-link"
+            className="inline-flex min-h-11 items-center gap-2 rounded-md border border-primary/40 bg-primary/5 px-4 text-sm font-semibold text-primary hover:bg-primary/10"
+          >
+            <Sparkles aria-hidden className="size-4" />
+            Plan with AI
+          </Link>
+        </div>
         {options ? (
           <section
             aria-labelledby="new-title"

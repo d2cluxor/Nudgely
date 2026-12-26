@@ -11,6 +11,7 @@ export * from './rfm';
 export * from './predictions';
 export * from './cod-risk';
 export * from './calls';
+export * from './ai-plans';
 export * from './jobs';
 export * from './channels';
 export * from './campaigns';
