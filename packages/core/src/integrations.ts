@@ -18,12 +18,24 @@
  *   API token, which we do not hold; the secret address is the check. Payload `{review: {...}}`.
  */
 
-export const INTEGRATION_APPS = ['shiprocket', 'gokwik', 'shopflo', 'judgeme'] as const;
+export const INTEGRATION_APPS = [
+  'shiprocket',
+  'gokwik',
+  'shopflo',
+  'judgeme',
+  'gorgias',
+  'freshdesk',
+] as const;
 export type IntegrationApp = (typeof INTEGRATION_APPS)[number];
 
 export const INTEGRATION_APP_INFO: Record<
   IntegrationApp,
-  { name: string; kind: 'delivery' | 'checkout' | 'reviews'; summary: string; tokenHeader: boolean }
+  {
+    name: string;
+    kind: 'delivery' | 'checkout' | 'reviews' | 'helpdesk';
+    summary: string;
+    tokenHeader: boolean;
+  }
 > = {
   shiprocket: {
     name: 'Shiprocket',
@@ -43,6 +55,20 @@ export const INTEGRATION_APP_INFO: Record<
     kind: 'checkout',
     summary: 'Abandoned checkouts from Shopflo, for the cart recovery journey.',
     tokenHeader: false,
+  },
+  gorgias: {
+    name: 'Gorgias',
+    kind: 'helpdesk',
+    summary:
+      'Turn WhatsApp chats into Gorgias tickets, and message customers when a ticket is opened or resolved.',
+    tokenHeader: true,
+  },
+  freshdesk: {
+    name: 'Freshdesk',
+    kind: 'helpdesk',
+    summary:
+      'Turn WhatsApp chats into Freshdesk tickets, and message customers when a ticket is opened or resolved.',
+    tokenHeader: true,
   },
   judgeme: {
     name: 'Judge.me',

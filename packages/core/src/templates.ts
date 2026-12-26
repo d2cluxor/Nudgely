@@ -116,6 +116,8 @@ export const BINDING_SOURCES = [
   { value: 'delivery.awb', label: 'Tracking (AWB) number', group: 'Delivery' },
   { value: 'review.rating', label: 'Review stars (1–5)', group: 'Reviews' },
   { value: 'review.product', label: 'Reviewed product', group: 'Reviews' },
+  { value: 'ticket.number', label: 'Support ticket number', group: 'Support' },
+  { value: 'ticket.subject', label: 'Support ticket subject', group: 'Support' },
   { value: 'shop.name', label: 'Store name', group: 'Store' },
   { value: 'shop.welcome_code', label: 'Welcome code', group: 'Store' },
   { value: 'link.tracked', label: 'Tracked link (campaign destination)', group: 'Link' },

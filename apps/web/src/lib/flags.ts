@@ -7,3 +7,8 @@ export function sandboxChannelEnabled(): boolean {
 export function webhooksAllowPrivateNetwork(): boolean {
   return process.env.WEBHOOKS_ALLOW_PRIVATE_NETWORK === '1';
 }
+
+/** In-memory Gorgias/Freshdesk for dev and e2e: tickets get made-up ids, nothing leaves. */
+export function helpdeskSandboxEnabled(): boolean {
+  return process.env.HELPDESK_SANDBOX === '1';
+}

@@ -132,6 +132,8 @@ export const TRIGGER_LABELS: Record<string, string> = {
   loyalty_referral_reward: 'They got a referral reward',
   delivery_failed: 'A delivery attempt failed (NDR)',
   review_created: 'They left a product review',
+  ticket_created: 'A support ticket was opened for them',
+  ticket_resolved: 'Their support ticket was resolved',
 };
 
 /** Domain event type (outbox) → journey trigger type. */
@@ -161,6 +163,9 @@ export const EVENT_TRIGGERS: Record<string, string> = {
   // App integrations (Settings → Integrations): Shiprocket NDR, Judge.me reviews.
   'delivery.failed': 'delivery_failed',
   'review.created': 'review_created',
+  // Helpdesks (Gorgias, Freshdesk).
+  'ticket.created': 'ticket_created',
+  'ticket.resolved': 'ticket_resolved',
 };
 
 /**

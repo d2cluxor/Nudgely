@@ -297,6 +297,8 @@ async function eraseContact(db: Queryable, workspaceId: string, contactId: strin
         where event_id in (select id from domain_events where contact_id = $1) and payload <> ${strip}`,
     ));
   await n(`delete from segment_members where contact_id = $1`);
+  // Helpdesk tickets: keep the ticket number (the helpdesk holds the ticket) but drop the subject and the link.
+  await n(`update helpdesk_tickets set subject = null, contact_id = null where contact_id = $1`);
   // AI assistant: saved facts and per-chat state about this customer.
   await n(`delete from contact_memories where contact_id = $1`);
   await n(`delete from ai_chat_state where contact_id = $1`);

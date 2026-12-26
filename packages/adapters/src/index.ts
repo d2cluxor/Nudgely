@@ -221,3 +221,11 @@ export function emailContext(workspaceId: string, channelAccountId: string): Ada
   };
 }
 export * from './web-push';
+export {
+  FreshdeskClient,
+  GorgiasClient,
+  SandboxHelpdeskClient,
+  helpdeskClientFor,
+  type HelpdeskClientOptions,
+  type SandboxHelpdeskCall,
+} from './helpdesk';

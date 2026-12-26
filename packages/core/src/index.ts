@@ -41,3 +41,4 @@ export * from './push';
 export * from './partners';
 export * from './loyalty';
 export * from './integrations';
+export * from './helpdesk';

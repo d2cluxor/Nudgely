@@ -114,6 +114,8 @@ export const INSTALLABLE_PLAYBOOKS = [
   'ndr_delivery_failed',
   'review_thank_you',
   'review_low_rating',
+  'ticket_opened',
+  'ticket_resolved_csat',
 ] as const;
 /** Playbooks that can be set up more than once (one journey per event name). */
 const REPEATABLE_PLAYBOOKS = ['api_event'];
@@ -388,6 +390,11 @@ function installNotes(def: JourneyDefinition): string[] {
     );
   if (def.trigger?.type === 'review_created')
     notes.push('Starts when Judge.me reports a new review from someone who is already a contact here (matched by email, then phone). Connect Judge.me in Settings → Integrations first.');
+  if (def.trigger?.type === 'ticket_created' || def.trigger?.type === 'ticket_resolved')
+    notes.push(
+      'Starts when Gorgias or Freshdesk tells us about a ticket for someone who is already a contact here (matched by the linked chat, then email, then phone). Connect your helpdesk in Settings → Integrations and add the webhook shown there.',
+      def.trigger.type === 'ticket_resolved' ? 'Sent once per ticket, the first time it is resolved or closed. Replies come to your inbox.' : 'Tickets you create from the inbox are already in the chat, so they do not start this journey.',
+    );
   if (def.trigger?.type === 'api_event')
     notes.push(
       'Starts each time your system sends this event for a known contact through POST /v1/events. Put template values in properties.variables, for example {"body.3": "you are now a Gold member."}.',
@@ -719,6 +726,33 @@ export function starterTemplates(linkBase: string): Record<string, TemplateDraft
         'body.1': { sample: 'Masala Chai', binding: 'review.product', fallback: 'your order' },
         'body.2': name,
         'body.3': { sample: 'Chai Co', binding: 'shop.name' },
+      },
+    },
+    ticket_opened: {
+      ...base,
+      name: 'ticket_opened',
+      category: 'utility',
+      body: 'Hi {{1}}, we have opened support ticket {{2}} about "{{3}}". Our team will get back to you soon; you can reply here to add anything.',
+      buttons: [],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: '#4821', binding: 'ticket.number' },
+        'body.3': { sample: 'Order not delivered', binding: 'ticket.subject', fallback: 'your request' },
+      },
+    },
+    ticket_resolved_csat: {
+      ...base,
+      name: 'ticket_resolved_csat',
+      category: 'utility',
+      body: 'Hi {{1}}, your support ticket {{2}} has been resolved. How did we do?',
+      buttons: [
+        { type: 'quick_reply', text: 'Great' },
+        { type: 'quick_reply', text: 'Okay' },
+        { type: 'quick_reply', text: 'Not happy' },
+      ],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: '#4821', binding: 'ticket.number' },
       },
     },
     review_low_rating: {
@@ -1954,6 +1988,7 @@ async function triggerContext(db: Queryable, ev: DomainEventRow): Promise<Record
     return order ? { order, delivery: ev.payload } : null;
   }
   if (ev.aggregate_type === 'review') return { review: ev.payload };
+  if (ev.aggregate_type === 'ticket') return { ticket: ev.payload };
   if (ev.aggregate_type === 'product' && ev.aggregate_id) {
     const product = await productContext(db, ev.aggregate_id);
     if (!product) return null;
@@ -2526,6 +2561,7 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
     const loyalty = (e.context.loyalty ?? {}) as Record<string, unknown>;
     const delivery = (e.context.delivery ?? {}) as Record<string, unknown>;
     const review = (e.context.review ?? {}) as Record<string, unknown>;
+    const ticket = (e.context.ticket ?? {}) as Record<string, unknown>;
     const { components, missing } = buildSendComponents(d, {
       firstName: contact.first_name,
       fullName: [contact.first_name, contact.last_name].filter(Boolean).join(' '),
@@ -2556,6 +2592,8 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
       deliveryAwb: (delivery.awb as string | null) ?? null,
       reviewRating: review.rating == null ? null : String(review.rating),
       reviewProduct: (review.product_title as string | null) ?? null,
+      ticketNumber: ticket.ticket_number == null ? null : `#${String(ticket.ticket_number)}`,
+      ticketSubject: (ticket.subject as string | null) ?? null,
       // API events: "variables" in the event fill template slots, as in POST /v1/messages.
       ...(e.trigger_type === 'api_event' ? { overrides: eventVariables(e.context.trigger_event) } : {}),
       paymentUrl: (payment.url as string | null) ?? null,

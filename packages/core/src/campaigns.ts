@@ -231,6 +231,9 @@ export interface SendValues {
   deliveryAwb?: string | null;
   reviewRating?: string | null;
   reviewProduct?: string | null;
+  /** Helpdesk journeys: the ticket number and subject. */
+  ticketNumber?: string | null;
+  ticketSubject?: string | null;
   /** Payload per button index for quick-reply buttons (journey replies). */
   quickReplyPayloads?: Record<number, string>;
   /** API sends: a value per slot ("body.1", "header.1", "button.0") that wins over the binding. */
@@ -330,6 +333,12 @@ function valueFor(d: TemplateDraft, slot: string, v: SendValues): string {
         break;
       case 'review.product':
         value = v.reviewProduct?.trim() ?? '';
+        break;
+      case 'ticket.number':
+        value = v.ticketNumber?.trim() ?? '';
+        break;
+      case 'ticket.subject':
+        value = v.ticketSubject?.trim() ?? '';
         break;
       case 'payment.url':
         value = (slot.startsWith('button.') ? v.linkCode : v.paymentUrl)?.trim() ?? '';

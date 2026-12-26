@@ -18,9 +18,11 @@ import {
   UserRound,
   Users,
 } from 'lucide-react';
-import { can, type KeywordAction } from '@nudgely/core';
+import { HELPDESK_INFO, can, type KeywordAction } from '@nudgely/core';
 import {
   CONVERSATION_FILTERS,
+  activeHelpdesk,
+  contactTickets,
   contactTimeline,
   getAiSettings,
   getAutoReplies,
@@ -50,6 +52,7 @@ import {
   sendMediaAction,
 } from '@/app/reply-actions';
 import { sendChatMenuAction } from '@/app/chat-menu-actions';
+import { createTicketAction } from '@/app/helpdesk-actions';
 import {
   addNoteAction,
   assignAction,
@@ -63,6 +66,7 @@ import {
 import { addMemoryAction, deleteMemoryAction, setChatAiAction } from '@/app/ai-actions';
 import { MemoryPanel, RunButton } from '@/components/ai-forms';
 import { ActionButton } from '@/components/forms';
+import { CreateTicketButton, TicketStrip } from '@/components/helpdesk-ticket';
 import { AddKeywordForm, AutoRepliesForm, SimulateReplyForm } from '@/components/reply-forms';
 import { ScrollToBottom } from '@/components/scroll-to-bottom';
 import {
@@ -272,15 +276,17 @@ export default async function InboxPage({
   const forms = can(membership.role, 'inbox.reply') ? await publishedForms(pool, actor) : [];
   const meMember = members.find((m) => m.userId === user.id) ?? null;
   const canAdmin = can(membership.role, 'members.manage');
-  const [timeline, window, contact, chatAi, memories] = selected
+  const [timeline, window, contact, chatAi, memories, helpdesk, tickets] = selected
     ? await Promise.all([
         contactTimeline(pool, actor, selected, { limit: 120 }),
         replyWindow(pool, actor, selected),
         getContact(pool, actor, selected),
         getChatAi(pool, actor, selected),
         listMemories(pool, actor, selected),
+        activeHelpdesk(pool, actor),
+        contactTickets(pool, actor, selected, 10),
       ])
-    : [null, null, null, null, []];
+    : [null, null, null, null, [], null, []];
   const offerSimulate =
     sandboxChannelEnabled() &&
     can(membership.role, 'campaigns.send') &&
@@ -505,6 +511,9 @@ export default async function InboxPage({
                           <span className="sr-only sm:hidden">Send the chat menu</span>
                         </RunButton>
                       ) : null}
+                      {canReply && helpdesk ? (
+                        <CreateTicketButton appName={HELPDESK_INFO[helpdesk].name} />
+                      ) : null}
                       <Link
                         href={`/w/${slug}/audience/${selected}`}
                         className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-sm hover:bg-white/25"
@@ -515,6 +524,23 @@ export default async function InboxPage({
                     </span>
                   }
                 />
+                {(canReply && helpdesk) || tickets.length ? (
+                  <TicketStrip
+                    key={selected}
+                    appName={helpdesk ? HELPDESK_INFO[helpdesk].name : null}
+                    action={
+                      canReply && helpdesk ? createTicketAction.bind(null, slug, selected) : null
+                    }
+                    tickets={tickets.map((t) => ({
+                      id: t.id,
+                      externalId: t.externalId,
+                      subject: t.subject,
+                      status: t.status,
+                      url: t.url,
+                      appName: HELPDESK_INFO[t.app].name,
+                    }))}
+                  />
+                ) : null}
                 {ai?.enabled || memories.length ? (
                   <details className="border-b border-border bg-wa-panel px-4 py-2 text-sm">
                     <summary className="cursor-pointer text-fg-muted">

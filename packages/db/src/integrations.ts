@@ -6,13 +6,16 @@ import {
   isIntegrationApp,
   normalizeEmail,
   normalizePhone,
+  isHelpdeskApp,
   parseCheckoutWebhook,
+  parseHelpdeskWebhook,
   parseJudgemeWebhook,
   parseShiprocketWebhook,
   type IntegrationApp,
   type WorkspaceRole,
 } from '@nudgely/core';
 import { prepareContact, upsertPrepared } from './contacts';
+import { readHelpdeskEvent } from './helpdesk';
 import type { IdentityHasher } from './identity-hasher';
 import { MAX_INBOUND_ATTEMPTS } from './shopify-sync';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
@@ -115,6 +118,7 @@ export async function listIntegrations(pool: Pool, actor: Actor): Promise<AppInt
 export async function connectIntegration(pool: Pool, actor: Actor, app: string): Promise<{ integration: AppIntegration; token: string | null }> {
   assertCan(actor.role, 'channels.manage');
   if (!isIntegrationApp(app)) throw new IntegrationError('invalid', 'Unknown app.');
+  if (isHelpdeskApp(app)) throw new IntegrationError('invalid', `Connect ${INTEGRATION_APP_INFO[app].name} with its subdomain and API key.`);
   const key = randomBytes(20).toString('hex');
   // Shiprocket tokens may not contain quotes, backslashes or control characters.
   const token = INTEGRATION_APP_INFO[app].tokenHeader ? `nut_${randomBytes(24).toString('hex')}` : null;
@@ -388,6 +392,26 @@ async function applyJudgeme(db: Queryable, workspaceId: string, body: unknown): 
   return { status: 'applied' };
 }
 
+async function applyHelpdesk(db: Queryable, workspaceId: string, app: 'gorgias' | 'freshdesk', body: unknown, subdomain: string | null): Promise<Outcome> {
+  const pre = parseHelpdeskWebhook(app, body);
+  const dedupe = pre.ok ? dedupeKey(pre.event.dedupeParts) : null;
+  const seen = !!dedupe && !!(await db.query(`select 1 from app_integration_events where dedupe_key = $1`, [dedupe])).rows[0];
+  // Even a repeat keeps our copy of the ticket current (reopened and closed again); it starts nothing.
+  const res = await readHelpdeskEvent(db, app, body, subdomain);
+  if (seen) return { status: 'duplicate' };
+  const id = await record(db, workspaceId, app, {
+    kind: res.kind,
+    status: res.status,
+    reason: res.reason ?? null,
+    contactId: res.contactId ?? null,
+    dedupe: res.status === 'applied' ? dedupe : null,
+    summary: res.summary,
+  });
+  if (res.status === 'applied' && !id) return { status: 'duplicate' };
+  if (res.domainEvent && id) await domainEvent(db, workspaceId, res.domainEvent.type, 'ticket', res.ticketRowId ?? id, res.contactId ?? null, res.domainEvent.payload);
+  return { status: res.status };
+}
+
 function tokenMatches(secretHash: string | null, sent: string[] | undefined): boolean {
   if (!secretHash) return false;
   const want = Buffer.from(secretHash, 'hex');
@@ -402,8 +426,8 @@ export async function processIntegrationEvents(pool: Pool, hasher: IdentityHashe
   return withWorkspace(pool, sys(workspaceId), async (db) => {
     const out: IntegrationProcessSummary = { applied: 0, no_match: 0, ignored: 0, duplicate: 0, rejected: 0, failed: 0, waiting: 0 };
     const conns = (
-      await db.query<{ id: string; app: IntegrationApp; webhook_key: string; secret_hash: string | null; status: string }>(
-        `select id, app, webhook_key, secret_hash, status from app_integrations`,
+      await db.query<{ id: string; app: IntegrationApp; webhook_key: string; secret_hash: string | null; status: string; config: { subdomain?: string } }>(
+        `select id, app, webhook_key, secret_hash, status, config from app_integrations`,
       )
     ).rows;
     const r = await db.query<{ id: string; payload: StoredWebhook; attempts: number }>(
@@ -431,7 +455,9 @@ export async function processIntegrationEvents(pool: Pool, hasher: IdentityHashe
             ? await applyShiprocket(db, workspaceId, p.body, ev.attempts + 1 >= MAX_INBOUND_ATTEMPTS)
             : conn.app === 'judgeme'
               ? await applyJudgeme(db, workspaceId, p.body)
-              : await applyCheckout(db, hasher, workspaceId, conn.app, p.body);
+              : conn.app === 'gorgias' || conn.app === 'freshdesk'
+                ? await applyHelpdesk(db, workspaceId, conn.app, p.body, conn.config?.subdomain ?? null)
+                : await applyCheckout(db, hasher, workspaceId, conn.app, p.body);
         await db.query(`update inbound_events set status = 'processed', attempts = attempts + 1, processed_at = now(), last_error = null where id = $1`, [ev.id]);
         out[res.status]++;
         seen.set(conn.id, (seen.get(conn.id) ?? 0) + 1);

@@ -2521,7 +2521,115 @@ values
   "max_enrollment_age": "P1D"
  }
 }$j$::jsonb,
- '[{"key": "review_low_rating", "channel": "whatsapp"}]'::jsonb)
+ '[{"key": "review_low_rating", "channel": "whatsapp"}]'::jsonb),
+
+('ticket_opened', 'Support: ticket opened on WhatsApp',
+ 'Tells customers on WhatsApp that their Gorgias or Freshdesk ticket is open, with its number, so they can follow up in the chat.',
+ 'support', 'P2', 'ticket_created',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "ticket_created"
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "ticket:{{event.ticket_id}}"
+ },
+ "goals": [],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Ticket opened",
+   "config": {
+    "template_key": "ticket_opened",
+    "max_delay": "PT2H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P1D"
+ }
+}$j$::jsonb,
+ '[{"key": "ticket_opened", "channel": "whatsapp"}]'::jsonb),
+
+('ticket_resolved_csat', 'Support: ticket resolved + rating',
+ 'When a Gorgias or Freshdesk ticket is resolved, asks the customer on WhatsApp how it went. Their answer lands in the inbox.',
+ 'support', 'P2', 'ticket_resolved',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "ticket_resolved"
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "ticket:{{event.ticket_id}}"
+ },
+ "goals": [],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Ask for a rating",
+   "config": {
+    "template_key": "ticket_resolved_csat",
+    "max_delay": "PT6H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P1D"
+ }
+}$j$::jsonb,
+ '[{"key": "ticket_resolved_csat", "channel": "whatsapp"}]'::jsonb)
 on conflict (key) do update set name = excluded.name, description = excluded.description,
   default_definition = excluded.default_definition, required_templates = excluded.required_templates,
   trigger_type = excluded.trigger_type,
