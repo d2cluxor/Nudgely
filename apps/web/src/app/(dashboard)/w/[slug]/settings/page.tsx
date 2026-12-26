@@ -12,6 +12,12 @@ const SECTIONS = [
     live: true,
   },
   {
+    href: 'loyalty',
+    label: 'Loyalty',
+    description: 'Connect Nector and message customers about points, coupons and tiers.',
+    live: true,
+  },
+  {
     href: 'notifications',
     label: 'Phone and notifications',
     description: 'Install Nudgely on your phone and get a ping for new chats.',

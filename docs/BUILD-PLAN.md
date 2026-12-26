@@ -74,8 +74,8 @@ so nothing waits on paperwork.
 | C1  | Instagram DMs and comment-to-DM — ✅ Done                                                                   | L      |
 | C2  | SMS fallback with DLT templates, and RCS cards with SMS fallback — ✅ Done                                  | M + M  |
 | C3  | Agency and partner program: many brands per agency, commissions, white label — ✅ Done (own markup not yet) | M–L    |
-| C4  | Loyalty: Nector integration first — **Next**                                                                | S      |
-| C5  | Integrations: Shiprocket delivery issues, GoKwik/Shopflo, Judge.me, Gorgias/Freshdesk                       | S each |
+| C4  | Loyalty: Nector integration first — ✅ Done                                                                 | S      |
+| C5  | Integrations: Shiprocket delivery issues, GoKwik/Shopflo, Judge.me, Gorgias/Freshdesk — **Next**            | S each |
 | C6  | Predicted lifetime value, churn risk and next order date                                                    | M      |
 | C7  | Address check and RTO risk score for COD orders                                                             | M      |
 | C8  | WhatsApp calling in the inbox                                                                               | L      |

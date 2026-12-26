@@ -16,6 +16,8 @@ import {
   evaluateRules,
   formatButtonPayload,
   formatInr,
+  formatLoyaltyDate,
+  formatPoints,
   inQuietHours,
   isEventWait,
   matchTextChoice,
@@ -104,6 +106,11 @@ export const INSTALLABLE_PLAYBOOKS = [
   'price_drop',
   'birthday',
   'api_event',
+  'loyalty_points_earned',
+  'loyalty_points_expiring',
+  'loyalty_coupon',
+  'loyalty_tier_up',
+  'loyalty_referral_reward',
 ] as const;
 /** Playbooks that can be set up more than once (one journey per event name). */
 const REPEATABLE_PLAYBOOKS = ['api_event'];
@@ -364,6 +371,13 @@ function installNotes(def: JourneyDefinition): string[] {
       'Uses the “birthday” field on the contact (for example 1994-08-21, or --08-21 without the year). Add it on the contact page, in a file import, or through the API.',
       'Sent once a year on the day, in your workspace’s time zone, from the morning (quiet hours apply). People born on 29 February get it on 28 February in other years.',
     );
+  if (def.trigger?.type?.startsWith('loyalty_'))
+    notes.push(
+      'Starts when Nector reports this for a customer who is already a contact here (matched by phone, then email). Connect Nector in Settings → Loyalty first.',
+      def.trigger.type === 'loyalty_tier_changed'
+        ? 'Only moves up a tier start this journey; moving down does not.'
+        : 'One message per event: the same event sent twice by Nector is only used once.',
+    );
   if (def.trigger?.type === 'api_event')
     notes.push(
       'Starts each time your system sends this event for a known contact through POST /v1/events. Put template values in properties.variables, for example {"body.3": "you are now a Gold member."}.',
@@ -604,6 +618,72 @@ export function starterTemplates(linkBase: string): Record<string, TemplateDraft
         'body.1': name,
         'body.2': { sample: 'Chai Co', binding: 'shop.name' },
         'body.3': { sample: 'you are now a Gold member.', binding: 'static', fallback: 'please check your account.' },
+      },
+    },
+    // Loyalty (Nector, Settings → Loyalty): values come from the webhook that started the journey.
+    loyalty_points_earned: {
+      ...base,
+      name: 'loyalty_points_earned',
+      category: 'utility',
+      body: 'Hi {{1}}, you just earned {{2}} points at {{3}}. Your balance is now {{4}} points. Use them on your next order.',
+      buttons: [],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: '50', binding: 'loyalty.points' },
+        'body.3': { sample: 'Chai Co', binding: 'shop.name' },
+        'body.4': { sample: '1,250', binding: 'loyalty.balance', fallback: 'updated' },
+      },
+    },
+    loyalty_points_expiring: {
+      ...base,
+      name: 'loyalty_points_expiring',
+      category: 'marketing',
+      body: 'Hi {{1}}, {{2}} of your points at {{3}} expire on {{4}}. Use them on an order before then so they do not go to waste.',
+      footer: 'Reply STOP to opt out',
+      buttons: [],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: '200', binding: 'loyalty.points' },
+        'body.3': { sample: 'Chai Co', binding: 'shop.name' },
+        'body.4': { sample: '31 Dec 2026', binding: 'loyalty.expires_on', fallback: 'soon' },
+      },
+    },
+    loyalty_coupon_issued: {
+      ...base,
+      name: 'loyalty_coupon_issued',
+      category: 'marketing',
+      body: 'Hi {{1}}, here is your reward from {{2}}: use code {{3}} at checkout. 🎁',
+      footer: 'Reply STOP to opt out',
+      buttons: [],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: 'Chai Co', binding: 'shop.name' },
+        'body.3': { sample: 'TWOOFF', binding: 'loyalty.coupon_code' },
+      },
+    },
+    loyalty_tier_up: {
+      ...base,
+      name: 'loyalty_tier_up',
+      category: 'utility',
+      body: 'Congratulations {{1}}! You are now a {{2}} member at {{3}}. Your new benefits apply from your next order.',
+      buttons: [],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: 'Gold', binding: 'loyalty.tier' },
+        'body.3': { sample: 'Chai Co', binding: 'shop.name' },
+      },
+    },
+    loyalty_referral_reward: {
+      ...base,
+      name: 'loyalty_referral_reward',
+      category: 'utility',
+      body: 'Thank you {{1}}! A friend you referred just ordered from {{2}}. Your reward: {{3}}. Share your link again: {{4}} to earn more.',
+      buttons: [],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: 'Chai Co', binding: 'shop.name' },
+        'body.3': { sample: 'NECREF1', binding: 'loyalty.coupon_code', fallback: 'points in your account' },
+        'body.4': { sample: 'https://chai.example/r/PRIYA10', binding: 'loyalty.referral_link', fallback: 'ask us for your link' },
       },
     },
     cod_confirm: {
@@ -1657,7 +1737,7 @@ async function exitEnrollment(db: Queryable, enrollmentId: string, status: Enrol
 }
 
 /** Playbook categories whose journeys send marketing; an opt-out ends them (doc 07 §4). */
-const MARKETING_PLAYBOOK_CATEGORIES = ['cart_recovery', 'lifecycle'];
+const MARKETING_PLAYBOOK_CATEGORIES = ['cart_recovery', 'lifecycle', 'loyalty'];
 
 /**
  * End a contact's running journeys after an opt-out keyword: marketing journeys for STOP,
@@ -1820,6 +1900,8 @@ async function triggerContext(db: Queryable, ev: DomainEventRow): Promise<Record
     const order = await orderContext(db, ev.aggregate_id);
     return order ? { order } : null;
   }
+  // Loyalty webhooks: the values were read and checked when the webhook was processed.
+  if (ev.aggregate_type === 'loyalty') return { loyalty: ev.payload };
   if (ev.aggregate_type === 'product' && ev.aggregate_id) {
     const product = await productContext(db, ev.aggregate_id);
     if (!product) return null;
@@ -2389,6 +2471,7 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
     const fulfillment = (e.context.fulfillment ?? {}) as Record<string, unknown>;
     const payment = (e.context.payment ?? {}) as Record<string, unknown>;
     const product = (e.context.product ?? {}) as Record<string, unknown>;
+    const loyalty = (e.context.loyalty ?? {}) as Record<string, unknown>;
     const { components, missing } = buildSendComponents(d, {
       firstName: contact.first_name,
       fullName: [contact.first_name, contact.last_name].filter(Boolean).join(' '),
@@ -2408,6 +2491,12 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
       productUrl: (product.url as string | null) ?? null,
       productPrice: product.price == null ? null : formatInr(product.price),
       productOldPrice: product.old_price == null ? null : formatInr(product.old_price),
+      loyaltyPoints: formatPoints(loyalty.points as number | null),
+      loyaltyBalance: formatPoints(loyalty.balance as number | null),
+      loyaltyCouponCode: (loyalty.coupon_code as string | null) ?? null,
+      loyaltyExpiresOn: formatLoyaltyDate(loyalty.expires_on as string | null),
+      loyaltyTier: (loyalty.tier as string | null) ?? null,
+      loyaltyReferralLink: (loyalty.referral_link as string | null) ?? null,
       // API events: "variables" in the event fill template slots, as in POST /v1/messages.
       ...(e.trigger_type === 'api_event' ? { overrides: eventVariables(e.context.trigger_event) } : {}),
       paymentUrl: (payment.url as string | null) ?? null,

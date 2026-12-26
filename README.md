@@ -867,6 +867,17 @@ An agency gets its own login area for all its client brands. Rules (tiers, share
 - **White label:** the agency owner can switch on "Show my agency to client brands": client brands see the agency name and colour at the top of their sidebar, with "Powered by Nudgely".
 - **Not built yet:** the agency's own markup on the brand's price (the agency billing the brand itself), a custom domain or logo upload for white label, agency-level reports across brands, and automatic payouts.
 
+## Loyalty with Nector (Settings → Loyalty)
+
+Brands that run their loyalty program on Nector connect it here, and Nudgely messages customers on WhatsApp about it. Rules for reading Nector events are in `packages/core/src/loyalty.ts`; storage and processing in migration 070 and `packages/db/src/loyalty.ts`; the webhook at `apps/ingress/src/app/webhooks/loyalty/[provider]/[key]/route.ts`; the worker step in `packages/jobs/src/tasks/loyalty.ts`.
+
+- **Connect:** "Connect Nector" makes a webhook address with a long random key and a secret for the `x-nudgely-secret` header, shown once (only a hash is kept). The brand pastes the address into Nector's webhook settings and adds the header with "Add Header". Nector's own webhook secret signing is not documented, so it is not relied on. "Make a new address and secret" replaces both; "Disconnect" stops taking events.
+- **Events used:** points rewarded (earning only, not redeem/adjust/expiry), points expiry reminder, coupon created, VIP tier change, referrer reward, and customer created/updated (keeps the balance in step). Other Nector events are recorded as "Not used". A prefix set in Nector (`nector.walletreward_create`) is fine.
+- **Matching:** by phone number, then email. Nudgely never creates contacts from Nector events. The same event delivered twice is used once (Nector sends no event id, so its own fields are compared).
+- **Journeys:** five ready-made ones (points earned, points about to expire, coupon issued, moved up a tier, referral reward), each with a starter WhatsApp template. Tier journeys start only on a move up. Consent, quiet hours and message limits apply as for every journey; an opt-out ends them like other marketing journeys. Template values: points, balance, coupon code, expiry date, tier and referral link (also available to custom templates under "Loyalty").
+- **Where it shows:** points, tier and referral link on the contact page; the last 30 events with what happened to each on the Loyalty page.
+- **Not built yet:** reading balances from Nector's API (it is not publicly documented; balances come from webhooks), loyalty fields in segments, and other loyalty apps (Smile, Yotpo, Flits) — they fit the same tables.
+
 ## Nudgely on your phone (Settings → Phone and notifications)
 
 The team inbox works as an installable web app with push notifications, with no app store involved. The code is in migration 064, `packages/crypto/src/web-push.ts`, `packages/core/src/push.ts`, `packages/db/src/push.ts` and `apps/web/public/sw.js`.

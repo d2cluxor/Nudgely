@@ -218,6 +218,13 @@ export interface SendValues {
   paymentAmount?: string | null;
   paymentSaving?: string | null;
   checkoutFirstItem?: string | null;
+  /** Loyalty journeys (Nector): formatted points, balance, coupon, expiry date, tier, referral link. */
+  loyaltyPoints?: string | null;
+  loyaltyBalance?: string | null;
+  loyaltyCouponCode?: string | null;
+  loyaltyExpiresOn?: string | null;
+  loyaltyTier?: string | null;
+  loyaltyReferralLink?: string | null;
   /** Payload per button index for quick-reply buttons (journey replies). */
   quickReplyPayloads?: Record<number, string>;
   /** API sends: a value per slot ("body.1", "header.1", "button.0") that wins over the binding. */
@@ -284,6 +291,24 @@ function valueFor(d: TemplateDraft, slot: string, v: SendValues): string {
         break;
       case 'product.old_price':
         value = v.productOldPrice?.trim() ?? '';
+        break;
+      case 'loyalty.points':
+        value = v.loyaltyPoints?.trim() ?? '';
+        break;
+      case 'loyalty.balance':
+        value = v.loyaltyBalance?.trim() ?? '';
+        break;
+      case 'loyalty.coupon_code':
+        value = v.loyaltyCouponCode?.trim() ?? '';
+        break;
+      case 'loyalty.expires_on':
+        value = v.loyaltyExpiresOn?.trim() ?? '';
+        break;
+      case 'loyalty.tier':
+        value = v.loyaltyTier?.trim() ?? '';
+        break;
+      case 'loyalty.referral_link':
+        value = v.loyaltyReferralLink?.trim() ?? '';
         break;
       case 'payment.url':
         value = (slot.startsWith('button.') ? v.linkCode : v.paymentUrl)?.trim() ?? '';

@@ -11,7 +11,8 @@ export type InboundProvider =
   | 'google_rbm'
   | 'razorpay'
   | 'shopify_billing'
-  | 'storefront_pixel';
+  | 'storefront_pixel'
+  | 'nector';
 
 export interface InboundEvent {
   provider: InboundProvider;

@@ -2059,7 +2059,287 @@ values
   "max_enrollment_age": "P1D"
  }
 }$j$::jsonb,
- '[{"key": "custom_event_message", "channel": "whatsapp"}]'::jsonb)
+ '[{"key": "custom_event_message", "channel": "whatsapp"}]'::jsonb),
+
+('loyalty_points_earned', 'Loyalty: points earned',
+ 'Tells customers how many points they just earned and their new balance. Needs Nector connected in Settings → Loyalty.',
+ 'loyalty', 'P2', 'loyalty_points_earned',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "loyalty_points_earned"
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "loyalty:{{event.loyalty_id}}"
+ },
+ "goals": [],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Points earned",
+   "config": {
+    "template_key": "loyalty_points_earned",
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P1D"
+ }
+}$j$::jsonb,
+ '[{"key": "loyalty_points_earned", "channel": "whatsapp"}]'::jsonb),
+
+('loyalty_points_expiring', 'Loyalty: points about to expire',
+ 'Reminds customers to use points before they expire, when Nector sends its expiry reminder.',
+ 'loyalty', 'P2', 'loyalty_points_expiring',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "loyalty_points_expiring"
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "loyalty:{{event.loyalty_id}}"
+ },
+ "goals": [],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Points expiring",
+   "config": {
+    "template_key": "loyalty_points_expiring",
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P3D"
+ }
+}$j$::jsonb,
+ '[{"key": "loyalty_points_expiring", "channel": "whatsapp"}]'::jsonb),
+
+('loyalty_coupon', 'Loyalty: coupon issued',
+ 'Sends the coupon code when a customer redeems points for a coupon in Nector.',
+ 'loyalty', 'P2', 'loyalty_coupon_issued',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "loyalty_coupon_issued"
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "loyalty:{{event.loyalty_id}}"
+ },
+ "goals": [],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Coupon code",
+   "config": {
+    "template_key": "loyalty_coupon_issued",
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P1D"
+ }
+}$j$::jsonb,
+ '[{"key": "loyalty_coupon_issued", "channel": "whatsapp"}]'::jsonb),
+
+('loyalty_tier_up', 'Loyalty: moved up a tier',
+ 'Congratulates customers when they move up a VIP tier in Nector.',
+ 'loyalty', 'P2', 'loyalty_tier_changed',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "loyalty_tier_changed",
+  "filters": {
+   "op": "and",
+   "rules": [
+    {
+     "field": "event.tier_direction",
+     "operator": "eq",
+     "value": "up"
+    }
+   ]
+  }
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "loyalty:{{event.loyalty_id}}"
+ },
+ "goals": [],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Tier upgrade",
+   "config": {
+    "template_key": "loyalty_tier_up",
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P1D"
+ }
+}$j$::jsonb,
+ '[{"key": "loyalty_tier_up", "channel": "whatsapp"}]'::jsonb),
+
+('loyalty_referral_reward', 'Loyalty: referral reward',
+ 'Thanks customers when a friend they referred orders, with their reward and their referral link.',
+ 'loyalty', 'P2', 'loyalty_referral_reward',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "loyalty_referral_reward"
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "loyalty:{{event.loyalty_id}}"
+ },
+ "goals": [],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Referral thanks",
+   "config": {
+    "template_key": "loyalty_referral_reward",
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P1D"
+ }
+}$j$::jsonb,
+ '[{"key": "loyalty_referral_reward", "channel": "whatsapp"}]'::jsonb)
 on conflict (key) do update set name = excluded.name, description = excluded.description,
   default_definition = excluded.default_definition, required_templates = excluded.required_templates,
   trigger_type = excluded.trigger_type,

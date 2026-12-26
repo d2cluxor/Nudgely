@@ -2,8 +2,9 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft, Download, TriangleAlert } from 'lucide-react';
-import { can } from '@nudgely/core';
+import { can, formatPoints } from '@nudgely/core';
 import {
+  contactLoyalty,
   contactFormResponses,
   contactTimeline,
   getContact,
@@ -97,6 +98,7 @@ export default async function ContactPage({
   const orders = can(membership.role, 'stores.read')
     ? await listContactOrders(appPool(), actor, contactId, 10)
     : [];
+  const loyalty = await contactLoyalty(appPool(), actor, contactId);
   const timeline = await contactTimeline(appPool(), actor, contactId, { before, limit: 40 });
   const formAnswers = can(membership.role, 'contacts.read_pii')
     ? await contactFormResponses(appPool(), actor, contactId)
@@ -178,6 +180,34 @@ export default async function ContactPage({
             <dd>{contact.totalOrders}</dd>
             <dt className="text-fg-muted">Spent</dt>
             <dd>₹{Number(contact.totalSpent).toLocaleString('en-IN')}</dd>
+            {loyalty ? (
+              <>
+                <dt className="text-fg-muted">Loyalty</dt>
+                <dd data-testid="contact-loyalty">
+                  {loyalty.points != null
+                    ? `${formatPoints(loyalty.points)} ${loyalty.pointsName ?? 'points'}`
+                    : 'Points not known yet'}
+                  {loyalty.tier ? (
+                    <span className="ml-2 rounded-full bg-surface-2 px-2 text-xs leading-5">
+                      {loyalty.tier}
+                    </span>
+                  ) : null}
+                  {loyalty.referralLink ? (
+                    <a
+                      href={loyalty.referralLink}
+                      className="block text-xs text-primary hover:underline"
+                      rel="noreferrer noopener"
+                      target="_blank"
+                    >
+                      Referral link{loyalty.referralCode ? ` (${loyalty.referralCode})` : ''}
+                    </a>
+                  ) : null}
+                  <span className="block text-xs text-fg-subtle">
+                    From Nector · {dateFmt.format(loyalty.updatedAt)}
+                  </span>
+                </dd>
+              </>
+            ) : null}
             <dt className="text-fg-muted">Added</dt>
             <dd>
               {dateFmt.format(contact.createdAt)}

@@ -125,6 +125,11 @@ export const TRIGGER_LABELS: Record<string, string> = {
   back_in_stock: 'A product they wanted is back in stock',
   price_drop: 'A product they wanted got cheaper',
   birthday: 'Their birthday',
+  loyalty_points_earned: 'They earned loyalty points',
+  loyalty_points_expiring: 'Their loyalty points are about to expire',
+  loyalty_coupon_issued: 'They got a loyalty coupon',
+  loyalty_tier_changed: 'Their loyalty tier changed',
+  loyalty_referral_reward: 'They got a referral reward',
 };
 
 /** Domain event type (outbox) → journey trigger type. */
@@ -145,6 +150,12 @@ export const EVENT_TRIGGERS: Record<string, string> = {
   'product.back_in_stock': 'back_in_stock',
   'product.price_dropped': 'price_drop',
   'contact.birthday': 'birthday',
+  // Loyalty program webhooks (Nector, Settings → Loyalty).
+  'loyalty.points_earned': 'loyalty_points_earned',
+  'loyalty.points_expiring': 'loyalty_points_expiring',
+  'loyalty.coupon_issued': 'loyalty_coupon_issued',
+  'loyalty.tier_changed': 'loyalty_tier_changed',
+  'loyalty.referral_reward': 'loyalty_referral_reward',
 };
 
 /**

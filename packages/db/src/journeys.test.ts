@@ -162,6 +162,11 @@ describe.skipIf(!url)('journeys against Postgres', () => {
       'price_drop',
       'birthday',
       'api_event',
+      'loyalty_points_earned',
+      'loyalty_points_expiring',
+      'loyalty_coupon',
+      'loyalty_tier_up',
+      'loyalty_referral_reward',
     ]);
     const setup = await playbookSetup(pool, as(), 'cod_confirmation');
     expect(setup.slots.map((s) => [s.key, s.kind])).toEqual([

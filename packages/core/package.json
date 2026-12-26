@@ -22,6 +22,7 @@
     "./sms": "./src/sms.ts",
     "./rcs": "./src/rcs.ts",
     "./partners": "./src/partners.ts",
+    "./loyalty": "./src/loyalty.ts",
     "./ai": "./src/ai.ts",
     "./alerts": "./src/alerts.ts",
     "./campaign-plans": "./src/campaign-plans.ts",
