@@ -1159,6 +1159,61 @@ values
 }$j$::jsonb,
  '[{"key": "cod_address_check", "channel": "whatsapp"}]'::jsonb),
 
+('missed_call_followup', 'Missed call: message them back',
+ 'When a customer calls your WhatsApp number and nobody answers, sends them a WhatsApp message right away so they can write in instead. Replies land in the inbox.',
+ 'support', 'P1', 'call_missed',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "call_missed"
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "cooldown": "P1D",
+  "entry_key": "missed:{{event.call_id}}"
+ },
+ "goals": [],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Sorry we missed your call",
+   "config": {
+    "template_key": "missed_call_followup",
+    "max_delay": "PT2H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": false,
+  "respect_frequency_caps": false,
+  "max_enrollment_age": "P1D"
+ }
+}$j$::jsonb,
+ '[{"key": "missed_call_followup", "channel": "whatsapp"}]'::jsonb),
+
 ('welcome_series', 'Welcome series',
  'Three WhatsApp messages after a marketing opt-in (right away, day 2, day 5), with your welcome code if you have one. Stops at the first order.',
  'lifecycle', 'P1', 'marketing_consent_granted',

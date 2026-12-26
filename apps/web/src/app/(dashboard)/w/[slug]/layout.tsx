@@ -1,11 +1,14 @@
 import Link from 'next/link';
 import { Suspense } from 'react';
+import { can } from '@nudgely/core';
 import { resendVerificationAction } from '@/app/actions';
+import { CallBar } from '@/components/call-bar';
 import { MobileNav } from '@/components/mobile-nav';
 import { ServiceWorkerRegister } from '@/components/pwa';
 import { Sidebar } from '@/components/sidebar';
 import { VerifyBanner } from '@/components/verify-banner';
 import { staffMe, workspaceAgencyBadge, workspaceSendStanding } from '@nudgely/db';
+import { callIceServers } from '@/lib/call-ice';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
 import { trialDaysLeft } from '@/lib/trial';
@@ -106,6 +109,9 @@ export default async function WorkspaceLayout({
         </div>
       </div>
       <ServiceWorkerRegister />
+      {can(membership.role, 'inbox.reply') && membership.status !== 'suspended' ? (
+        <CallBar slug={slug} iceServers={callIceServers()} />
+      ) : null}
       <Suspense fallback={null}>
         <MobileNav workspaceSlug={slug} workspaceName={membership.name} />
       </Suspense>

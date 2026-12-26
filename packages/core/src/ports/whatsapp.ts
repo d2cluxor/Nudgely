@@ -35,6 +35,21 @@ export interface FlowInfo {
   previewUrl?: string;
 }
 
+/** Whether we may call a customer on WhatsApp (GET /{phone-number-id}/call_permissions). */
+export interface CallPermissionState {
+  status: 'no_permission' | 'temporary' | 'permanent';
+  /** When a temporary permission runs out (7 days after it was given). */
+  expiresAt: Date | null;
+  /** We may send a call permission request now (1 a day, 2 a week). */
+  canRequest: boolean;
+  /** We may place a call now. */
+  canCall: boolean;
+  requestLimitResetsAt: Date | null;
+  callLimitResetsAt: Date | null;
+}
+
+export type CallAction = 'pre_accept' | 'accept' | 'reject' | 'terminate';
+
 export type WhatsAppBillingMode = 'merchant_direct_meta' | 'platform_wallet';
 
 export interface WhatsAppProvider {
@@ -167,6 +182,27 @@ export interface WhatsAppProvider {
     configurationName: string,
     referenceId: string,
   ): Promise<PaymentLookup | null>;
+
+  // calling (WhatsApp Business Calling) — optional: providers without calling leave these out.
+  /** POST /{phone-number-id}/settings with the full calling object (toMetaCallingSettings). */
+  updateCallingSettings?(
+    ctx: AdapterContext,
+    body: { calling: Record<string, unknown> },
+  ): Promise<void>;
+  /** Meta's current calling object, or null when the provider does not keep one. */
+  getCallingSettings?(ctx: AdapterContext): Promise<Record<string, unknown> | null>;
+  /** userWaId: the customer's phone (E.164 or digits); a business-scoped user id also works. */
+  getCallPermission?(ctx: AdapterContext, userWaId: string): Promise<CallPermissionState>;
+  /** Answer (pre_accept/accept need our SDP answer), decline or hang up a call. */
+  callAction?(
+    ctx: AdapterContext,
+    input: { callId: string; action: CallAction; sdp?: string },
+  ): Promise<void>;
+  /** Call a customer (needs their permission) with our SDP offer; Meta's answer comes by webhook. */
+  startCall?(
+    ctx: AdapterContext,
+    input: { to: string; sdp: string; opaque?: string },
+  ): Promise<{ callId: string }>;
 
   // webhooks
   verifyWebhook(rawBody: Uint8Array, headers: Headers, appSecret: string): boolean;

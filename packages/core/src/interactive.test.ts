@@ -88,6 +88,62 @@ describe('interactive messages', () => {
     );
     expect(parseInteractive({ kind: 'nope' })).toBeNull();
   });
+
+  it('builds call permission requests and call buttons', () => {
+    const cpr: InteractiveMessage = {
+      kind: 'call_permission_request',
+      body: 'May we call you about order #1042?',
+    };
+    expect(validateInteractive(cpr)).toEqual([]);
+    expect(validateInteractive({ kind: 'call_permission_request', body: '' })).toEqual([]);
+    expect(toMetaInteractive(cpr)).toEqual({
+      type: 'call_permission_request',
+      action: { name: 'call_permission_request' },
+      body: { text: 'May we call you about order #1042?' },
+    });
+    expect(toMetaInteractive({ kind: 'call_permission_request', body: ' ' })).toEqual({
+      type: 'call_permission_request',
+      action: { name: 'call_permission_request' },
+    });
+    expect(interactivePreview(cpr)).toBe(
+      '📞 Call permission request\nMay we call you about order #1042?\n[Allow calls]',
+    );
+
+    const call: InteractiveMessage = {
+      kind: 'voice_call',
+      body: 'Call us on WhatsApp for faster help.',
+      buttonText: 'Call now',
+      ttlMinutes: 1440,
+      payload: 'order-1042',
+    };
+    expect(validateInteractive(call)).toEqual([]);
+    expect(toMetaInteractive(call)).toEqual({
+      type: 'voice_call',
+      body: { text: 'Call us on WhatsApp for faster help.' },
+      action: {
+        name: 'voice_call',
+        parameters: { display_text: 'Call now', ttl_minutes: 1440, payload: 'order-1042' },
+      },
+    });
+    expect(interactivePreview(call)).toBe('Call us on WhatsApp for faster help.\n[📞 Call now]');
+    expect(
+      validateInteractive({
+        ...call,
+        body: '',
+        buttonText: 'A much too long button',
+        ttlMinutes: 0,
+      }),
+    ).toEqual([
+      'The message text is empty.',
+      'The call button text must be 1–20 characters.',
+      'The call button can work for 1 to 43200 minutes (30 days).',
+    ]);
+    expect(
+      validateInteractive({ kind: 'call_permission_request', body: 'x'.repeat(1025) }),
+    ).toEqual(['Keep the message under 1024 characters.']);
+    for (const m of [cpr, call, { kind: 'voice_call' as const, body: 'Hi', buttonText: 'Call' }])
+      expect(parseInteractive(JSON.parse(JSON.stringify(m)))).toEqual(m);
+  });
 });
 
 describe('chat menu', () => {

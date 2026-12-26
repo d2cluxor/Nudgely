@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ProviderError, type AdapterContext } from '@nudgely/core/ports';
-import { MetaCloudWhatsAppProvider } from './meta-whatsapp';
+import { MetaCloudWhatsAppProvider, parseCallPermissions } from './meta-whatsapp';
 
 type Call = { url: string; method: string; headers: Record<string, string>; body: unknown };
 
@@ -665,5 +665,164 @@ describe('WhatsApp Flows (forms)', () => {
     const err = await meta.publishFlow(ctx, '1234567890').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ProviderError);
     expect(err).toMatchObject({ kind: 'bad_request', providerCode: '139002', retryable: false });
+  });
+});
+
+describe('Meta calling', () => {
+  const base = 'https://graph.facebook.com/v23.0/106540352242922';
+
+  it('pushes and reads calling settings on the phone number', async () => {
+    const f = fakeFetch([
+      { body: { success: true } },
+      { body: { calling: { status: 'ENABLED', call_icon_visibility: 'DEFAULT' }, id: 'x' } },
+      { body: { id: 'x' } },
+    ]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn, graphVersion: 'v23.0' });
+    await meta.updateCallingSettings(ctx, {
+      calling: { status: 'ENABLED', sip: { status: 'DISABLED' } },
+    });
+    expect(f.calls[0]).toMatchObject({
+      url: `${base}/settings`,
+      method: 'POST',
+      headers: { authorization: 'Bearer EAAG-test-token' },
+      body: { calling: { status: 'ENABLED', sip: { status: 'DISABLED' } } },
+    });
+    expect(await meta.getCallingSettings(ctx)).toEqual({
+      status: 'ENABLED',
+      call_icon_visibility: 'DEFAULT',
+    });
+    expect(f.calls[1]).toMatchObject({ url: `${base}/settings?fields=calling`, method: 'GET' });
+    expect(await meta.getCallingSettings(ctx)).toBeNull();
+  });
+
+  it('checks call permission for a customer', async () => {
+    const f = fakeFetch([
+      {
+        body: {
+          messaging_product: 'whatsapp',
+          permission: { status: 'temporary', expiration_time: 4102444800 },
+          actions: [
+            {
+              action_name: 'send_call_permission_request',
+              can_perform_action: true,
+              limits: [{ time_period: 'PT24H', max_allowed: 1, current_usage: 0 }],
+            },
+            {
+              action_name: 'start_call',
+              can_perform_action: false,
+              limits: [
+                {
+                  time_period: 'PT24H',
+                  max_allowed: 100,
+                  current_usage: 100,
+                  limit_expiration_time: 4102444000,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn, graphVersion: 'v23.0' });
+    expect(await meta.getCallPermission(ctx, '+919876543210')).toEqual({
+      status: 'temporary',
+      expiresAt: new Date(4102444800000),
+      canRequest: true,
+      canCall: false,
+      requestLimitResetsAt: null,
+      callLimitResetsAt: new Date(4102444000000),
+    });
+    expect(f.calls[0]!.url).toBe(`${base}/call_permissions?user_wa_id=919876543210`);
+    await expect(meta.getCallPermission(ctx, 'not a phone')).rejects.toMatchObject({
+      kind: 'invalid_recipient',
+    });
+  });
+
+  it('reads permission shapes defensively', () => {
+    const now = new Date('2026-12-26T00:00:00Z');
+    expect(parseCallPermissions({}, now)).toEqual({
+      status: 'no_permission',
+      expiresAt: null,
+      canRequest: true,
+      canCall: false,
+      requestLimitResetsAt: null,
+      callLimitResetsAt: null,
+    });
+    expect(parseCallPermissions({ permission: { status: 'PERMANENT' } }, now)).toMatchObject({
+      status: 'permanent',
+      canRequest: false,
+      canCall: true,
+    });
+    // An expired temporary permission is no permission (Meta sends no webhook when it ends).
+    expect(
+      parseCallPermissions({ permission: { status: 'temporary', expiration: 1700000000 } }, now),
+    ).toMatchObject({ status: 'no_permission', expiresAt: null, canCall: false });
+  });
+
+  it('answers, declines and hangs up calls', async () => {
+    const f = fakeFetch([
+      { body: { messaging_product: 'whatsapp', success: true } },
+      { body: { messaging_product: 'whatsapp', success: true } },
+      { body: { messaging_product: 'whatsapp', success: true } },
+    ]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn, graphVersion: 'v23.0' });
+    await meta.callAction(ctx, { callId: 'wacid.ABC', action: 'accept', sdp: 'v=0\r\n' });
+    await meta.callAction(ctx, { callId: 'wacid.ABC', action: 'reject' });
+    await meta.callAction(ctx, { callId: 'wacid.ABC', action: 'terminate' });
+    expect(f.calls.map((c) => [c.method, c.url, c.body])).toEqual([
+      [
+        'POST',
+        `${base}/calls`,
+        {
+          messaging_product: 'whatsapp',
+          call_id: 'wacid.ABC',
+          action: 'accept',
+          session: { sdp_type: 'answer', sdp: 'v=0\r\n' },
+        },
+      ],
+      [
+        'POST',
+        `${base}/calls`,
+        { messaging_product: 'whatsapp', call_id: 'wacid.ABC', action: 'reject' },
+      ],
+      [
+        'POST',
+        `${base}/calls`,
+        { messaging_product: 'whatsapp', call_id: 'wacid.ABC', action: 'terminate' },
+      ],
+    ]);
+    await expect(
+      meta.callAction(ctx, { callId: 'wacid.ABC', action: 'pre_accept' }),
+    ).rejects.toMatchObject({ kind: 'bad_request', providerCode: 'missing_sdp' });
+  });
+
+  it('places a call and keeps Meta calling error codes', async () => {
+    const f = fakeFetch([
+      { body: { messaging_product: 'whatsapp', calls: [{ id: 'wacid.OUT' }] } },
+      {
+        status: 401,
+        body: { error: { code: 138006, message: 'No approved call permission' } },
+      },
+    ]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn, graphVersion: 'v23.0' });
+    expect(
+      await meta.startCall(ctx, { to: '+919876543210', sdp: 'v=0\r\n', opaque: 'call-1' }),
+    ).toEqual({ callId: 'wacid.OUT' });
+    expect(f.calls[0]).toMatchObject({
+      url: `${base}/calls`,
+      method: 'POST',
+      body: {
+        messaging_product: 'whatsapp',
+        to: '919876543210',
+        action: 'connect',
+        session: { sdp_type: 'offer', sdp: 'v=0\r\n' },
+        biz_opaque_callback_data: 'call-1',
+      },
+    });
+    const err = await meta
+      .startCall(ctx, { to: '+919876543210', sdp: 'v=0\r\n' })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect(err).toMatchObject({ kind: 'not_opted_in', providerCode: '138006', retryable: false });
   });
 });

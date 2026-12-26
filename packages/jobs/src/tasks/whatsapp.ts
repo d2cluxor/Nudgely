@@ -9,6 +9,8 @@ import {
   processWhatsAppEvents,
   recordChannelHealth,
   sendAccount,
+  sweepCalls,
+  workspacesWithLiveCalls,
   workspacesWithPendingWhatsApp,
 } from '@nudgely/db';
 import { defineTask, uuidPayload, type ScheduleDef } from '../task';
@@ -113,6 +115,31 @@ export const whatsappEventsSweep: ScheduleDef = {
   async run({ pool, enqueue }) {
     for (const workspaceId of await workspacesWithPendingWhatsApp(pool, 1000))
       enqueue(whatsappEventsProcess, { workspaceId });
+  },
+};
+
+/** WhatsApp calls (C8): apply call webhooks and mark calls nobody answered as missed (the missed-call playbook). */
+export const callsSweepTask = defineTask<{ workspaceId: string }>({
+  name: 'calls-sweep',
+  queue: 'commerce',
+  retries: 1,
+  concurrencyKey: (p) => `calls:${p.workspaceId}`,
+  idempotencyKey: (p) => `calls-sweep:${p.workspaceId}`,
+  parse: uuidPayload('workspaceId'),
+  async run(p, { pool, enqueue }) {
+    await sweepCalls(pool, p.workspaceId);
+    enqueue(journeysAdvance, { workspaceId: p.workspaceId });
+  },
+});
+
+export const callsSweep: ScheduleDef = {
+  name: 'calls-sweep',
+  cron: '* * * * *',
+  offsetMinutes: 0,
+  catchUpMinutes: 2,
+  async run({ pool, enqueue }) {
+    for (const workspaceId of await workspacesWithLiveCalls(pool, 1000))
+      enqueue(callsSweepTask, { workspaceId });
   },
 };
 

@@ -65,7 +65,7 @@ export async function saveChatMenu(pool: Pool, actor: Actor, input: unknown): Pr
 }
 
 /** Queue one service message (text or interactive). The worker sends it within a minute. */
-async function queueService(
+export async function queueService(
   db: Queryable,
   workspaceId: string,
   m: { contactId: string; to: string; channelAccountId: string; key: string; kind: string; text?: string; interactive?: InteractiveMessage },

@@ -100,6 +100,18 @@ export type InteractiveMessage =
       /** Meta's order_details parameters, built by orderDetailsParameters(). */
       parameters: Record<string, unknown>;
     }
+  /** Ask the customer to allow WhatsApp calls from us (body optional; no header or footer). */
+  | { kind: 'call_permission_request'; body: string }
+  /** A "Call on WhatsApp" button: the customer calls us (free for the business). */
+  | {
+      kind: 'voice_call';
+      body: string;
+      buttonText: string;
+      /** How long the button works, 1–43200 minutes (Meta's default when left out). */
+      ttlMinutes?: number;
+      /** Comes back with the call (cta_payload), e.g. to tell which message they called from. */
+      payload?: string;
+    }
   /** An update to the order card after payment (processing, shipped, ...). */
   | {
       kind: 'order_status';
@@ -108,6 +120,10 @@ export type InteractiveMessage =
       status: Exclude<OrderStatus, 'pending'>;
       description?: string;
     };
+
+/** voice_call button: how long it stays usable, in minutes. */
+export const VOICE_CALL_TTL_MAX = 43_200;
+const VOICE_CALL_PAYLOAD_MAX = 512;
 
 export interface ProductSection {
   title: string;
@@ -123,6 +139,24 @@ export function validateInteractive(m: InteractiveMessage): string[] {
   const len = (v: string | undefined) => (v ?? '').trim().length;
   if (m.kind === 'product' || m.kind === 'product_list' || m.kind === 'catalog')
     return validateProductMessage(m, len);
+  if (m.kind === 'call_permission_request') {
+    if (len(m.body) > L.body) errs.push(`Keep the message under ${L.body} characters.`);
+    return errs;
+  }
+  if (m.kind === 'voice_call') {
+    if (!len(m.body)) errs.push('The message text is empty.');
+    if (len(m.body) > L.body) errs.push(`Keep the message under ${L.body} characters.`);
+    if (!len(m.buttonText) || len(m.buttonText) > L.buttonTitle)
+      errs.push(`The call button text must be 1–${L.buttonTitle} characters.`);
+    if (
+      m.ttlMinutes !== undefined &&
+      (!Number.isInteger(m.ttlMinutes) || m.ttlMinutes < 1 || m.ttlMinutes > VOICE_CALL_TTL_MAX)
+    )
+      errs.push(`The call button can work for 1 to ${VOICE_CALL_TTL_MAX} minutes (30 days).`);
+    if (m.payload !== undefined && m.payload.length > VOICE_CALL_PAYLOAD_MAX)
+      errs.push(`Keep the button data under ${VOICE_CALL_PAYLOAD_MAX} characters.`);
+    return errs;
+  }
   if (m.kind === 'order_details' || m.kind === 'order_status') {
     if (!len(m.body)) errs.push('The message text is empty.');
     if (len(m.body) > L.body) errs.push(`Keep the message under ${L.body} characters.`);
@@ -235,6 +269,25 @@ export function toMetaInteractive(m: InteractiveMessage): Record<string, unknown
   if (m.kind === 'order_details') return orderDetailsInteractive(m.body, m.parameters, m.footer);
   if (m.kind === 'order_status')
     return orderStatusInteractive(m.referenceId, m.status, m.body, m.description);
+  if (m.kind === 'call_permission_request')
+    return {
+      type: 'call_permission_request',
+      action: { name: 'call_permission_request' },
+      ...(m.body.trim() ? { body: text(m.body) } : {}),
+    };
+  if (m.kind === 'voice_call')
+    return {
+      type: 'voice_call',
+      body: text(m.body),
+      action: {
+        name: 'voice_call',
+        parameters: {
+          display_text: m.buttonText.trim(),
+          ...(m.ttlMinutes !== undefined ? { ttl_minutes: m.ttlMinutes } : {}),
+          ...(m.payload ? { payload: m.payload } : {}),
+        },
+      },
+    };
   const header = 'header' in m ? m.header?.trim() : undefined;
   const common = {
     ...(header ? { header: { type: 'text', text: header } } : {}),
@@ -348,6 +401,9 @@ export function interactivePreview(m: InteractiveMessage): string {
     return `🧾 Payment request ${formatPaise(m.totalPaise)} (${m.itemCount} ${m.itemCount === 1 ? 'item' : 'items'})\n${m.body.trim()}\n[Review and pay]`;
   if (m.kind === 'order_status')
     return `📦 Order update: ${orderStatusLabel(m.status)}\n${m.body.trim()}`;
+  if (m.kind === 'call_permission_request')
+    return `📞 Call permission request${m.body.trim() ? `\n${m.body.trim()}` : ''}\n[Allow calls]`;
+  if (m.kind === 'voice_call') return `${m.body.trim()}\n[📞 ${m.buttonText.trim()}]`;
   return `${m.body.trim()}\n[${m.displayText}] ${m.url}`;
 }
 
@@ -446,6 +502,21 @@ export function parseInteractive(raw: unknown): InteractiveMessage | null {
       referenceId: s(o.referenceId),
       status: st as Exclude<OrderStatus, 'pending'>,
       ...(desc ? { description: desc } : {}),
+    };
+  }
+  if (o.kind === 'call_permission_request')
+    return { kind: 'call_permission_request', body: s(o.body) };
+  if (o.kind === 'voice_call') {
+    const ttl = Number(o.ttlMinutes);
+    const payload = opt(o.payload);
+    return {
+      kind: 'voice_call',
+      body: s(o.body),
+      buttonText: s(o.buttonText),
+      ...(o.ttlMinutes !== undefined && o.ttlMinutes !== null && Number.isFinite(ttl)
+        ? { ttlMinutes: ttl }
+        : {}),
+      ...(payload ? { payload } : {}),
     };
   }
   if (o.kind === 'catalog') {

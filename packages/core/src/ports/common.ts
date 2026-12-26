@@ -123,6 +123,57 @@ export type NormalizedEvent =
       transaction?: PaymentTransaction;
       occurredAt: Date;
     }
+  /** A WhatsApp call started (connect, with Meta's SDP) or ended (terminate). */
+  | {
+      kind: 'call_event';
+      phoneNumberId: string;
+      /** Meta's call id (wacid.…). */
+      callId: string;
+      event: 'connect' | 'terminate';
+      direction: 'inbound' | 'outbound';
+      /** E.164 when Meta sends a phone number, else the business-scoped user id, else ''. */
+      from: string;
+      to: string;
+      contactName: string | null;
+      sdpType: 'offer' | 'answer' | null;
+      sdp: string | null;
+      /** terminate only, lower case. */
+      status: 'completed' | 'failed' | null;
+      /** Only when the call was picked up. */
+      startedAt: Date | null;
+      endedAt: Date | null;
+      durationSeconds: number | null;
+      errorCode: number | null;
+      errorMessage: string | null;
+      /** voice_call button payload (or wa.me/call deep-link payload). */
+      ctaPayload: string | null;
+      bizOpaque: string | null;
+      at: Date;
+    }
+  /** Progress of a call we placed: the customer's phone is ringing, or they picked up / declined. */
+  | {
+      kind: 'call_status';
+      phoneNumberId: string;
+      callId: string;
+      status: 'ringing' | 'accepted' | 'rejected';
+      recipient: string | null;
+      bizOpaque: string | null;
+      at: Date;
+    }
+  /** The customer answered a call permission request (or Meta granted / revoked one itself). */
+  | {
+      kind: 'call_permission_reply';
+      phoneNumberId: string;
+      /** E.164, or the business-scoped user id when Meta sends no phone. */
+      from: string;
+      messageId: string;
+      contactName: string | null;
+      response: 'accept' | 'reject';
+      permanent: boolean;
+      expiresAt: Date | null;
+      source: 'user_action' | 'automatic';
+      at: Date;
+    }
   | { kind: 'template_status'; externalTemplateId: string; status: string; reason?: string }
   /** A Flow changed status (published, blocked, throttled...) or raised an endpoint alert. */
   | {

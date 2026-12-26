@@ -138,6 +138,7 @@ export const TRIGGER_LABELS: Record<string, string> = {
   cod_high_risk: 'COD order with high RTO risk',
   address_check_needed: 'COD order with an incomplete address',
   order_due: 'Their predicted next order date arrived',
+  call_missed: 'They called on WhatsApp and nobody answered',
 };
 
 /** Domain event type (outbox) → journey trigger type. */
@@ -176,6 +177,8 @@ export const EVENT_TRIGGERS: Record<string, string> = {
   // COD risk (C7), raised when a new COD order syncs.
   'order.cod_high_risk': 'cod_high_risk',
   'order.address_check_needed': 'address_check_needed',
+  // WhatsApp calling (C8): a customer call nobody answered (or the team declined).
+  'call.missed': 'call_missed',
 };
 
 /**

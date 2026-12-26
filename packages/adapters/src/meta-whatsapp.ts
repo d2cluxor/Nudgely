@@ -17,6 +17,8 @@ import {
 import {
   ProviderError,
   type AdapterContext,
+  type CallAction,
+  type CallPermissionState,
   type FlowInfo,
   type FlowValidationError,
   type NormalizedEvent,
@@ -800,6 +802,70 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
     return parsePaymentLookup(r);
   }
 
+  // -- calling (WhatsApp Business Calling) -----------------------------------------------------
+  // https://developers.facebook.com/documentation/business-messaging/whatsapp/calling
+
+  async updateCallingSettings(
+    ctx: AdapterContext,
+    body: { calling: Record<string, unknown> },
+  ): Promise<void> {
+    await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/settings`, { calling: body.calling });
+  }
+
+  async getCallingSettings(ctx: AdapterContext): Promise<Record<string, unknown> | null> {
+    const r = await this.#call(ctx, 'GET', `/${this.#phone(ctx)}/settings?fields=calling`);
+    const c = r.calling;
+    return c && typeof c === 'object' && !Array.isArray(c) ? (c as Json) : null;
+  }
+
+  async getCallPermission(ctx: AdapterContext, userWaId: string): Promise<CallPermissionState> {
+    const digits = userWaId.trim().replace(/^\+/, '');
+    const q = /^[1-9]\d{7,14}$/.test(digits)
+      ? `user_wa_id=${digits}`
+      : /^[A-Za-z0-9._:-]{4,128}$/.test(userWaId.trim())
+        ? `recipient=${encodeURIComponent(userWaId.trim())}`
+        : null;
+    if (!q) throw new ProviderError('invalid_recipient', false, 'bad_user_wa_id');
+    const r = await this.#call(ctx, 'GET', `/${this.#phone(ctx)}/call_permissions?${q}`);
+    return parseCallPermissions(r);
+  }
+
+  async callAction(
+    ctx: AdapterContext,
+    input: { callId: string; action: CallAction; sdp?: string },
+  ): Promise<void> {
+    if (!input.callId || input.callId.length > 200)
+      throw new ProviderError('bad_request', false, 'bad_call_id');
+    const needsSdp = input.action === 'pre_accept' || input.action === 'accept';
+    if (needsSdp && !input.sdp) throw new ProviderError('bad_request', false, 'missing_sdp');
+    await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/calls`, {
+      messaging_product: 'whatsapp',
+      call_id: input.callId,
+      action: input.action,
+      ...(needsSdp ? { session: { sdp_type: 'answer', sdp: input.sdp } } : {}),
+    });
+  }
+
+  async startCall(
+    ctx: AdapterContext,
+    input: { to: string; sdp: string; opaque?: string },
+  ): Promise<{ callId: string }> {
+    const to = input.to.trim().replace(/^\+/, '');
+    if (!/^[1-9]\d{7,14}$/.test(to)) throw new ProviderError('invalid_recipient', false, 'bad_to');
+    if (!input.sdp) throw new ProviderError('bad_request', false, 'missing_sdp');
+    const r = await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/calls`, {
+      messaging_product: 'whatsapp',
+      to,
+      action: 'connect',
+      session: { sdp_type: 'offer', sdp: input.sdp },
+      ...(input.opaque ? { biz_opaque_callback_data: input.opaque.slice(0, 512) } : {}),
+    });
+    const first = Array.isArray(r.calls) ? (r.calls[0] as Json | undefined) : undefined;
+    const callId = typeof first?.id === 'string' && first.id ? first.id : null;
+    if (!callId) throw new ProviderError('unknown', false, 'no_call_id');
+    return { callId };
+  }
+
   // -- webhooks (signature is verified in ingress) ------------------------------------------
 
   verifyWebhook(): boolean {
@@ -818,6 +884,56 @@ function firstMessageId(r: Json): string {
     string | undefined;
   if (!id) throw new ProviderError('unknown', false, 'no_message_id');
   return id;
+}
+
+/**
+ * GET /{phone-number-id}/call_permissions → our state. Meta's docs name the expiry both
+ * `expiration_time` and `expiration`; the action list says what we may do right now.
+ */
+export function parseCallPermissions(r: Json, now: Date = new Date()): CallPermissionState {
+  const o = (v: unknown): Json | null =>
+    v && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : null;
+  const ts = (v: unknown): Date | null => {
+    const n = typeof v === 'number' || typeof v === 'string' ? Number(v) : NaN;
+    return Number.isFinite(n) && n > 0 ? new Date(n * 1000) : null;
+  };
+  const p = o(r.permission);
+  const raw = typeof p?.status === 'string' ? p.status.toLowerCase() : '';
+  let status: CallPermissionState['status'] =
+    raw === 'temporary' || raw === 'permanent' ? raw : 'no_permission';
+  let expiresAt = status === 'temporary' ? ts(p?.expiration_time ?? p?.expiration) : null;
+  if (expiresAt && expiresAt.getTime() <= now.getTime()) {
+    status = 'no_permission';
+    expiresAt = null;
+  }
+  const actions = Array.isArray(r.actions) ? r.actions.map(o) : [];
+  const action = (name: string) => actions.find((a) => a?.action_name === name) ?? null;
+  /** When the limit that is used up resets (the latest one, if several are full). */
+  const resetsAt = (a: Json | null): Date | null => {
+    const limits = Array.isArray(a?.limits) ? a.limits.map(o) : [];
+    let best: Date | null = null;
+    for (const l of limits) {
+      const at = ts(l?.limit_expiration_time);
+      const full =
+        typeof l?.max_allowed === 'number' &&
+        typeof l?.current_usage === 'number' &&
+        l.current_usage >= l.max_allowed;
+      if (at && (full || a?.can_perform_action === false) && (!best || at > best)) best = at;
+    }
+    return best;
+  };
+  const req = action('send_call_permission_request');
+  const call = action('start_call');
+  const can = (a: Json | null, fallback: boolean) =>
+    typeof a?.can_perform_action === 'boolean' ? a.can_perform_action : fallback;
+  return {
+    status,
+    expiresAt,
+    canRequest: can(req, status !== 'permanent'),
+    canCall: can(call, status !== 'no_permission') && status !== 'no_permission',
+    requestLimitResetsAt: can(req, true) ? null : resetsAt(req),
+    callLimitResetsAt: can(call, true) ? null : resetsAt(call),
+  };
 }
 
 /** Meta's validation_errors array, kept short and readable. */

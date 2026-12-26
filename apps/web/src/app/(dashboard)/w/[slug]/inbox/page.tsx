@@ -10,6 +10,7 @@ import {
   List,
   MessageCircleMore,
   MousePointerClick,
+  Phone,
   Search,
   ShieldCheck,
   Sparkles,
@@ -19,8 +20,11 @@ import {
   Users,
 } from 'lucide-react';
 import { HELPDESK_INFO, can, type KeywordAction } from '@nudgely/core';
+import { whatsAppProviderFor } from '@nudgely/adapters';
 import {
   CONVERSATION_FILTERS,
+  contactCallAccess,
+  contactCalls,
   activeHelpdesk,
   contactTickets,
   contactTimeline,
@@ -86,6 +90,10 @@ import {
 } from '@/app/pay-actions';
 import { payView } from '@/lib/pay-view';
 import { TopBar } from '@/components/top-bar';
+import { requestCallPermissionAction } from '@/app/call-actions';
+import { CallControls } from '@/components/call-controls';
+import { ContactCalls } from '@/components/call-history';
+import { credentialVault } from '@/lib/keys';
 import { Avatar, listTime, Ticks, WaConversation, WaHeader, WaNote } from '@/components/wa-chat';
 import { WaComposer } from '@/components/wa-composer';
 import { appPool } from '@/lib/db';
@@ -301,6 +309,24 @@ export default async function InboxPage({
         ])
       : [null, []];
   const openPay = q.pay === '1';
+  // WhatsApp calling: who may be called, and this customer's recent calls. Never break the inbox.
+  const [callAccess, calls] =
+    selected && window?.channel !== 'instagram'
+      ? await Promise.all([
+          can(membership.role, 'inbox.reply')
+            ? contactCallAccess(
+                pool,
+                credentialVault(),
+                actor,
+                selected,
+                whatsAppProviderFor,
+              ).catch(() => null)
+            : Promise.resolve(null),
+          can(membership.role, 'inbox.reply')
+            ? contactCalls(pool, actor, selected, 20).catch(() => [])
+            : Promise.resolve([]),
+        ])
+      : [null, []];
   const builtIn = keywords.filter((k) => k.builtIn);
   const custom = keywords.filter((k) => !k.builtIn);
   const qs = (extra: Record<string, string | null>) => {
@@ -380,6 +406,17 @@ export default async function InboxPage({
                   </span>
                 </RunButton>
               ) : null}
+              {canReply ? (
+                <Link
+                  href={`/w/${slug}/inbox/calls`}
+                  className="grid size-9 place-items-center rounded-full text-fg-muted hover:bg-wa-selected"
+                  data-testid="inbox-calls-link"
+                  title="Calls"
+                >
+                  <Phone aria-hidden className="size-4" />
+                  <span className="sr-only">Calls</span>
+                </Link>
+              ) : null}
             </div>
             <form action={`/w/${slug}/inbox`} className="px-3 pt-2">
               {filter !== 'all' ? <input type="hidden" name="filter" value={filter} /> : null}
@@ -456,6 +493,21 @@ export default async function InboxPage({
                   }
                   right={
                     <span className="flex items-center gap-2 max-sm:w-full max-sm:overflow-x-auto max-sm:pb-0.5 sm:flex-wrap sm:justify-end">
+                      {callAccess ? (
+                        <CallControls
+                          key={selected}
+                          slug={slug}
+                          contactId={selected}
+                          name={
+                            contactName === 'Customer' && chatState?.name
+                              ? chatState.name
+                              : contactName
+                          }
+                          access={callAccess}
+                          canSetup={can(membership.role, 'channels.manage')}
+                          request={requestCallPermissionAction.bind(null, slug, selected)}
+                        />
+                      ) : null}
                       {canReply ? (
                         <AssignSelect
                           key={`${selected}:${chatState?.assignee?.userId ?? ''}`}
@@ -524,6 +576,7 @@ export default async function InboxPage({
                     </span>
                   }
                 />
+                <ContactCalls calls={calls} logHref={`/w/${slug}/inbox/calls`} />
                 {(canReply && helpdesk) || tickets.length ? (
                   <TicketStrip
                     key={selected}

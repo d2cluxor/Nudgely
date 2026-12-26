@@ -53,13 +53,18 @@ export function routeMetaWebhook(payload: unknown): MetaRouteSlice[] {
               externalAccountId: phoneNumberId,
               dedupeKey: `msg:${id}`,
               topic: 'messages',
-              slice: { type: 'message', message: m, contacts },
+              slice: { type: 'message', message: m, contacts, phoneNumberId },
             });
         }
         for (const s of arr(value.statuses)) {
           const st = obj(s);
           const id = str(st?.id);
           const status = str(st?.status);
+          if (id && status && st?.type === 'call') {
+            // A call status that came on the messages field: treat it like the calls field.
+            out.push(callStatusSlice(phoneNumberId, id, status, s));
+            continue;
+          }
           if (id && status)
             out.push({
               externalAccountId: phoneNumberId,
@@ -67,6 +72,36 @@ export function routeMetaWebhook(payload: unknown): MetaRouteSlice[] {
               topic: 'statuses',
               slice: { type: 'status', status: s },
             });
+        }
+      } else if (field === 'calls') {
+        // WhatsApp calling: connect / terminate events, and statuses of calls we placed.
+        const metadata = obj(value.metadata);
+        const phoneNumberId = str(metadata?.phone_number_id);
+        if (!phoneNumberId) continue;
+        const contacts = arr(value.contacts);
+        const errors = arr(value.errors);
+        for (const c of arr(value.calls)) {
+          const call = obj(c);
+          const id = str(call?.id);
+          const event = str(call?.event)?.toLowerCase();
+          if (!id || !event) continue;
+          const sdpType = event === 'connect' ? str(obj(call?.session)?.sdp_type) : undefined;
+          out.push({
+            externalAccountId: phoneNumberId,
+            dedupeKey: `call:${id}:${event}${sdpType ? `:${sdpType.toLowerCase()}` : ''}`.slice(
+              0,
+              200,
+            ),
+            topic: 'calls',
+            slice: { type: 'call', call: c, contacts, metadata, errors },
+          });
+        }
+        for (const st of arr(value.statuses)) {
+          const o = obj(st);
+          const id = str(o?.id);
+          const status = str(o?.status);
+          if (id && status && (o?.type === undefined || o.type === 'call'))
+            out.push(callStatusSlice(phoneNumberId, id, status, st));
         }
       } else if (field === 'smb_message_echoes') {
         // Coexistence: a message the brand typed in the WhatsApp Business app.
@@ -161,6 +196,20 @@ export function routeMetaWebhook(payload: unknown): MetaRouteSlice[] {
   return out;
 }
 
+function callStatusSlice(
+  phoneNumberId: string,
+  id: string,
+  status: string,
+  raw: unknown,
+): MetaRouteSlice {
+  return {
+    externalAccountId: phoneNumberId,
+    dedupeKey: `callstatus:${id}:${status.toLowerCase()}`.slice(0, 200),
+    topic: 'calls',
+    slice: { type: 'call_status', status: raw, phoneNumberId },
+  };
+}
+
 /** "919876543210" → "+919876543210". */
 export function metaPhoneToE164(waId: string | undefined): string | null {
   if (!waId) return null;
@@ -240,12 +289,12 @@ export function parseMetaSlice(slice: unknown): NormalizedEvent[] {
     if (!m || !id || (!from && !bsuid)) return [];
     const kind = str(m.type) ?? 'other';
     const context = str(obj(m.context)?.id);
-    // The profile name is whatever the customer typed: drop control characters, keep it short.
-    const profileName = Array.from(str(obj(contact?.profile)?.name) ?? '')
-      .filter((ch) => ch.charCodeAt(0) > 31 && ch.charCodeAt(0) !== 127)
-      .join('')
-      .trim()
-      .slice(0, 60);
+    const profileName = cleanProfileName(contact);
+    const interactive = obj(m.interactive);
+    if (kind === 'interactive' && interactive?.type === 'call_permission_reply') {
+      const reply = parseCallPermissionReply(m, interactive, s.phoneNumberId, from ?? bsuid!);
+      return reply ? [{ ...reply, contactName: profileName || null }] : [];
+    }
     const base = {
       kind: 'inbound_message' as const,
       providerMessageId: id,
@@ -329,6 +378,26 @@ export function parseMetaSlice(slice: unknown): NormalizedEvent[] {
     }
     return [{ ...base, type: 'other' }];
   }
+  if (s.type === 'call') return parseCallEvent(s);
+  if (s.type === 'call_status') {
+    const st = obj(s.status);
+    const callId = str(st?.id);
+    const status = str(st?.status)?.toLowerCase();
+    if (!callId || (status !== 'ringing' && status !== 'accepted' && status !== 'rejected'))
+      return [];
+    const rawRecipient = str(st?.recipient_id);
+    return [
+      {
+        kind: 'call_status',
+        phoneNumberId: str(s.phoneNumberId) ?? '',
+        callId,
+        status,
+        recipient: metaPhoneToE164(rawRecipient) ?? cleanBsuid(str(st?.recipient_user_id)) ?? null,
+        bizOpaque: clip(str(st?.biz_opaque_callback_data), 512) ?? null,
+        at: tsToDate(st?.timestamp),
+      },
+    ];
+  }
   if (s.type === 'flows') {
     const v = obj(s.value);
     const id = v?.flow_id;
@@ -390,6 +459,119 @@ export function parseMetaSlice(slice: unknown): NormalizedEvent[] {
     return [{ kind: 'template_category', externalTemplateId: String(id), category: cat }];
   }
   return [];
+}
+
+/** The profile name is whatever the customer typed: drop control characters, keep it short. */
+function cleanProfileName(contact: Obj | null): string {
+  return Array.from(str(obj(contact?.profile)?.name) ?? '')
+    .filter((ch) => ch.charCodeAt(0) > 31 && ch.charCodeAt(0) !== 127)
+    .join('')
+    .trim()
+    .slice(0, 60);
+}
+
+/** A unix-seconds field (string or number) → Date; null when missing or not a time. */
+const tsOrNull = (v: unknown): Date | null => {
+  const n = typeof v === 'number' || typeof v === 'string' ? Number(v) : NaN;
+  return Number.isFinite(n) && n > 0 ? new Date(n * 1000) : null;
+};
+
+const MAX_CALL_SDP = 16_000;
+
+/** One entry of value.calls[] → call_event (connect or terminate); other events give []. */
+function parseCallEvent(s: Obj): NormalizedEvent[] {
+  const c = obj(s.call);
+  const callId = str(c?.id);
+  const event = str(c?.event)?.toLowerCase();
+  if (!c || !callId || callId.length > 200 || (event !== 'connect' && event !== 'terminate'))
+    return [];
+  const session = obj(c.session);
+  const rawSdpType = str(session?.sdp_type)?.toLowerCase();
+  const sdpType = rawSdpType === 'offer' || rawSdpType === 'answer' ? rawSdpType : null;
+  const rawDir = str(c.direction)?.toUpperCase();
+  const direction: 'inbound' | 'outbound' =
+    rawDir === 'BUSINESS_INITIATED'
+      ? 'outbound'
+      : rawDir === 'USER_INITIATED'
+        ? 'inbound'
+        : sdpType === 'answer'
+          ? 'outbound'
+          : 'inbound';
+  // Meta's sdp is in session; connection.webrtc.sdp is the legacy copy (used only as a fallback).
+  const rawSdp =
+    str(session?.sdp) ??
+    (event === 'connect' ? str(obj(obj(c.connection)?.webrtc)?.sdp) : undefined);
+  const sdp = rawSdp && rawSdp.length <= MAX_CALL_SDP ? rawSdp : null;
+  // Status casing varies in Meta's docs (COMPLETED, Completed, or even a one-item list).
+  const statusRaw = Array.isArray(c.status) ? c.status[0] : c.status;
+  const st = typeof statusRaw === 'string' ? statusRaw.trim().toLowerCase() : '';
+  const status = event === 'terminate' && (st === 'completed' || st === 'failed') ? st : null;
+  const duration =
+    typeof c.duration === 'number' || typeof c.duration === 'string' ? Number(c.duration) : NaN;
+  const err = obj(arr(c.errors)[0]) ?? obj(arr(s.errors)[0]);
+  const errCode = err ? Number(err.code) : NaN;
+  const errMessage =
+    str(obj(err?.error_data)?.details) ?? str(err?.message) ?? str(err?.title) ?? null;
+  const party = (phone: unknown, userId: unknown) =>
+    metaPhoneToE164(str(phone)) ?? cleanBsuid(str(userId)) ?? '';
+  const contact = obj(arr(s.contacts)[0]);
+  const name = cleanProfileName(contact);
+  const metadata = obj(s.metadata);
+  return [
+    {
+      kind: 'call_event',
+      phoneNumberId: str(metadata?.phone_number_id) ?? '',
+      callId,
+      event,
+      direction,
+      from: party(
+        c.from,
+        c.from_user_id ?? (direction === 'inbound' ? contact?.user_id : undefined),
+      ),
+      to: party(c.to, c.to_user_id ?? (direction === 'outbound' ? contact?.user_id : undefined)),
+      contactName: name || null,
+      sdpType: sdp ? sdpType : null,
+      sdp: sdpType ? sdp : null,
+      status,
+      startedAt: tsOrNull(c.start_time),
+      endedAt: tsOrNull(c.end_time),
+      durationSeconds: Number.isFinite(duration) && duration >= 0 ? Math.round(duration) : null,
+      errorCode: Number.isInteger(errCode) ? errCode : null,
+      errorMessage: errMessage ? errMessage.slice(0, 500) : null,
+      ctaPayload: clip(str(c.cta_payload) ?? str(c.deeplink_payload), 512) ?? null,
+      bizOpaque: clip(str(c.biz_opaque_callback_data), 512) ?? null,
+      at: tsToDate(c.timestamp),
+    },
+  ];
+}
+
+/** interactive.call_permission_reply on the messages field. contactName is filled by the caller. */
+function parseCallPermissionReply(
+  m: Obj,
+  interactive: Obj,
+  phoneNumberId: unknown,
+  from: string,
+): Extract<NormalizedEvent, { kind: 'call_permission_reply' }> | null {
+  const r = obj(interactive.call_permission_reply);
+  const response = str(r?.response)?.toLowerCase();
+  if (response !== 'accept' && response !== 'reject') return null;
+  const permanent =
+    response === 'accept' && (r?.is_permanent === true || r?.is_permanent === 'true');
+  return {
+    kind: 'call_permission_reply',
+    phoneNumberId: str(phoneNumberId) ?? '',
+    from,
+    messageId: str(m.id) ?? '',
+    contactName: null,
+    response,
+    permanent,
+    expiresAt:
+      response === 'accept' && !permanent
+        ? tsOrNull(r?.expiration_timestamp ?? r?.expiration_time ?? r?.expiration)
+        : null,
+    source: str(r?.response_source)?.toLowerCase() === 'automatic' ? 'automatic' : 'user_action',
+    at: tsToDate(m.timestamp),
+  };
 }
 
 /** Template status from Meta → our template status. */
@@ -454,6 +636,30 @@ export function metaErrorKind(
     case 1:
     case 2:
       return { kind: 'provider_unavailable', retryable: true };
+    // Calling (1380xx). Meta sends some with HTTP 401, which must not look like an expired token.
+    case 138006:
+      return { kind: 'not_opted_in', retryable: false };
+    case 138001:
+      return { kind: 'invalid_recipient', retryable: false };
+    case 138002:
+    case 138005:
+    case 138009:
+    case 138012:
+    case 138037:
+      return { kind: 'rate_limited', retryable: false };
+    case 138014:
+      return { kind: 'quality_paused', retryable: false };
+    case 138004:
+    case 138007:
+      return { kind: 'provider_unavailable', retryable: false };
+    case 138000:
+    case 138003:
+    case 138013:
+    case 138015:
+    case 138017:
+    case 138018:
+    case 138039:
+      return { kind: 'bad_request', retryable: false };
     // 139000–139004 are Flows: blocked by integrity, publish failed, invalid status, not found.
     case 100:
     case 131008:

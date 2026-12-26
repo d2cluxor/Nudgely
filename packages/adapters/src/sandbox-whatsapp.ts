@@ -20,6 +20,8 @@ const SANDBOX_PRODUCTS: CatalogProduct[] = [
 import {
   ProviderError,
   type AdapterContext,
+  type CallAction,
+  type CallPermissionState,
   type FlowInfo,
   type FlowValidationError,
   type NormalizedEvent,
@@ -113,7 +115,16 @@ export class SandboxWhatsAppProvider implements WhatsAppProvider {
     }
     if (msg.body.type === 'interactive') {
       const t = (msg.body.payload as { type?: unknown } | null)?.type;
-      const ok = ['button', 'list', 'cta_url', 'flow', 'order_details', 'order_status'];
+      const ok = [
+        'button',
+        'list',
+        'cta_url',
+        'flow',
+        'order_details',
+        'order_status',
+        'call_permission_request',
+        'voice_call',
+      ];
       if (typeof t !== 'string' || !ok.includes(t))
         throw new ProviderError('bad_request', false, 'interactive_type');
     }
@@ -194,6 +205,51 @@ export class SandboxWhatsAppProvider implements WhatsAppProvider {
     return null;
   }
 
+  // Calling: the test number accepts everything; the database simulates the customer's side
+  // (Inbox → Test phone), including permission replies, so getCallPermission never grants.
+  readonly #callingSettings = new Map<string, Record<string, unknown>>();
+  async updateCallingSettings(
+    ctx: AdapterContext,
+    body: { calling: Record<string, unknown> },
+  ): Promise<void> {
+    if (!body?.calling || typeof body.calling !== 'object')
+      throw new ProviderError('bad_request', false, '100');
+    this.#callingSettings.set(ctx.channelAccountId, body.calling);
+  }
+  async getCallingSettings(ctx: AdapterContext): Promise<Record<string, unknown> | null> {
+    return this.#callingSettings.get(ctx.channelAccountId) ?? null;
+  }
+  async getCallPermission(_ctx: AdapterContext, userWaId: string): Promise<CallPermissionState> {
+    const bad = sandboxBadRecipient(userWaId);
+    return {
+      status: 'no_permission',
+      expiresAt: null,
+      canRequest: !bad,
+      canCall: false,
+      requestLimitResetsAt: null,
+      callLimitResetsAt: null,
+    };
+  }
+  async callAction(
+    ctx: AdapterContext,
+    input: { callId: string; action: CallAction; sdp?: string },
+  ): Promise<void> {
+    if (ctx.signal?.aborted) throw new ProviderError('provider_unavailable', true, 'aborted');
+    if (!input.callId) throw new ProviderError('bad_request', false, 'bad_call_id');
+    if ((input.action === 'accept' || input.action === 'pre_accept') && !input.sdp)
+      throw new ProviderError('bad_request', false, 'missing_sdp');
+  }
+  async startCall(
+    ctx: AdapterContext,
+    input: { to: string; sdp: string; opaque?: string },
+  ): Promise<{ callId: string }> {
+    if (ctx.signal?.aborted) throw new ProviderError('provider_unavailable', true, 'aborted');
+    if (sandboxBadRecipient(input.to))
+      throw new ProviderError('invalid_recipient', false, '138001');
+    if (!input.sdp) throw new ProviderError('bad_request', false, 'missing_sdp');
+    return { callId: `sbxcall.${randomUUID()}` };
+  }
+
   verifyWebhook(): boolean {
     return false; // the sandbox never receives webhooks
   }
@@ -223,6 +279,11 @@ export class SandboxWhatsAppProvider implements WhatsAppProvider {
         ]
       : [delivered];
   }
+}
+
+/** Like sends: not an E.164 number, or one ending in 0000 (the "unreachable" test numbers). */
+function sandboxBadRecipient(to: string): boolean {
+  return !/^\+[1-9]\d{7,14}$/.test(to) || to.endsWith('0000');
 }
 
 /** The few checks the test number makes on Flow JSON (Meta checks far more). */

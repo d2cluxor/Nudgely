@@ -98,6 +98,7 @@ export const INSTALLABLE_PLAYBOOKS = [
   'cod_to_prepaid',
   'cod_high_risk_prepaid',
   'cod_address_check',
+  'missed_call_followup',
   'order_confirmation',
   'order_status_updates',
   'order_cancellation',
@@ -401,6 +402,10 @@ function installNotes(def: JourneyDefinition): string[] {
     notes.push(
       'Starts when Gorgias or Freshdesk tells us about a ticket for someone who is already a contact here (matched by the linked chat, then email, then phone). Connect your helpdesk in Settings → Integrations and add the webhook shown there.',
       def.trigger.type === 'ticket_resolved' ? 'Sent once per ticket, the first time it is resolved or closed. Replies come to your inbox.' : 'Tickets you create from the inbox are already in the chat, so they do not start this journey.',
+    );
+  if (def.trigger?.type === 'call_missed')
+    notes.push(
+      'Starts when a customer calls your WhatsApp number and nobody answers within about a minute, or the team declines the call. Turn calling on in Settings → Channels first. At most one message per customer a day.',
     );
   if (def.trigger?.type === 'address_check_needed')
     notes.push(
@@ -965,6 +970,14 @@ export function starterTemplates(linkBase: string): Record<string, TemplateDraft
         'body.3': { sample: '₹999', binding: 'order.total' },
         'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'link.tracked' },
       },
+    },
+    missed_call_followup: {
+      ...base,
+      name: 'missed_call_followup',
+      category: 'utility',
+      body: 'Hi {{1}}, sorry we missed your call. Reply here with how we can help and our team will get back to you, or call us again in a while. Thank you!',
+      buttons: [],
+      variables: { 'body.1': name },
     },
     cod_address_check: {
       ...base,
@@ -2053,6 +2066,8 @@ async function triggerContext(db: Queryable, ev: DomainEventRow): Promise<Record
   }
   // Loyalty webhooks: the values were read and checked when the webhook was processed.
   if (ev.aggregate_type === 'loyalty') return { loyalty: ev.payload };
+  // WhatsApp calling: a missed call (the contact comes from the event).
+  if (ev.aggregate_type === 'call') return { call: { id: ev.aggregate_id, missed: true } };
   // App integrations: a failed delivery attempt (Shiprocket NDR) with its order; a review (Judge.me).
   if (ev.aggregate_type === 'delivery') {
     const order = typeof ev.payload.order_id === 'string' ? await orderContext(db, ev.payload.order_id) : null;

@@ -22,6 +22,7 @@ import {
 } from '@nudgely/core';
 import { resendConfigured } from '@nudgely/adapters';
 import {
+  getCallingSetup,
   getEmailSettings,
   listCatalogLinks,
   listChannelAccounts,
@@ -43,6 +44,8 @@ import {
   setMarketingRouteAction,
   signupAbandonedAction,
 } from '@/app/channel-actions';
+import { saveCallingSettingsAction } from '@/app/call-actions';
+import { CallingSettingsCard } from '@/components/calling-settings';
 import { CatalogPanel } from '@/components/catalog-panel';
 import { EmbeddedSignup } from '@/components/embedded-signup';
 import { CheckChannelButton, ConnectWhatsAppForm, CopyField } from '@/components/channel-forms';
@@ -493,6 +496,7 @@ export default async function ChannelsPage({
     !accounts.some((a) => a.sandbox) &&
     realLive.length === 0;
   const hook = metaWebhookSetup();
+  const calling = live.length ? await getCallingSetup(appPool(), actor).catch(() => null) : null;
   const signup = embeddedSignupConfig();
 
   return (
@@ -605,6 +609,19 @@ export default async function ChannelsPage({
             ) : null}
           </div>
         </section>
+
+        {calling ? (
+          <CallingSettingsCard
+            setup={calling}
+            canManage={canManage}
+            save={saveCallingSettingsAction.bind(null, slug)}
+            testPhoneHref={
+              sandboxChannelEnabled() && calling.provider === 'sandbox'
+                ? `/w/${slug}/settings/channels/test-phone`
+                : null
+            }
+          />
+        ) : null}
 
         {canManage ? (
           <section

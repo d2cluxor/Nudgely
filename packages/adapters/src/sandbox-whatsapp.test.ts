@@ -125,3 +125,51 @@ describe('sandbox forms', () => {
     expect(sent.providerMessageId).toMatch(/^sbx\./);
   });
 });
+
+describe('sandbox WhatsApp calling', () => {
+  it('accepts settings and call actions, never grants permission itself', async () => {
+    const p = new SandboxWhatsAppProvider();
+    expect(await p.getCallingSettings(ctx)).toBeNull();
+    await p.updateCallingSettings(ctx, { calling: { status: 'ENABLED' } });
+    expect(await p.getCallingSettings(ctx)).toEqual({ status: 'ENABLED' });
+    expect(await p.getCallPermission(ctx, '+919876543210')).toEqual({
+      status: 'no_permission',
+      expiresAt: null,
+      canRequest: true,
+      canCall: false,
+      requestLimitResetsAt: null,
+      callLimitResetsAt: null,
+    });
+    expect((await p.getCallPermission(ctx, '+919800000000')).canRequest).toBe(false);
+    await p.callAction(ctx, { callId: 'sbxcall.1', action: 'accept', sdp: 'v=0' });
+    await p.callAction(ctx, { callId: 'sbxcall.1', action: 'terminate' });
+    await expect(
+      p.callAction(ctx, { callId: 'sbxcall.1', action: 'accept' }),
+    ).rejects.toBeInstanceOf(ProviderError);
+  });
+
+  it('starts calls, failing the unreachable test numbers', async () => {
+    const p = new SandboxWhatsAppProvider();
+    expect((await p.startCall(ctx, { to: '+919876543210', sdp: 'v=0' })).callId).toMatch(
+      /^sbxcall\./,
+    );
+    await expect(p.startCall(ctx, { to: '+919800000000', sdp: 'v=0' })).rejects.toMatchObject({
+      kind: 'invalid_recipient',
+      providerCode: '138001',
+    });
+  });
+
+  it('sends call permission requests and call buttons', async () => {
+    const p = new SandboxWhatsAppProvider();
+    for (const type of ['call_permission_request', 'voice_call'])
+      expect(
+        (
+          await p.sendSessionMessage(ctx, {
+            to: '+919876543210',
+            body: { type: 'interactive', payload: { type } },
+            clientReference: type,
+          })
+        ).providerMessageId,
+      ).toMatch(/^sbx\./);
+  });
+});

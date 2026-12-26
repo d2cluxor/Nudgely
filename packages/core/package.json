@@ -30,7 +30,8 @@
     "./ai": "./src/ai.ts",
     "./alerts": "./src/alerts.ts",
     "./campaign-plans": "./src/campaign-plans.ts",
-    "./flows": "./src/flows.ts"
+    "./flows": "./src/flows.ts",
+    "./calling": "./src/calling.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

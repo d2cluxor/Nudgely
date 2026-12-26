@@ -78,8 +78,8 @@ so nothing waits on paperwork.
 | C5  | Integrations: Shiprocket delivery issues, GoKwik/Shopflo, Judge.me, Gorgias/Freshdesk — ✅ Done             | S each |
 | C6  | Predicted lifetime value, churn risk and next order date — ✅ Done                                          | M      |
 | C7  | Address check and RTO risk score for COD orders — ✅ Done                                                   | M      |
-| C8  | WhatsApp calling in the inbox — **Next**                                                                    | L      |
-| C9  | AI marketing agent that drafts campaigns and journeys                                                       | M      |
+| C8  | WhatsApp calling in the inbox — ✅ Done                                                                     | L      |
+| C9  | AI marketing agent that drafts campaigns and journeys — **Next**                                            | M      |
 | C10 | Native phone apps; ISO 27001 / SOC 2                                                                        | L      |
 
 The older tables below stay for history: steps 6–10 and 13–18 are now inside phases A and B, and

@@ -4,6 +4,7 @@ import {
   PUSH_MAX_FAILURES,
   assertCan,
   assignedPushPayload,
+  callPushPayload,
   deviceLabel,
   isAllowedPushEndpoint,
   messagePushPayload,
@@ -259,7 +260,7 @@ type InboundRow = { id: string; contact_id: string; body: string | null; intent:
 /** Claims due events and works out who gets what. Runs in one short transaction. */
 async function claim(db: Queryable, workspaceId: string, limit: number): Promise<{ deliveries: Delivery[]; sum: PushWorkSummary }> {
   const sum: PushWorkSummary = { events: 0, notified: 0, sent: 0, failed: 0, removed: 0, skipped: 0, postponed: 0 };
-  const ev = await db.query<{ id: string; kind: 'message' | 'assigned'; contact_id: string; inbound_message_id: string | null; target_user_id: string | null; actor_user_id: string | null; ai_pending: boolean }>(
+  const ev = await db.query<{ id: string; kind: 'message' | 'assigned' | 'call'; contact_id: string; inbound_message_id: string | null; target_user_id: string | null; actor_user_id: string | null; ai_pending: boolean }>(
     `select id, kind, contact_id, inbound_message_id, target_user_id, actor_user_id, ai_pending from push_events
       where done_at is null and run_after <= now() order by created_at limit $1 for update skip locked`,
     [limit],
@@ -331,7 +332,23 @@ async function claim(db: Queryable, workspaceId: string, limit: number): Promise
     done.set(e.id, 'sent');
   }
 
-  // 2. Customer messages, one notification per chat.
+  // 2. Incoming calls: everyone available who can answer, right away (a call rings for under a minute).
+  for (const e of ev.rows.filter((x) => x.kind === 'call')) {
+    const ringing = await db.query(
+      `select 1 from calls where contact_id = $1 and direction = 'inbound' and status = 'ringing' and ringing_at > now() - interval '60 seconds' limit 1`,
+      [e.contact_id],
+    );
+    if (!ringing.rowCount || !contactName.has(e.contact_id)) {
+      done.set(e.id, 'gone');
+      continue;
+    }
+    const who = candidates.filter((c) => c.available || !c.prefs.onlyWhenAvailable).map((c) => c.userId).filter((u) => targetsOf.has(u));
+    for (const uid of who)
+      deliveries.push({ userId: uid, contactId: e.contact_id, targets: targetsOf.get(uid)!, payload: callPushPayload({ slug, brand, contactId: e.contact_id, contactName: contactName.get(e.contact_id) ?? null }) });
+    done.set(e.id, who.length ? 'sent' : 'nobody');
+  }
+
+  // 3. Customer messages, one notification per chat.
   const msgEvents = ev.rows.filter((x) => x.kind === 'message');
   const inboundIds = msgEvents.map((e) => e.inbound_message_id).filter((x): x is string => Boolean(x));
   const inbound = await db.query<InboundRow>(

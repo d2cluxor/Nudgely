@@ -162,6 +162,21 @@ export function assignedPushPayload(p: {
   };
 }
 
+/** A customer is calling the brand's WhatsApp number: open the inbox to answer. */
+export function callPushPayload(p: {
+  slug: string;
+  brand: string;
+  contactId: string;
+  contactName: string | null;
+}): PushPayload {
+  return {
+    title: `Incoming WhatsApp call · ${clip(p.brand, 30)}`,
+    body: `${clip(p.contactName || 'A customer', 40)} is calling. Open the inbox to answer.`,
+    url: `/w/${p.slug}/inbox?c=${p.contactId}`,
+    tag: `call-${p.contactId}`,
+  };
+}
+
 export function testPushPayload(slug: string, brand: string): PushPayload {
   return {
     title: `Notifications are on · ${clip(brand, 30)}`,

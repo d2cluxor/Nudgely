@@ -236,7 +236,11 @@ export async function contactTimeline(
                         ? ['💳 Review and pay']
                         : im.kind === 'order_status'
                           ? []
-                          : ['🛍️ View catalog'];
+                          : im.kind === 'call_permission_request'
+                            ? ['📞 Allow calls']
+                            : im.kind === 'voice_call'
+                              ? [`📞 ${im.buttonText}`]
+                              : ['🛍️ View catalog'];
         const session = !m.template;
         const problem =
           m.status === 'failed'

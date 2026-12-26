@@ -1,3 +1,4 @@
+import { applyCallWebhook } from './calls';
 import { COEXISTENCE_SYNC_HOURS, COEXISTENCE_THROUGHPUT_MPS, assertCan, metaTemplateStatus, parseMetaSlice, type WorkspaceRole } from '@nudgely/core';
 import type { CredentialVault } from './credentials';
 import { recordMessageStatus } from './campaigns';
@@ -277,7 +278,9 @@ export async function processWhatsAppEvents(pool: Pool, workspaceId: string, lim
   const sum: WhatsAppProcessSummary = { processed: 0, ignored: 0, failed: 0 };
   const events = await withWorkspace(pool, sys(workspaceId), (db) =>
     db.query<{ id: string; topic: string; external_account_id: string; payload: unknown; attempts: number }>(
-      `select id, topic, external_account_id, payload, attempts from inbound_events where ${PENDING} order by received_at, id limit $1`,
+      // Call webhooks are applied by the inbox's own poll within seconds; the worker takes what is left.
+      `select id, topic, external_account_id, payload, attempts from inbound_events where ${PENDING}
+          and not (topic = 'calls' and received_at > now() - interval '5 seconds') order by received_at, id limit $1`,
       [Math.min(Math.max(limit, 1), 1000)],
     ),
   );
@@ -317,6 +320,16 @@ export async function processWhatsAppEvents(pool: Pool, workspaceId: string, lim
             order: p.order ?? null,
             flowReply: p.flowReply ?? null,
           }, opts);
+        } else if (p.kind === 'call_event' || p.kind === 'call_status' || p.kind === 'call_permission_reply') {
+          const acc = await accountByPhoneNumberId(pool, workspaceId, ev.external_account_id);
+          const hit = await applyCallWebhook(pool, workspaceId, acc, p);
+          if (hit === 'retry') {
+            status = 'failed';
+            note = 'call not stored yet';
+          } else if (!hit && status === 'processed') {
+            status = 'ignored';
+            note = 'call not found';
+          }
         } else if (p.kind === 'template_status') {
           await withWorkspace(pool, sys(workspaceId), async (db) => {
             const t = await db.query<{ id: string }>(`select id from templates where external_template_id = $1`, [p.externalTemplateId]);
