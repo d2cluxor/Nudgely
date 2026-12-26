@@ -1,7 +1,9 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { can } from '@nudgely/core';
+import { EDITOR_TRIGGERS, TRIGGER_LABELS, can } from '@nudgely/core';
 import { listJourneys, listPlaybooks } from '@nudgely/db';
+import { createBlankJourneyAction } from '@/app/journey-editor-actions';
+import { BlankJourneyForm } from '@/components/journey-forms';
 import { JourneyStatusBadge } from '@/components/journey-status';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
@@ -106,6 +108,28 @@ export default async function JourneysPage({ params }: { params: Promise<{ slug:
                 ))}
               </tbody>
             </table>
+          </section>
+        ) : null}
+
+        {can(membership.role, 'journeys.write') ? (
+          <section
+            aria-labelledby="blank-title"
+            className="rounded-lg border border-border bg-surface p-5"
+          >
+            <h2 id="blank-title" className="font-semibold">
+              Build your own
+            </h2>
+            <p className="mt-1 text-sm text-fg-muted">
+              Start from an empty canvas: pick what starts the journey, then add messages, waits and
+              checks.
+            </p>
+            <BlankJourneyForm
+              action={createBlankJourneyAction.bind(null, slug)}
+              triggers={EDITOR_TRIGGERS.map((value) => ({
+                value,
+                label: TRIGGER_LABELS[value] ?? value,
+              }))}
+            />
           </section>
         ) : null}
 

@@ -56,7 +56,7 @@ describe('playbook definitions', () => {
     expect(nextNodeId(c2p, 'n_wait_pay', 'event')).toBe('n_mark_paid');
     c2p.edges = c2p.edges.filter((e) => !(e.from === 'n_wait_pay' && e.port === 'event'));
     expect(validateDefinition(c2p).map((p) => p.message)).toContain(
-      '"Wait for the payment" has no path for event.',
+      '"Wait for the payment" has no path for “Paid”.',
     );
   });
 

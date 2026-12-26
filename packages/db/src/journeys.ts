@@ -65,7 +65,7 @@ import { withRole, withWorkspace, type Pool, type Queryable } from './with-works
  */
 export class JourneyError extends Error {
   constructor(
-    public readonly code: 'invalid' | 'not_found' | 'exists' | 'blocked',
+    public readonly code: 'invalid' | 'not_found' | 'exists' | 'blocked' | 'conflict',
     message: string,
   ) {
     super(message);
@@ -123,7 +123,7 @@ const DEFAULT_SESSION_TEXT: Record<string, string> = {
     'Thanks! Please reply with your full new address and PIN code, and our team will update order {{context.order.name}}.',
 };
 
-async function audit(db: Queryable, actor: Actor, action: string, id: string, after: Record<string, unknown>) {
+export async function journeyAudit(db: Queryable, actor: Actor, action: string, id: string, after: Record<string, unknown>) {
   await db.query(
     `insert into audit_logs (workspace_id, actor_type, actor_id, actor_label, action, target_type, target_id, after)
      values ($1, 'user', $2, (select email::text from users where id = $2), $3, 'journeys', $4, $5)`,
@@ -453,7 +453,7 @@ function dropSteps(def: JourneyDefinition, drop: (n: JourneyDefinition['nodes'][
   }
 }
 
-async function templateOptions(db: Queryable): Promise<TemplateOption[]> {
+export async function templateOptions(db: Queryable): Promise<TemplateOption[]> {
   const r = await db.query<{ id: string; name: string; language: string; category: string; status: string; components: Array<{ type: string; buttons?: Array<{ type: string; text: string }> }> }>(
     `select t.id, t.name, t.language, t.category, t.status, v.components
        from templates t join template_versions v on v.id = t.current_version_id
@@ -983,7 +983,7 @@ export async function installPlaybook(pool: Pool, actor: Actor, key: string, inp
       `insert into journey_versions (workspace_id, journey_id, version, definition, checksum) values ($1, $2, 1, $3::jsonb, $4)`,
       [actor.workspaceId, id, body, createHash('sha256').update(body).digest('hex')],
     );
-    await audit(db, actor, 'journey.installed', id, { name, playbook: key });
+    await journeyAudit(db, actor, 'journey.installed', id, { name, playbook: key });
     return id;
   });
 }
@@ -1156,7 +1156,7 @@ export async function applyPlaybookUpdate(pool: Pool, actor: Actor, journeyId: s
         where id = $1`,
       [journeyId, plan.playbook.version, plan.next.trigger.type, plan.next.trigger.filters ?? {}, plan.next.reentry ?? {}, installNotes(plan.next), v.rows[0]!.id],
     );
-    await audit(db, actor, 'journey.playbook_updated', journeyId, {
+    await journeyAudit(db, actor, 'journey.playbook_updated', journeyId, {
       name: plan.journey.name,
       playbook: plan.journey.playbook_key,
       from_version: plan.journey.playbook_version,
@@ -1167,7 +1167,7 @@ export async function applyPlaybookUpdate(pool: Pool, actor: Actor, journeyId: s
   });
 }
 
-async function latestVersion(db: Queryable, journeyId: string) {
+export async function latestVersion(db: Queryable, journeyId: string) {
   const r = await db.query<{ id: string; definition: JourneyDefinition; version: number }>(
     `select id, definition, version from journey_versions where journey_id = $1 order by version desc limit 1`,
     [journeyId],
@@ -1176,7 +1176,7 @@ async function latestVersion(db: Queryable, journeyId: string) {
 }
 
 /** Everything that stops a journey from being turned on: structure, templates, channel. */
-async function journeyProblems(db: Queryable, def: JourneyDefinition): Promise<DefinitionProblem[]> {
+export async function journeyProblems(db: Queryable, def: JourneyDefinition): Promise<DefinitionProblem[]> {
   const problems = validateDefinition(def);
   const acc = await db.query(`select 1 from channel_accounts where channel = 'whatsapp' and status = 'active' limit 1`);
   if (!acc.rowCount) problems.push({ message: 'Connect a WhatsApp number first (Settings → Channels).' });
@@ -1570,7 +1570,7 @@ export async function setJourneyStatus(pool: Pool, actor: Actor, id: string, sta
     } else {
       await db.query(`update journeys set status = 'paused', updated_at = now() where id = $1`, [id]);
     }
-    await audit(db, actor, status === 'active' ? 'journey.activated' : 'journey.paused', id, { name: cur.name });
+    await journeyAudit(db, actor, status === 'active' ? 'journey.activated' : 'journey.paused', id, { name: cur.name });
   });
 }
 
@@ -2047,8 +2047,8 @@ async function workspaceSettings(db: Queryable): Promise<Record<string, unknown>
 async function contactRow(db: Queryable, contactId: string) {
   // orders_count is live (contacts.total_orders is refreshed nightly with RFM): real, not
   // cancelled orders, so a welcome series can tell whether someone has bought yet.
-  const r = await db.query<{ id: string; first_name: string | null; last_name: string | null; phone_e164: string | null; live: boolean; orders_count: number }>(
-    `select id, first_name, last_name, phone_e164, (deleted_at is null and pseudonymised_at is null) as live,
+  const r = await db.query<{ id: string; first_name: string | null; last_name: string | null; phone_e164: string | null; live: boolean; orders_count: number; tags: string[] }>(
+    `select id, first_name, last_name, phone_e164, tags, (deleted_at is null and pseudonymised_at is null) as live,
             (select count(*)::int from orders o where o.contact_id = contacts.id and o.cancelled_at is null and not o.is_test) as orders_count
        from contacts where id = $1`,
     [contactId],

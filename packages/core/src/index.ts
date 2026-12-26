@@ -14,6 +14,7 @@ export * from './links';
 export * from './replies';
 export * from './shopify';
 export * from './journeys';
+export * from './journey-editor';
 export * from './product-journeys';
 export * from './webhooks';
 export * from './delivery';

@@ -814,6 +814,17 @@ Agents send an order card with a **Review and pay** button from any chat. The cu
 - **Test number**: "Simulate: customer pays / payment fails" stands in for Meta, so the whole flow can be tried without a gateway.
 - **Before go-live** [EXT-VERIFY]: check field names against a live account, in particular the import fields for items not in a catalog, and `partially_shipped` vs `partially-shipped`. The payment configuration must be approved in WhatsApp Manager.
 
+## Visual journey editor (Journeys → a journey → Edit on canvas)
+
+Every journey can be seen and changed on a canvas built with React Flow (`@xyflow/react`). The model is in `packages/core/src/journey-editor.ts`, storage and publishing in `packages/db/src/journey-editor.ts` (migration 065), and the screen in `apps/web/src/components/journey-canvas.tsx` and `journey-inspector.tsx`.
+
+- **Build your own** (Journeys page): give a name, choose what starts the journey, and the canvas opens with a Start and a Finish step. Ready-made playbooks open on the same canvas.
+- **Steps**: Send WhatsApp (a template, or a chat reply inside 24 hours), Send email, Wait, Wait for reply (answers by button or typed words, plus "No reply"), Check (yes / no on contact or order details), Update contact (tags, details), Tag order, Finish. Connect steps by dragging from the dots on the right of a step; select a path or step and press Delete to remove it. "Tidy up" lays the steps out left to right. Steps a playbook added that the palette does not offer (such as the payment link) keep their settings and can be moved, renamed and reconnected.
+- **Checks on the canvas**: missing paths, steps that can never be reached, loops and empty settings show as a red step and in the "to fix" list, live as you edit. Missing or unapproved templates and a missing WhatsApp number are listed too: they do not stop a journey that is off from being published, but they stop it from being turned on.
+- **Drafts and versions**: changes save on their own as a draft; nothing changes for customers until you press Publish, which makes the next version (with an optional "what changed" note). A journey that is on goes live with the new version at once, so it must be ready to send. People already in the journey finish on the version they started on. Older versions can be opened read-only and brought back as a draft. Moving boxes never makes a new version. If a teammate publishes while you are editing, your save is refused with a message to reload.
+- **Live counts**: each step shows how many people are waiting there now, how many passed or were sent the message, and failures.
+- **Phones** show the canvas to look at; editing needs a computer (doc 03 F-10).
+
 ## Nudgely on your phone (Settings → Phone and notifications)
 
 The team inbox works as an installable web app with push notifications, with no app store involved. The code is in migration 064, `packages/crypto/src/web-push.ts`, `packages/core/src/push.ts`, `packages/db/src/push.ts` and `apps/web/public/sw.js`.

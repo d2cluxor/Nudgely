@@ -355,6 +355,24 @@ function requiredPorts(n: JourneyNode): string[] {
   }
 }
 
+/** How a path is named to people: "Yes", "No reply", "the answer Confirm". */
+function portName(n: JourneyNode, port: string): string {
+  if (port === 'true') return '“Yes”';
+  if (port === 'false') return '“No”';
+  if (port === 'timeout') return isEventWait(n) ? '“Not paid”' : '“No reply”';
+  if (port === 'event') return '“Paid”';
+  if (port.startsWith('choice:')) {
+    const id = port.slice(7);
+    const c = (
+      Array.isArray(n.config.choices)
+        ? (n.config.choices as Array<WaitChoice & { label?: string }>)
+        : []
+    ).find((x) => x.id === id);
+    return `the answer “${c?.label ?? id.replace(/_/g, ' ')}”`;
+  }
+  return port;
+}
+
 export interface DefinitionProblem {
   nodeId?: string;
   message: string;
@@ -433,7 +451,7 @@ export function validateDefinition(def: JourneyDefinition): DefinitionProblem[] 
         p.push({
           nodeId: n.id,
           message: port
-            ? `"${n.label ?? n.id}" has no path for ${port}.`
+            ? `"${n.label ?? n.id}" has no path for ${portName(n, port)}.`
             : `"${n.label ?? n.id}" leads nowhere.`,
         });
   }

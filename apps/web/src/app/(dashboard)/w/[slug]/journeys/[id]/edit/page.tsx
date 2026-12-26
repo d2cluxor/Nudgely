@@ -1,0 +1,79 @@
+import type { Metadata } from 'next';
+import { notFound } from 'next/navigation';
+import { can } from '@nudgely/core';
+import { getJourneyEditor } from '@nudgely/db';
+import {
+  discardJourneyDraftAction,
+  publishJourneyAction,
+  renameJourneyAction,
+  restoreJourneyVersionAction,
+  saveJourneyDraftAction,
+} from '@/app/journey-editor-actions';
+import { JourneyCanvas } from '@/components/journey-canvas';
+import { TopBar } from '@/components/top-bar';
+import { appPool } from '@/lib/db';
+import { requireMembership } from '@/lib/session';
+
+export const metadata: Metadata = { title: 'Edit journey' };
+
+export default async function JourneyEditPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ slug: string; id: string }>;
+  searchParams: Promise<{ v?: string; published?: string; live?: string; d?: string }>;
+}) {
+  const { slug, id } = await params;
+  const { v, published, live, d } = await searchParams;
+  const { user, membership } = await requireMembership(slug);
+  if (!can(membership.role, 'journeys.read')) notFound();
+  const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
+  const version = Number(v);
+  const e = await getJourneyEditor(
+    appPool(),
+    actor,
+    id,
+    Number.isInteger(version) && version > 0 ? { version } : {},
+  );
+  if (!e) notFound();
+
+  return (
+    <>
+      <TopBar title={`Edit: ${e.name}`} />
+      <JourneyCanvas
+        // A new version, a discarded draft or another version to look at starts the canvas afresh.
+        key={`${e.version}:${e.viewing ?? ''}:${e.draft ? 'draft' : 'clean'}:${d ?? ''}`}
+        slug={slug}
+        journeyId={e.id}
+        name={e.name}
+        status={e.status}
+        version={e.version}
+        baseVersion={e.draft?.baseVersion ?? e.version}
+        viewing={e.viewing}
+        definition={e.definition}
+        layout={e.layout}
+        draft={
+          e.draft
+            ? { savedAt: e.draft.savedAt.toISOString(), by: e.draft.by, stale: e.draft.stale }
+            : null
+        }
+        problems={e.problems}
+        stats={e.stats}
+        versions={e.versions}
+        options={{ templates: e.templates, emailTemplates: e.emailTemplates, triggers: e.triggers }}
+        canEdit={e.canEdit}
+        canPublish={e.canPublish}
+        justPublished={
+          Number(published) > 0 ? { version: Number(published), live: live === '1' } : null
+        }
+        actions={{
+          save: saveJourneyDraftAction.bind(null, slug, e.id),
+          publish: publishJourneyAction.bind(null, slug, e.id),
+          discard: discardJourneyDraftAction.bind(null, slug, e.id),
+          restore: restoreJourneyVersionAction.bind(null, slug, e.id),
+          rename: renameJourneyAction.bind(null, slug, e.id),
+        }}
+      />
+    </>
+  );
+}

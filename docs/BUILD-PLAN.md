@@ -65,13 +65,13 @@ so nothing waits on paperwork.
 | B8  | **WhatsApp Flows** (in-chat forms): static first, then dynamic with an encrypted endpoint per brand — ✅ Done             | M / L  | Meta app            |
 | B9  | **Pay inside WhatsApp**: payment-link templates, then "review and pay" order messages with Razorpay or UPI — ✅ Done      | S → M  | Razorpay; Meta      |
 | B10 | **Phone-friendly inbox** (installable web app with notifications) — ✅ Done                                               | M      | No                  |
-| B11 | **Visual journey editor** (build step 9) — **Next**                                                                       | L      | No                  |
+| B11 | **Visual journey editor** (build step 9) — ✅ Done                                                                        | L      | No                  |
 
 ### Phase C: April 2027 onward
 
 | #   | Gap                                                                                      | Effort |
 | --- | ---------------------------------------------------------------------------------------- | ------ |
-| C1  | Instagram DMs and comment-to-DM                                                          | L      |
+| C1  | Instagram DMs and comment-to-DM — **Next**                                               | L      |
 | C2  | SMS fallback with DLT templates, then RCS                                                | M + M  |
 | C3  | Agency and partner program: many brands per agency, own markup, commissions, white label | M–L    |
 | C4  | Loyalty: Nector integration first                                                        | S      |
@@ -112,7 +112,7 @@ here. They only go live once the account's keys are added in settings.
 | 6   | **Email channel**                     | Resend adapter for system and marketing email, domain verification (SPF, DKIM, DMARC), email templates, unsubscribe link, bounces and complaints to suppression, email steps in journeys and campaigns                   | Resend account + domain    |
 | 7   | **Public REST API**                   | API keys with scopes (already in crypto and core), rate limits, contacts, events, orders and messages endpoints, OpenAPI docs page                                                                                       | No                         |
 | 8   | **Billing and wallet**                | Plans and trial limits, Razorpay subscriptions, Shopify Billing, wallet ledger and holds, message charges, GST invoices, dunning, pricing page                                                                           | Razorpay; Shopify Partner  |
-| 9   | **Visual journey editor**             | Canvas to view and edit journeys (React Flow), validation on the canvas, publish as a new version                                                                                                                        | No                         |
+| 9   | ✅ **Visual journey editor**          | Canvas to view and edit journeys (React Flow), validation on the canvas, publish as a new version                                                                                                                        | No                         |
 | 10  | **Onboarding wizard**                 | First-run steps: store, WhatsApp number, first playbook                                                                                                                                                                  | No                         |
 | 11  | 🟡 **Admin console**                  | Staff login, workspace search, trial extension, credits, feature flags, audited impersonation                                                                                                                            | No                         |
 | 12  | **Hardening**                         | Rate limits, error tracking, uptime checks, backups and a restore drill, load test, security review fixes                                                                                                                | No                         |

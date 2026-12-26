@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { Workflow } from 'lucide-react';
 import { can } from '@nudgely/core';
 import {
   describePrepaidDiscount,
@@ -88,7 +89,15 @@ export default async function JourneyPage({
               COD orders
             </Link>
           ) : null}
-          <div className="ml-auto">
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <Link
+              href={`/w/${slug}/journeys/${j.id}/edit`}
+              className="inline-flex min-h-11 items-center gap-2 rounded-md border border-border px-4 font-medium hover:bg-bg"
+              data-testid="edit-canvas"
+            >
+              <Workflow aria-hidden className="size-4" />
+              {can(membership.role, 'journeys.write') ? 'Edit on canvas' : 'View on canvas'}
+            </Link>
             {canPublish && j.status !== 'active' ? (
               <ActionButton
                 action={setJourneyStatusAction.bind(null, slug, j.id, 'active')}

@@ -578,3 +578,60 @@ export function PlaybookUpdateForm({
     </form>
   );
 }
+
+/** "Build your own": a name and a trigger, then the canvas. */
+export function BlankJourneyForm({
+  action,
+  triggers,
+}: {
+  action: Action;
+  triggers: Array<{ value: string; label: string }>;
+}) {
+  const [state, formAction, pending] = useActionState(action, {});
+  return (
+    <form
+      action={formAction}
+      className="mt-3 flex flex-wrap items-end gap-3"
+      data-testid="blank-journey"
+    >
+      <label className="block text-sm font-medium">
+        Name
+        <input
+          name="name"
+          required
+          minLength={2}
+          maxLength={80}
+          defaultValue={state.values?.name ?? ''}
+          placeholder="Thank-you after first order"
+          className="mt-1 block w-64 rounded-md border border-border bg-bg px-3 py-2"
+        />
+      </label>
+      <label className="block text-sm font-medium">
+        Starts when
+        <select
+          name="trigger"
+          defaultValue={state.values?.trigger ?? 'order_created'}
+          className="mt-1 block rounded-md border border-border bg-bg px-3 py-2"
+        >
+          {triggers.map((t) => (
+            <option key={t.value} value={t.value}>
+              {t.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <button
+        type="submit"
+        disabled={pending}
+        className="min-h-11 rounded-md bg-primary px-4 font-semibold text-primary-fg hover:bg-primary-hover disabled:opacity-60"
+      >
+        {pending ? 'Creating…' : 'Open the canvas'}
+      </button>
+      {state.error ? (
+        <p role="alert" className="w-full text-sm text-danger">
+          {state.error}
+        </p>
+      ) : null}
+    </form>
+  );
+}
