@@ -95,6 +95,7 @@ export async function sendTestEventAction(
     shipmentStatus: String(form.get('shipmentStatus') ?? 'shipped'),
     noTracking: form.get('noTracking') === 'on' ? 'on' : '',
     twoItems: form.get('twoItems') === 'on' ? 'on' : '',
+    badAddress: form.get('badAddress') === 'on' ? 'on' : '',
     partial: form.get('partial') === 'on' ? 'on' : '',
   };
   if (!(TEST_EVENT_KINDS as readonly string[]).includes(values.kind))
@@ -117,6 +118,7 @@ export async function sendTestEventAction(
       shipmentStatus: values.shipmentStatus as TestShipmentStatus,
       noTracking: values.noTracking === 'on',
       twoItems: values.twoItems === 'on',
+      badAddress: values.badAddress === 'on',
       partial: values.partial === 'on',
     });
   } catch (err) {

@@ -12,6 +12,7 @@
     "./segments": "./src/segments.ts",
     "./rfm": "./src/rfm.ts",
     "./predictions": "./src/predictions.ts",
+    "./cod-risk": "./src/cod-risk.ts",
     "./campaigns": "./src/campaigns.ts",
     "./links": "./src/links.ts",
     "./email": "./src/email.ts",

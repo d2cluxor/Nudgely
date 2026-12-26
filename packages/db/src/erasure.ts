@@ -282,7 +282,7 @@ async function eraseContact(db: Queryable, workspaceId: string, contactId: strin
       where contact_id = $1 and (email is not null or phone_e164 is not null or recovery_url is not null)`,
   );
   const orders = await n(
-    `update orders set email = null, phone_e164 = null, raw = null, status_url = null, updated_at = now()
+    `update orders set email = null, phone_e164 = null, raw = null, status_url = null, ship_pincode = null, ship_city = null, ship_state = null, rto_risk_reasons = null, updated_at = now()
       where contact_id = $1 and (email is not null or phone_e164 is not null or raw is not null or status_url is not null)`,
   );
   // Stored webhook payloads carry phone, email and reply text when the endpoint asked for them.

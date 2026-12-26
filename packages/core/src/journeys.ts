@@ -135,6 +135,8 @@ export const TRIGGER_LABELS: Record<string, string> = {
   ticket_created: 'A support ticket was opened for them',
   ticket_resolved: 'Their support ticket was resolved',
   churn_risk_high: 'They moved into high churn risk (predicted)',
+  cod_high_risk: 'COD order with high RTO risk',
+  address_check_needed: 'COD order with an incomplete address',
   order_due: 'Their predicted next order date arrived',
 };
 
@@ -171,6 +173,9 @@ export const EVENT_TRIGGERS: Record<string, string> = {
   // Predictions (nightly).
   'prediction.churn_risk_high': 'churn_risk_high',
   'prediction.order_due': 'order_due',
+  // COD risk (C7), raised when a new COD order syncs.
+  'order.cod_high_risk': 'cod_high_risk',
+  'order.address_check_needed': 'address_check_needed',
 };
 
 /**

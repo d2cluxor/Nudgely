@@ -15,6 +15,7 @@ import {
   variantChanges,
   type ShopifyMarketing,
 } from '@nudgely/core';
+import { assessCodOrder, riskEventPayload } from './cod-risk';
 import { prepareContact, upsertPrepared } from './contacts';
 import type { IdentityHasher } from './identity-hasher';
 import { raiseProductChangeEvents } from './product-journeys';
@@ -379,9 +380,9 @@ async function handleOrder(c: Ctx, payload: unknown): Promise<Outcome> {
     `insert into orders (workspace_id, store_id, external_id, order_number, contact_id, email, phone_e164, currency,
                          subtotal, discount_total, tax_total, shipping_total, total, payment_method, payment_gateway,
                          financial_status, fulfillment_status, cod_status, checkout_external_id, source_name,
-                         landing_site, referring_site, utm, placed_at, cancelled_at, external_updated_at, is_test, status_url)
+                         landing_site, referring_site, utm, placed_at, cancelled_at, external_updated_at, is_test, status_url, shop_tags)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::payment_method_kind, $15, $16, $17,
-             $18::cod_status, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
+             $18::cod_status, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
      on conflict (workspace_id, store_id, external_id) do update set
        order_number = excluded.order_number, contact_id = coalesce(excluded.contact_id, orders.contact_id),
        email = excluded.email, phone_e164 = excluded.phone_e164, currency = excluded.currency,
@@ -395,7 +396,7 @@ async function handleOrder(c: Ctx, payload: unknown): Promise<Outcome> {
        landing_site = excluded.landing_site, referring_site = excluded.referring_site, utm = excluded.utm,
        placed_at = excluded.placed_at, cancelled_at = excluded.cancelled_at,
        external_updated_at = excluded.external_updated_at, is_test = excluded.is_test,
-       status_url = coalesce(excluded.status_url, orders.status_url)
+       status_url = coalesce(excluded.status_url, orders.status_url), shop_tags = excluded.shop_tags
      returning id`,
     [
       c.workspaceId,
@@ -426,6 +427,7 @@ async function handleOrder(c: Ctx, payload: unknown): Promise<Outcome> {
       o.updatedAt,
       o.test,
       o.statusUrl,
+      o.tags.slice(0, 100).map((t) => t.slice(0, 100)),
     ],
   );
   const orderId = r.rows[0]!.id;
@@ -442,6 +444,10 @@ async function handleOrder(c: Ctx, payload: unknown): Promise<Outcome> {
       [c.workspaceId, orderId, c.store.id, li.productExternalId, li.variantExternalId, li.externalLineId, li.title, li.sku, li.quantity, li.unitPrice, li.discountTotal],
     );
   }
+
+  // COD address check (every COD order, history too: pincode outcomes) and, for a new live
+  // order, the RTO risk score from this store's own history (C7).
+  const assessed = cod ? await assessCodOrder(c.db, orderId, o.shippingAddress && { ...o.shippingAddress, phone: o.shippingAddress.phone ?? o.phone }, { score: !before && !o.test && !c.quiet }) : null;
 
   const contactId = contact?.contactId ?? before?.contact_id ?? null;
   if (contactId) await refreshContactTotals(c.db, contactId);
@@ -474,7 +480,13 @@ async function handleOrder(c: Ctx, payload: unknown): Promise<Outcome> {
     const info = { order_id: orderId, cod, total: o.total };
     if (!before) {
       await domainEvent(c, 'order.created', 'order', orderId, contactId, info);
-      if (cod) await domainEvent(c, 'order.cod_created', 'order', orderId, contactId, info);
+      if (cod) {
+        const risk = assessed ? riskEventPayload(assessed) : {};
+        await domainEvent(c, 'order.cod_created', 'order', orderId, contactId, { ...info, ...risk });
+        if (assessed?.risk?.band === 'high') await domainEvent(c, 'order.cod_high_risk', 'order', orderId, contactId, { ...info, ...risk });
+        if (assessed?.risk && assessed.address.quality !== 'good')
+          await domainEvent(c, 'order.address_check_needed', 'order', orderId, contactId, { ...info, ...risk });
+      }
     }
     if (o.financialStatus === 'paid' && before?.financial_status !== 'paid')
       await domainEvent(c, 'order.paid', 'order', orderId, contactId, info);

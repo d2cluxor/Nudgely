@@ -892,6 +892,273 @@ values
 }$j$::jsonb,
  '[{"key": "cod_to_prepaid_link_offer", "channel": "whatsapp"}, {"key": "cod_to_prepaid_link", "channel": "whatsapp"}, {"key": "cod_to_prepaid_paid", "channel": "whatsapp"}]'::jsonb),
 
+('cod_high_risk_prepaid', 'High-risk COD: offer to pay online',
+ 'Only for COD orders your store history marks as high RTO risk: offers a payment link (with your optional discount) a few minutes after the order. Tags the order when paid.',
+ 'cod', 'P1', 'order_cod_created',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "order_cod_created",
+  "filters": {
+   "op": "and",
+   "rules": [
+    {
+     "field": "order.rto_risk",
+     "operator": "eq",
+     "value": "high"
+    }
+   ]
+  }
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "c2p-risk:{{event.order_id}}"
+ },
+ "goals": [
+  {
+   "id": "g_cancelled",
+   "event": "order_cancelled",
+   "action": "exit_enrollment",
+   "counts_as_conversion": false
+  }
+ ],
+ "nodes": [
+  {
+   "id": "n_wait",
+   "type": "wait_delay",
+   "config": {
+    "duration": "PT5M",
+    "prepaid_timing": "standalone"
+   }
+  },
+  {
+   "id": "n_has_offer",
+   "type": "condition",
+   "label": "Is there a discount for paying online?",
+   "config": {
+    "if": {
+     "op": "and",
+     "rules": [
+      {
+       "field": "workspace.settings.prepaid_discount_kind",
+       "operator": "neq",
+       "value": "none"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "n_link_offer",
+   "type": "webhook_call",
+   "label": "Create the payment link (with your discount)",
+   "config": {
+    "webhook_endpoint_id": "internal:payment_link",
+    "prepaid_variant": "offer",
+    "on_failure": "exit"
+   }
+  },
+  {
+   "id": "n_send_offer",
+   "type": "send_whatsapp",
+   "label": "Offer: pay online and save",
+   "config": {
+    "template_key": "cod_to_prepaid_link_offer",
+    "prepaid_variant": "offer"
+   }
+  },
+  {
+   "id": "n_link_plain",
+   "type": "webhook_call",
+   "label": "Create the payment link",
+   "config": {
+    "webhook_endpoint_id": "internal:payment_link",
+    "prepaid_variant": "plain",
+    "on_failure": "exit"
+   }
+  },
+  {
+   "id": "n_send_plain",
+   "type": "send_whatsapp",
+   "label": "Offer to pay online now",
+   "config": {
+    "template_key": "cod_to_prepaid_link",
+    "prepaid_variant": "plain"
+   }
+  },
+  {
+   "id": "n_wait_pay",
+   "type": "wait_until_event",
+   "label": "Wait for the payment",
+   "config": {
+    "event": "payment_link_paid",
+    "timeout": "P1D"
+   }
+  },
+  {
+   "id": "n_mark_paid",
+   "type": "commerce_action",
+   "config": {
+    "action": "add_order_tag",
+    "value": "converted_to_prepaid"
+   }
+  },
+  {
+   "id": "n_send_thanks",
+   "type": "send_whatsapp",
+   "label": "Thanks for paying",
+   "config": {
+    "template_key": "cod_to_prepaid_paid",
+    "max_delay": "PT2H"
+   }
+  },
+  {
+   "id": "n_exit_paid",
+   "type": "exit",
+   "label": "Finish: paid online",
+   "config": {
+    "reason": "converted"
+   }
+  },
+  {
+   "id": "n_exit_nopay",
+   "type": "exit",
+   "label": "Finish: stayed cash on delivery",
+   "config": {
+    "reason": "stayed_cod"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_wait"
+  },
+  {
+   "from": "n_wait",
+   "to": "n_has_offer"
+  },
+  {
+   "from": "n_has_offer",
+   "to": "n_link_offer",
+   "port": "true"
+  },
+  {
+   "from": "n_has_offer",
+   "to": "n_link_plain",
+   "port": "false"
+  },
+  {
+   "from": "n_link_offer",
+   "to": "n_send_offer"
+  },
+  {
+   "from": "n_link_plain",
+   "to": "n_send_plain"
+  },
+  {
+   "from": "n_send_offer",
+   "to": "n_wait_pay"
+  },
+  {
+   "from": "n_send_plain",
+   "to": "n_wait_pay"
+  },
+  {
+   "from": "n_wait_pay",
+   "to": "n_mark_paid",
+   "port": "event"
+  },
+  {
+   "from": "n_wait_pay",
+   "to": "n_exit_nopay",
+   "port": "timeout"
+  },
+  {
+   "from": "n_mark_paid",
+   "to": "n_send_thanks"
+  },
+  {
+   "from": "n_send_thanks",
+   "to": "n_exit_paid"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P2D"
+ }
+}$j$::jsonb,
+ '[{"key": "cod_to_prepaid_link_offer", "channel": "whatsapp"}, {"key": "cod_to_prepaid_link", "channel": "whatsapp"}, {"key": "cod_to_prepaid_paid", "channel": "whatsapp"}]'::jsonb),
+
+('cod_address_check', 'COD: ask for a complete address',
+ 'When a new COD order''s address is missing a house number, pincode or other details, asks the customer on WhatsApp to reply with what is missing. Replies land in the inbox and the COD queue.',
+ 'cod', 'P1', 'address_check_needed',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "address_check_needed"
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "addr:{{event.order_id}}"
+ },
+ "goals": [
+  {
+   "id": "g_cancelled",
+   "event": "order_cancelled",
+   "action": "exit_enrollment",
+   "counts_as_conversion": false
+  }
+ ],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Ask for the missing address details",
+   "config": {
+    "template_key": "cod_address_check",
+    "max_delay": "PT2H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": false,
+  "respect_frequency_caps": false,
+  "max_enrollment_age": "P1D"
+ }
+}$j$::jsonb,
+ '[{"key": "cod_address_check", "channel": "whatsapp"}]'::jsonb),
+
 ('welcome_series', 'Welcome series',
  'Three WhatsApp messages after a marketing opt-in (right away, day 2, day 5), with your welcome code if you have one. Stops at the first order.',
  'lifecycle', 'P1', 'marketing_consent_granted',

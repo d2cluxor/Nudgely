@@ -1,6 +1,7 @@
 import { assertCan, SHOPIFY_BACKFILL_DAYS, SHOPIFY_RECONCILE_MINUTES, SYNC_RESOURCES, SYNC_TOPIC, type SyncResource, type WorkspaceRole } from '@nudgely/core';
 import type { CredentialVault } from './credentials';
 import { StoreError, type StoreInfo } from './stores';
+import { HIGH_RISK_ORDER_TAG } from './cod-risk';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -353,8 +354,8 @@ export const COD_ORDER_TAGS: Partial<Record<string, string>> = {
 };
 
 export interface OrderAction {
-  kind: 'tag' | 'mark_paid';
-  /** cod_confirmations.id or payment_links.id */
+  kind: 'tag' | 'risk_tag' | 'mark_paid';
+  /** cod_confirmations.id, orders.id (risk_tag) or payment_links.id */
   id: string;
   orderExternalId: string;
   tag: string | null;
@@ -380,7 +381,16 @@ export async function pendingOrderActions(pool: Pool, workspaceId: string, store
         order by p.paid_at limit $2`,
       [storeId, limit],
     );
+    // High RTO risk (C7): one tag per order, so the team can hold or call before shipping.
+    const risk = await db.query<{ id: string; external_id: string }>(
+      `select o.id, o.external_id from orders o left join workspace_settings w on w.workspace_id = o.workspace_id
+        where o.store_id = $1 and coalesce(w.shopify_risk_tags, true) and coalesce(w.cod_risk_enabled, true) and not o.is_test
+          and o.rto_risk_band = 'high' and not o.risk_tag_written and o.risk_scored_at > now() - interval '3 days'
+        order by o.risk_scored_at limit $2`,
+      [storeId, limit],
+    );
     return [
+      ...risk.rows.map((r) => ({ kind: 'risk_tag' as const, id: r.id, orderExternalId: r.external_id, tag: HIGH_RISK_ORDER_TAG, state: null })),
       ...t.rows.map((r) => ({ kind: 'tag' as const, id: r.id, orderExternalId: r.external_id, tag: COD_ORDER_TAGS[r.state] ?? null, state: r.state })),
       ...p.rows.map((r) => ({ kind: 'mark_paid' as const, id: r.id, orderExternalId: r.external_id, tag: null, state: null })),
     ];
@@ -390,12 +400,14 @@ export async function pendingOrderActions(pool: Pool, workspaceId: string, store
 /** Record the outcome. A permanent failure is marked done too (with an audit line), so it is not retried forever. */
 export async function completeOrderAction(pool: Pool, workspaceId: string, action: OrderAction, error: string | null = null): Promise<void> {
   await withWorkspace(pool, sys(workspaceId), async (db) => {
-    if (action.kind === 'tag') {
+    if (action.kind === 'risk_tag') {
+      await db.query(`update orders set risk_tag_written = true where id = $1`, [action.id]);
+    } else if (action.kind === 'tag') {
       await db.query(`update cod_confirmations set shopify_tagged_state = $2::cod_confirmation_state, shopify_tag_written = true where id = $1`, [action.id, action.state]);
     } else {
       await db.query(`update payment_links set shopify_marked_paid = true where id = $1`, [action.id]);
     }
-    if (error) await auditSystem(db, workspaceId, action.kind === 'tag' ? 'store.order_tag_failed' : 'store.mark_paid_failed', action.id, { order: action.orderExternalId, error });
+    if (error) await auditSystem(db, workspaceId, action.kind !== 'mark_paid' ? 'store.order_tag_failed' : 'store.mark_paid_failed', action.id, { order: action.orderExternalId, error });
   });
 }
 

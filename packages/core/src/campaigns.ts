@@ -199,6 +199,8 @@ export interface SendValues {
   linkCode?: string | null;
   // Journey sends: values from the order or cart that started the journey.
   orderName?: string | null;
+  /** C7: what to ask for in the address, e.g. "your house or flat number and pincode". */
+  addressAsk?: string | null;
   orderTotal?: string | null;
   paymentMethod?: string | null;
   trackingUrl?: string | null;
@@ -270,6 +272,9 @@ function valueFor(d: TemplateDraft, slot: string, v: SendValues): string {
         break;
       case 'order.name':
         value = v.orderName?.trim() ?? '';
+        break;
+      case 'order.address_ask':
+        value = v.addressAsk?.trim() ?? '';
         break;
       case 'order.total':
         value = v.orderTotal?.trim() ?? '';

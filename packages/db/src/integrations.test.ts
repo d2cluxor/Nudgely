@@ -166,6 +166,10 @@ describe.skipIf(!url)('app integrations (Shiprocket, Shopflo, GoKwik, Judge.me) 
     const ev = await pool.query(`select payload from domain_events where workspace_id = $1 and event_type = 'fulfillment.status_changed' order by id desc limit 1`, [ws.workspaceId]);
     expect(ev.rows[0].payload).toMatchObject({ order_id: orderId, shipment_status: 'out_for_delivery', source: 'shiprocket' });
     expect(sent.filter((s) => s.templateName === 'ndr_delivery_failed')).toHaveLength(1);
+    // RTO initiated: kept on the order for COD risk outcomes.
+    await post('shiprocket', { awb: 'AWB1', shipment_status_id: 9, current_timestamp: '30 12 2026 10:00:00' }, { tokens: [token] });
+    expect(await processIntegrationEvents(pool, hasher, ws.workspaceId)).toMatchObject({ applied: 1 });
+    expect((await pool.query(`select returned_at from orders where id = $1`, [orderId])).rows[0].returned_at).not.toBeNull();
   });
 
   it('Shopflo / GoKwik: abandoned carts become checkouts (contact created) and the sweep marks them abandoned', async () => {

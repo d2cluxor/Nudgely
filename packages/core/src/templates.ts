@@ -88,6 +88,7 @@ export const BINDING_SOURCES = [
   { value: 'order.name', label: 'Order number', group: 'Order' },
   { value: 'order.total', label: 'Order total', group: 'Order' },
   { value: 'order.payment_method', label: 'Payment method', group: 'Order' },
+  { value: 'order.address_ask', label: 'What is missing from the address', group: 'Order' },
   { value: 'order.tracking_url', label: 'Tracking link', group: 'Order' },
   { value: 'order.courier', label: 'Courier name', group: 'Order' },
   { value: 'fulfillment.items', label: 'Items in this parcel', group: 'Order' },

@@ -3,6 +3,8 @@ import Link from 'next/link';
 import { CircleAlert, CircleCheck, ShoppingBag, Store } from 'lucide-react';
 import { can } from '@nudgely/core';
 import {
+  HIGH_RISK_ORDER_TAG,
+  getCodRiskSettings,
   getStore,
   getStoreSettings,
   listRecentOrders,
@@ -17,6 +19,8 @@ import {
   sendTestEventAction,
   updateCodGatewaysAction,
 } from '@/app/store-actions';
+import { updateCodRiskSettingsAction } from '@/app/cod-risk-actions';
+import { CodRiskSettingsForm } from '@/components/cod-risk-settings-form';
 import { ShopifyConnectForm, ShopifyIntro, ShopifyLiveCard } from '@/components/shopify-card';
 import { ActionButton } from '@/components/forms';
 import { CodGatewaysForm, TestEventForm } from '@/components/store-forms';
@@ -119,6 +123,9 @@ export default async function StorePage({
         getStoreSettings(pool, actor),
       ])
     : [null, [], [], await getStoreSettings(pool, actor)];
+  const codRisk = can(membership.role, 'workspace.settings.read')
+    ? await getCodRiskSettings(pool, actor)
+    : null;
 
   return (
     <>
@@ -436,6 +443,33 @@ export default async function StorePage({
             canEdit={canManage}
           />
         </section>
+
+        {codRisk ? (
+          <section
+            id="cod-risk"
+            aria-labelledby="cod-risk-title"
+            data-testid="cod-risk-settings"
+            className="scroll-mt-4 rounded-lg border border-border bg-surface p-5"
+          >
+            <h2 id="cod-risk-title" className="text-h3 font-semibold">
+              COD risk
+            </h2>
+            <p className="mt-1 mb-3 text-sm text-fg-muted">
+              Each new COD order gets a risk score from your own store&apos;s history: earlier
+              returns, cancellations and deliveries, address problems and pincodes where parcels
+              often come back. It is a guide, not a guarantee.{' '}
+              <Link href={`/w/${slug}/cod/risk`} className="text-primary hover:underline">
+                See how the score is doing
+              </Link>
+            </p>
+            <CodRiskSettingsForm
+              action={updateCodRiskSettingsAction.bind(null, slug)}
+              current={codRisk}
+              canEdit={can(membership.role, 'workspace.settings.edit')}
+              tag={HIGH_RISK_ORDER_TAG}
+            />
+          </section>
+        ) : null}
       </main>
     </>
   );

@@ -1,5 +1,8 @@
 import { createHash, randomInt } from 'node:crypto';
 import {
+  ADDRESS_ISSUES,
+  addressAskText,
+  type AddressIssue,
   EVENT_GOALS,
   EVENT_TRIGGERS,
   NODE_TYPE_LABELS,
@@ -93,6 +96,8 @@ export const INSTALLABLE_PLAYBOOKS = [
   'browse_abandonment',
   'cod_confirmation',
   'cod_to_prepaid',
+  'cod_high_risk_prepaid',
+  'cod_address_check',
   'order_confirmation',
   'order_status_updates',
   'order_cancellation',
@@ -396,6 +401,14 @@ function installNotes(def: JourneyDefinition): string[] {
     notes.push(
       'Starts when Gorgias or Freshdesk tells us about a ticket for someone who is already a contact here (matched by the linked chat, then email, then phone). Connect your helpdesk in Settings → Integrations and add the webhook shown there.',
       def.trigger.type === 'ticket_resolved' ? 'Sent once per ticket, the first time it is resolved or closed. Replies come to your inbox.' : 'Tickets you create from the inbox are already in the chat, so they do not start this journey.',
+    );
+  if (def.trigger?.type === 'address_check_needed')
+    notes.push(
+      'Starts when a new COD order’s address is missing details (house number, pincode, city…) or looks like dummy text. The customer’s reply arrives in the inbox and shows on the COD queue so your team can fix the address before shipping.',
+    );
+  if (def.trigger?.filters?.rules?.some((r) => 'field' in r && r.field === 'order.rto_risk'))
+    notes.push(
+      'Only for COD orders your own store history marks as high RTO risk (see COD → Risk). If you also run "COD to prepaid nudge", turn that off or narrow it so high-risk customers do not get two payment links.',
     );
   if (def.trigger?.type === 'churn_risk_high')
     notes.push(
@@ -951,6 +964,18 @@ export function starterTemplates(linkBase: string): Record<string, TemplateDraft
         'body.2': { sample: '#1001', binding: 'order.name' },
         'body.3': { sample: '₹999', binding: 'order.total' },
         'button.0.1': { sample: 'Ab12Cd34Ef', binding: 'link.tracked' },
+      },
+    },
+    cod_address_check: {
+      ...base,
+      name: 'cod_address_check',
+      category: 'utility',
+      body: 'Hi {{1}}, thanks for your order {{2}}! So that the courier can find you without delay, please reply to this message with {{3}}. Thank you!',
+      buttons: [],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: '#1001', binding: 'order.name' },
+        'body.3': { sample: 'your house or flat number and pincode', binding: 'order.address_ask', fallback: 'your full address with a landmark' },
       },
     },
     cod_to_prepaid_link: {
@@ -1925,8 +1950,12 @@ async function settlePayment(db: Queryable, ev: DomainEventRow) {
 }
 
 async function orderContext(db: Queryable, orderId: string): Promise<Record<string, unknown> | null> {
-  const r = await db.query<{ id: string; order_number: string | null; total: string; financial_status: string | null; payment_method: string; cod_status: string; status_url: string | null }>(
-    `select id, order_number, total::text, financial_status, payment_method::text, cod_status::text, status_url from orders where id = $1`,
+  const r = await db.query<{
+    id: string; order_number: string | null; total: string; financial_status: string | null; payment_method: string; cod_status: string; status_url: string | null;
+    rto_risk_band: string | null; rto_risk_score: number | null; address_quality: string | null; address_issues: string[]; ship_pincode: string | null;
+  }>(
+    `select id, order_number, total::text, financial_status, payment_method::text, cod_status::text, status_url,
+            rto_risk_band, rto_risk_score, address_quality, address_issues, ship_pincode from orders where id = $1`,
     [orderId],
   );
   const o = r.rows[0];
@@ -1939,6 +1968,12 @@ async function orderContext(db: Queryable, orderId: string): Promise<Record<stri
     payment_method: o.payment_method,
     cod_status: o.cod_status,
     status_url: o.status_url,
+    // C7: journey filters can use order.rto_risk / order.address_quality; messages order.address_ask.
+    rto_risk: o.rto_risk_band,
+    rto_risk_score: o.rto_risk_score,
+    address_quality: o.address_quality,
+    address_ask: o.address_issues.length ? addressAskText(o.address_issues.filter((i): i is AddressIssue => (ADDRESS_ISSUES as readonly string[]).includes(i))) : null,
+    ship_pincode: o.ship_pincode,
   };
 }
 
@@ -2617,6 +2652,7 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
       welcomeCode: (await db.query<{ welcome_code: string | null }>(`select welcome_code from workspace_settings limit 1`)).rows[0]?.welcome_code ?? null,
       linkCode,
       orderName: (order.name as string | null) ?? null,
+      addressAsk: (order.address_ask as string | null) ?? null,
       orderTotal: formatInr(order.total),
       paymentMethod: order.payment_method === 'cod' ? 'Cash on delivery' : order.payment_method === 'prepaid' ? 'Prepaid' : null,
       trackingUrl: (fulfillment.tracking_url as string | null) ?? null,

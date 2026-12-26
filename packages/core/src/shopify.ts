@@ -247,6 +247,20 @@ export interface ShopifyOrder {
   updatedAt: Date;
   test: boolean;
   lineItems: ShopifyLineItem[];
+  /** The merchant's own order tags (e.g. "RTO" on returned parcels). */
+  tags: string[];
+  /** For the COD address check (C7). Only the result, pincode, city and state are stored. */
+  shippingAddress: {
+    name: string | null;
+    address1: string | null;
+    address2: string | null;
+    city: string | null;
+    province: string | null;
+    provinceCode: string | null;
+    zip: string | null;
+    countryCode: string | null;
+    phone: string | null;
+  } | null;
 }
 
 export function parseOrder(v: unknown): ShopifyOrder | null {
@@ -315,6 +329,23 @@ export function parseOrder(v: unknown): ShopifyOrder | null {
     updatedAt: time(o.updated_at) ?? placedAt,
     test: o.test === true,
     lineItems,
+    tags: tagList(o.tags),
+    shippingAddress: Object.keys(ship).length
+      ? {
+          name:
+            str(ship.name, 200) ??
+            ([str(ship.first_name, 100), str(ship.last_name, 100)].filter(Boolean).join(' ') ||
+              null),
+          address1: str(ship.address1, 300),
+          address2: str(ship.address2, 300),
+          city: str(ship.city, 120),
+          province: str(ship.province, 120),
+          provinceCode: str(ship.province_code, 10),
+          zip: str(ship.zip, 20),
+          countryCode: str(ship.country_code, 4),
+          phone: str(ship.phone, 40),
+        }
+      : null,
   };
 }
 
@@ -619,6 +650,15 @@ export interface SampleOrderInput {
   product?: { id: number; variantId: number; title: string };
   /** Add a second line item (for split-shipment tests); the total is shared between them. */
   twoItems?: boolean;
+  /** Shipping address lines (C7 address check); defaults to a complete Pune address. */
+  address?: {
+    address1?: string | null;
+    address2?: string | null;
+    city?: string | null;
+    provinceCode?: string | null;
+    zip?: string | null;
+    countryCode?: string | null;
+  };
 }
 
 export function sampleOrderPayload(i: SampleOrderInput): Record<string, unknown> {
@@ -668,7 +708,14 @@ export function sampleOrderPayload(i: SampleOrderInput): Record<string, unknown>
       first_name: i.firstName ?? null,
       last_name: null,
       phone: i.phone ?? null,
-      city: 'Pune',
+      address1: i.address
+        ? (i.address.address1 ?? null)
+        : 'Flat 12, Sunshine Apartments, Baner Road',
+      address2: i.address?.address2 ?? null,
+      city: i.address ? (i.address.city ?? null) : 'Pune',
+      province_code: i.address ? (i.address.provinceCode ?? null) : 'MH',
+      zip: i.address ? (i.address.zip ?? null) : '411045',
+      country_code: i.address ? (i.address.countryCode ?? 'IN') : 'IN',
     },
     line_items: [
       {

@@ -62,13 +62,24 @@ export interface CodOrder {
   lastReplyAt: Date | null;
   /** Paid online, and the customer also asked to cancel. */
   paidThenCancel: boolean;
+  /** C7: RTO risk from this store's own history, and the address check. */
+  riskScore: number | null;
+  riskBand: 'low' | 'medium' | 'high' | null;
+  riskReasons: Array<{ code: string; label: string; points: number }>;
+  addressQuality: 'good' | 'check' | 'poor' | null;
+  addressIssues: string[];
+  pincode: string | null;
 }
+
+/** Narrow the queue to one risk band (C7). */
+export type CodRiskFilter = 'all' | 'high' | 'medium' | 'low' | 'address';
 
 export async function codQueue(
   pool: Pool,
   actor: Actor,
   view: CodView = 'action',
   limit = 100,
+  risk: CodRiskFilter = 'all',
 ): Promise<{ counts: Record<CodView, number>; orders: CodOrder[] }> {
   assertCan(actor.role, 'cod.read');
   const pii = can(actor.role, 'contacts.read_pii');
@@ -81,19 +92,23 @@ export async function codQueue(
       id: string; order_number: string | null; placed_at: Date; total: string; view: CodView; state: string | null; state_changed_at: Date | null;
       actor: CodOrder['actedBy']; tags: string[]; contact_id: string | null; first_name: string | null; last_name: string | null;
       phone: string | null; email: string | null; last_reply: string | null; last_reply_at: Date | null; review: boolean;
+      rto_risk_score: number | null; rto_risk_band: CodOrder['riskBand']; rto_risk_reasons: CodOrder['riskReasons'] | null;
+      address_quality: CodOrder['addressQuality']; address_issues: string[]; ship_pincode: string | null;
     }>(
       `select o.id, o.order_number, o.placed_at, o.total::text, ${VIEW_SQL} as view, k.state::text as state, k.state_changed_at, k.actor,
               o.tags, o.contact_id, c.first_name, c.last_name, coalesce(o.phone_e164, c.phone_e164) as phone, coalesce(o.email, c.email)::text as email,
-              r.body as last_reply, r.received_at as last_reply_at, ${REVIEW_SQL} as review
+              r.body as last_reply, r.received_at as last_reply_at, ${REVIEW_SQL} as review,
+              o.rto_risk_score, o.rto_risk_band, o.rto_risk_reasons, o.address_quality, o.address_issues, o.ship_pincode
          ${base.replace('where', `left join lateral (
              select body, received_at from inbound_messages i
               where i.contact_id = o.contact_id and i.received_at >= o.placed_at and i.body is not null
               order by i.received_at desc limit 1) r on true
          where`)}
           and ${VIEW_SQL} = $1
-        order by case when $1 in ('action', 'no_reply', 'waiting') then o.placed_at end asc, o.placed_at desc
+          and ($3 = 'all' or ($3 = 'address' and o.address_quality in ('check', 'poor')) or o.rto_risk_band = $3)
+        order by case when $3 <> 'all' then o.rto_risk_score end desc nulls last, case when $1 in ('action', 'no_reply', 'waiting') then o.placed_at end asc, o.placed_at desc
         limit $2`,
-      [view, Math.min(Math.max(limit, 1), 500)],
+      [view, Math.min(Math.max(limit, 1), 500), ['all', 'high', 'medium', 'low', 'address'].includes(risk) ? risk : 'all'],
     );
     const all = Object.fromEntries(COD_VIEWS.map((v) => [v, 0])) as Record<CodView, number>;
     for (const c of counts.rows) all[c.view] = c.n;
@@ -115,6 +130,12 @@ export async function codQueue(
         lastReply: pii ? x.last_reply : x.last_reply ? '(hidden: your role cannot see message text)' : null,
         lastReplyAt: x.last_reply_at,
         paidThenCancel: x.review,
+        riskScore: x.rto_risk_score,
+        riskBand: x.rto_risk_band,
+        riskReasons: x.rto_risk_reasons ?? [],
+        addressQuality: x.address_quality,
+        addressIssues: x.address_issues,
+        pincode: x.ship_pincode,
       })),
     };
   });

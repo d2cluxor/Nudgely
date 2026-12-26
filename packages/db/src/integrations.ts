@@ -283,6 +283,8 @@ async function applyShiprocket(db: Queryable, workspaceId: string, body: unknown
         source: 'shiprocket',
       });
   }
+  // RTO: kept on the order, where later Shopify fulfilment updates cannot overwrite it (COD risk outcomes).
+  if (u.kind === 'rto') await db.query(`update orders set returned_at = coalesce(returned_at, now()) where id = $1`, [match.order_id]);
   if (u.kind === 'ndr' && !match.is_test && match.contact_id)
     await domainEvent(db, workspaceId, 'delivery.failed', 'delivery', id, match.contact_id, {
       order_id: match.order_id,

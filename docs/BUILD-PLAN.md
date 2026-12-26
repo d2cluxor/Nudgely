@@ -77,8 +77,8 @@ so nothing waits on paperwork.
 | C4  | Loyalty: Nector integration first — ✅ Done                                                                 | S      |
 | C5  | Integrations: Shiprocket delivery issues, GoKwik/Shopflo, Judge.me, Gorgias/Freshdesk — ✅ Done             | S each |
 | C6  | Predicted lifetime value, churn risk and next order date — ✅ Done                                          | M      |
-| C7  | Address check and RTO risk score for COD orders — **Next**                                                  | M      |
-| C8  | WhatsApp calling in the inbox                                                                               | L      |
+| C7  | Address check and RTO risk score for COD orders — ✅ Done                                                   | M      |
+| C8  | WhatsApp calling in the inbox — **Next**                                                                    | L      |
 | C9  | AI marketing agent that drafts campaigns and journeys                                                       | M      |
 | C10 | Native phone apps; ISO 27001 / SOC 2                                                                        | L      |
 

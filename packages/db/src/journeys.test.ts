@@ -149,6 +149,8 @@ describe.skipIf(!url)('journeys against Postgres', () => {
       'browse_abandonment',
       'cod_confirmation',
       'cod_to_prepaid',
+      'cod_high_risk_prepaid',
+      'cod_address_check',
       'order_confirmation',
       'order_status_updates',
       'order_cancellation',

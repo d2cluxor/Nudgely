@@ -376,6 +376,8 @@ export interface TestEventInput {
   noTracking?: boolean;
   /** Order only: two line items, so the order can ship in two parcels. */
   twoItems?: boolean;
+  /** Order only: an incomplete shipping address (no house number, no pincode) for the COD address check. */
+  badAddress?: boolean;
   /**
    * Shipment only: this is the first parcel of a split order, holding only the first item. A
    * later shipment without it is the second parcel, with everything else.
@@ -418,6 +420,7 @@ export async function sendTestStoreEvent(pool: Pool, actor: Actor, input: TestEv
         customerId,
         emailMarketing: input.emailMarketing,
         twoItems: input.twoItems,
+        address: input.badAddress ? { address1: 'Near temple', city: 'Pune', provinceCode: 'MH', zip: null } : undefined,
         landingSite: input.linkCode ? `/collections/all?utm_source=whatsapp&utm_medium=nudgely_campaign&ndg_ct=${input.linkCode}` : '/',
       });
       break;

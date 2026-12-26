@@ -157,6 +157,17 @@ export function TestEventForm({ action }: { action: Action }) {
           Two items (so it can ship in two parcels)
         </label>
       ) : null}
+      {isOrder ? (
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            name="badAddress"
+            data-testid="test-bad-address"
+            defaultChecked={state.values?.badAddress === 'on'}
+          />
+          Incomplete address (no house number or pincode), to try the COD address check
+        </label>
+      ) : null}
       {kind === 'shipment' ? (
         <div className="grid gap-3 sm:grid-cols-2">
           <div>

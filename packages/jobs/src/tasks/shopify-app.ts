@@ -152,7 +152,7 @@ async function writeBack(
   let done = 0;
   for (const a of await pendingOrderActions(pool, workspaceId, acct.storeId)) {
     try {
-      if (a.kind === 'tag') {
+      if (a.kind === 'tag' || a.kind === 'risk_tag') {
         if (a.tag) await client.tagOrder(acct.shop, acct.token, a.orderExternalId, [a.tag]);
       } else {
         await client.markOrderPaid(acct.shop, acct.token, a.orderExternalId);

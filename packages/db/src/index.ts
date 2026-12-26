@@ -9,6 +9,7 @@ export * from './templates';
 export * from './segments';
 export * from './rfm';
 export * from './predictions';
+export * from './cod-risk';
 export * from './jobs';
 export * from './channels';
 export * from './campaigns';
