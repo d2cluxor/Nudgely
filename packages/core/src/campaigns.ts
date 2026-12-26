@@ -225,6 +225,12 @@ export interface SendValues {
   loyaltyExpiresOn?: string | null;
   loyaltyTier?: string | null;
   loyaltyReferralLink?: string | null;
+  /** App integrations: failed delivery (Shiprocket NDR) and product reviews (Judge.me). */
+  deliveryReason?: string | null;
+  deliveryCourier?: string | null;
+  deliveryAwb?: string | null;
+  reviewRating?: string | null;
+  reviewProduct?: string | null;
   /** Payload per button index for quick-reply buttons (journey replies). */
   quickReplyPayloads?: Record<number, string>;
   /** API sends: a value per slot ("body.1", "header.1", "button.0") that wins over the binding. */
@@ -309,6 +315,21 @@ function valueFor(d: TemplateDraft, slot: string, v: SendValues): string {
         break;
       case 'loyalty.referral_link':
         value = v.loyaltyReferralLink?.trim() ?? '';
+        break;
+      case 'delivery.reason':
+        value = v.deliveryReason?.trim() ?? '';
+        break;
+      case 'delivery.courier':
+        value = v.deliveryCourier?.trim() ?? '';
+        break;
+      case 'delivery.awb':
+        value = v.deliveryAwb?.trim() ?? '';
+        break;
+      case 'review.rating':
+        value = v.reviewRating?.trim() ?? '';
+        break;
+      case 'review.product':
+        value = v.reviewProduct?.trim() ?? '';
         break;
       case 'payment.url':
         value = (slot.startsWith('button.') ? v.linkCode : v.paymentUrl)?.trim() ?? '';

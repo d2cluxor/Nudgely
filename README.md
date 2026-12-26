@@ -867,6 +867,18 @@ An agency gets its own login area for all its client brands. Rules (tiers, share
 - **White label:** the agency owner can switch on "Show my agency to client brands": client brands see the agency name and colour at the top of their sidebar, with "Powered by Nudgely".
 - **Not built yet:** the agency's own markup on the brand's price (the agency billing the brand itself), a custom domain or logo upload for white label, agency-level reports across brands, and automatic payouts.
 
+## App integrations (Settings → Integrations)
+
+Brands connect Shiprocket, GoKwik, Shopflo and Judge.me here so delivery problems, abandoned carts and new reviews start WhatsApp journeys. Rules for reading each app's events are in `packages/core/src/integrations.ts`; storage and processing in migration 071 and `packages/db/src/integrations.ts`; the webhook in `apps/ingress/src/lib/app-webhooks.ts`; the screen in `apps/web/src/app/(dashboard)/w/[slug]/settings/integrations/page.tsx`.
+
+- **Connect:** each app gets one address, `/webhooks/apps/<key>`, where the key is 40 hex characters. Hex is used because Shiprocket rejects addresses that contain "sr", "kr" or "shiprocket", and hex has none of those letters. Shiprocket also gets a token, shown once, that the brand pastes as the security token; Shiprocket sends it back in `x-api-key` and only a hash is kept. The other apps rely on the secret address alone: GoKwik and Shopflo document no signing, and Judge.me signs with the store's private API token, which Nudgely does not hold.
+- **Shiprocket:** each update is matched to a parcel by AWB, or else to an order by its number, and the shipment status is kept. Out for delivery and delivered start the existing order status journey. A failed delivery attempt (NDR, status 21) starts the "Delivery: failed attempt (NDR)" journey, which asks the customer for a good time or a new address so the parcel is not returned. The test webhook Shiprocket sends when the address is saved (AWB 123456) is ignored. The same update delivered twice is used once. Shiprocket does not retry failed deliveries.
+- **GoKwik and Shopflo:** abandoned carts go into the same checkouts table as Shopify's, with source = app, and the contact is created or matched. The usual 30-minute abandonment sweep and the cart recovery journey take over from there. This needs a connected Shopify store. GoKwik's payload is not published, so common field names are read; confirm with a real event. Marketing consent is not taken from these carts.
+- **Judge.me:** `review/created` from a known contact (matched by email, then phone). 4–5 stars start the thank-you journey, 1–2 stars start the follow-up journey. Nudgely never creates contacts from reviews.
+- **Template values:** why delivery failed, courier name, tracking (AWB) number, review stars and reviewed product (also available to custom templates under "Delivery" and "Reviews").
+- **Where it shows:** each app's connection with its event count, and a Recent events list with what happened to each event.
+- **Not built yet:** Gorgias/Freshdesk helpdesk sync, the Judge.me HMAC check, Shiprocket NDR actions (re-attempt or return) from the inbox, and reading Shiprocket status by API to catch missed webhooks.
+
 ## Loyalty with Nector (Settings → Loyalty)
 
 Brands that run their loyalty program on Nector connect it here, and Nudgely messages customers on WhatsApp about it. Rules for reading Nector events are in `packages/core/src/loyalty.ts`; storage and processing in migration 070 and `packages/db/src/loyalty.ts`; the webhook at `apps/ingress/src/app/webhooks/loyalty/[provider]/[key]/route.ts`; the worker step in `packages/jobs/src/tasks/loyalty.ts`.

@@ -64,6 +64,7 @@ import { instagramEventsProcess, instagramEventsSweep, instagramWork } from './t
 import { rcsEventsProcess, smsReportsProcess, smsSweep, smsWork } from './tasks/sms';
 import { partnerCommissionsSweep } from './tasks/partners';
 import { loyaltyEventsProcess, loyaltyEventsSweep } from './tasks/loyalty';
+import { integrationEventsProcess, integrationEventsSweep } from './tasks/integrations';
 import {
   emailDomainCheck,
   emailDomainsSweep,
@@ -110,6 +111,7 @@ export const ALL_TASKS: AnyTask[] = [
   smsReportsProcess,
   rcsEventsProcess,
   loyaltyEventsProcess,
+  integrationEventsProcess,
 ];
 export const ALL_SCHEDULES: ScheduleDef[] = [
   segmentsDueSweep,
@@ -142,6 +144,7 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   smsSweep,
   partnerCommissionsSweep,
   loyaltyEventsSweep,
+  integrationEventsSweep,
 ];
 /** Local concurrency per queue (doc 04 §7 lists the hosted limits). */
 export const DEFAULT_QUEUES: Record<string, number> = {

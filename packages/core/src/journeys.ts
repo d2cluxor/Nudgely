@@ -130,6 +130,8 @@ export const TRIGGER_LABELS: Record<string, string> = {
   loyalty_coupon_issued: 'They got a loyalty coupon',
   loyalty_tier_changed: 'Their loyalty tier changed',
   loyalty_referral_reward: 'They got a referral reward',
+  delivery_failed: 'A delivery attempt failed (NDR)',
+  review_created: 'They left a product review',
 };
 
 /** Domain event type (outbox) → journey trigger type. */
@@ -156,6 +158,9 @@ export const EVENT_TRIGGERS: Record<string, string> = {
   'loyalty.coupon_issued': 'loyalty_coupon_issued',
   'loyalty.tier_changed': 'loyalty_tier_changed',
   'loyalty.referral_reward': 'loyalty_referral_reward',
+  // App integrations (Settings → Integrations): Shiprocket NDR, Judge.me reviews.
+  'delivery.failed': 'delivery_failed',
+  'review.created': 'review_created',
 };
 
 /**

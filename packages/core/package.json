@@ -23,6 +23,7 @@
     "./rcs": "./src/rcs.ts",
     "./partners": "./src/partners.ts",
     "./loyalty": "./src/loyalty.ts",
+    "./integrations": "./src/integrations.ts",
     "./ai": "./src/ai.ts",
     "./alerts": "./src/alerts.ts",
     "./campaign-plans": "./src/campaign-plans.ts",

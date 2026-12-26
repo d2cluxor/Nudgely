@@ -59,3 +59,4 @@ export * from './email';
 export * from './push';
 export * from './partners';
 export * from './loyalty';
+export * from './integrations';

@@ -111,6 +111,9 @@ export const INSTALLABLE_PLAYBOOKS = [
   'loyalty_coupon',
   'loyalty_tier_up',
   'loyalty_referral_reward',
+  'ndr_delivery_failed',
+  'review_thank_you',
+  'review_low_rating',
 ] as const;
 /** Playbooks that can be set up more than once (one journey per event name). */
 const REPEATABLE_PLAYBOOKS = ['api_event'];
@@ -378,6 +381,13 @@ function installNotes(def: JourneyDefinition): string[] {
         ? 'Only moves up a tier start this journey; moving down does not.'
         : 'One message per event: the same event sent twice by Nector is only used once.',
     );
+  if (def.trigger?.type === 'delivery_failed')
+    notes.push(
+      'Starts when Shiprocket reports a failed delivery attempt (NDR) for one of your orders, matched by tracking number or order number. Connect Shiprocket in Settings → Integrations first.',
+      'Replies come to your inbox: reschedule or update the address in Shiprocket (couriers usually return the parcel after 24–48 hours without action).',
+    );
+  if (def.trigger?.type === 'review_created')
+    notes.push('Starts when Judge.me reports a new review from someone who is already a contact here (matched by email, then phone). Connect Judge.me in Settings → Integrations first.');
   if (def.trigger?.type === 'api_event')
     notes.push(
       'Starts each time your system sends this event for a known contact through POST /v1/events. Put template values in properties.variables, for example {"body.3": "you are now a Gold member."}.',
@@ -684,6 +694,42 @@ export function starterTemplates(linkBase: string): Record<string, TemplateDraft
         'body.2': { sample: 'Chai Co', binding: 'shop.name' },
         'body.3': { sample: 'NECREF1', binding: 'loyalty.coupon_code', fallback: 'points in your account' },
         'body.4': { sample: 'https://chai.example/r/PRIYA10', binding: 'loyalty.referral_link', fallback: 'ask us for your link' },
+      },
+    },
+    ndr_delivery_failed: {
+      ...base,
+      name: 'ndr_delivery_failed',
+      category: 'utility',
+      body: 'Hi {{1}}, {{2}} could not deliver your order {{3}} today ({{4}}). Reply to this message with a good time or an updated address and we will arrange another attempt.',
+      buttons: [],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: 'Delhivery', binding: 'delivery.courier', fallback: 'the courier' },
+        'body.3': { sample: '#1042', binding: 'order.name' },
+        'body.4': { sample: 'Customer not available', binding: 'delivery.reason', fallback: 'no one was available' },
+      },
+    },
+    review_thank_you: {
+      ...base,
+      name: 'review_thank_you',
+      category: 'marketing',
+      body: 'Thank you for reviewing {{1}}, {{2}}! It means a lot to our small team at {{3}}. We hope to see you again soon.',
+      buttons: [],
+      variables: {
+        'body.1': { sample: 'Masala Chai', binding: 'review.product', fallback: 'your order' },
+        'body.2': name,
+        'body.3': { sample: 'Chai Co', binding: 'shop.name' },
+      },
+    },
+    review_low_rating: {
+      ...base,
+      name: 'review_low_rating',
+      category: 'utility',
+      body: 'Hi {{1}}, we are sorry {{2}} did not meet your expectations. Please reply here and tell us what went wrong so we can make it right.',
+      buttons: [],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: 'Masala Chai', binding: 'review.product', fallback: 'your order' },
       },
     },
     cod_confirm: {
@@ -1737,7 +1783,7 @@ async function exitEnrollment(db: Queryable, enrollmentId: string, status: Enrol
 }
 
 /** Playbook categories whose journeys send marketing; an opt-out ends them (doc 07 §4). */
-const MARKETING_PLAYBOOK_CATEGORIES = ['cart_recovery', 'lifecycle', 'loyalty'];
+const MARKETING_PLAYBOOK_CATEGORIES = ['cart_recovery', 'lifecycle', 'loyalty', 'reviews'];
 
 /**
  * End a contact's running journeys after an opt-out keyword: marketing journeys for STOP,
@@ -1902,6 +1948,12 @@ async function triggerContext(db: Queryable, ev: DomainEventRow): Promise<Record
   }
   // Loyalty webhooks: the values were read and checked when the webhook was processed.
   if (ev.aggregate_type === 'loyalty') return { loyalty: ev.payload };
+  // App integrations: a failed delivery attempt (Shiprocket NDR) with its order; a review (Judge.me).
+  if (ev.aggregate_type === 'delivery') {
+    const order = typeof ev.payload.order_id === 'string' ? await orderContext(db, ev.payload.order_id) : null;
+    return order ? { order, delivery: ev.payload } : null;
+  }
+  if (ev.aggregate_type === 'review') return { review: ev.payload };
   if (ev.aggregate_type === 'product' && ev.aggregate_id) {
     const product = await productContext(db, ev.aggregate_id);
     if (!product) return null;
@@ -2472,6 +2524,8 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
     const payment = (e.context.payment ?? {}) as Record<string, unknown>;
     const product = (e.context.product ?? {}) as Record<string, unknown>;
     const loyalty = (e.context.loyalty ?? {}) as Record<string, unknown>;
+    const delivery = (e.context.delivery ?? {}) as Record<string, unknown>;
+    const review = (e.context.review ?? {}) as Record<string, unknown>;
     const { components, missing } = buildSendComponents(d, {
       firstName: contact.first_name,
       fullName: [contact.first_name, contact.last_name].filter(Boolean).join(' '),
@@ -2497,6 +2551,11 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
       loyaltyExpiresOn: formatLoyaltyDate(loyalty.expires_on as string | null),
       loyaltyTier: (loyalty.tier as string | null) ?? null,
       loyaltyReferralLink: (loyalty.referral_link as string | null) ?? null,
+      deliveryReason: (delivery.reason as string | null) ?? null,
+      deliveryCourier: (delivery.courier as string | null) ?? null,
+      deliveryAwb: (delivery.awb as string | null) ?? null,
+      reviewRating: review.rating == null ? null : String(review.rating),
+      reviewProduct: (review.product_title as string | null) ?? null,
       // API events: "variables" in the event fill template slots, as in POST /v1/messages.
       ...(e.trigger_type === 'api_event' ? { overrides: eventVariables(e.context.trigger_event) } : {}),
       paymentUrl: (payment.url as string | null) ?? null,

@@ -18,6 +18,12 @@ const SECTIONS = [
     live: true,
   },
   {
+    href: 'integrations',
+    label: 'Integrations',
+    description: 'Shiprocket delivery issues, GoKwik and Shopflo carts, Judge.me reviews.',
+    live: true,
+  },
+  {
     href: 'notifications',
     label: 'Phone and notifications',
     description: 'Install Nudgely on your phone and get a ping for new chats.',

@@ -2339,7 +2339,189 @@ values
   "max_enrollment_age": "P1D"
  }
 }$j$::jsonb,
- '[{"key": "loyalty_referral_reward", "channel": "whatsapp"}]'::jsonb)
+ '[{"key": "loyalty_referral_reward", "channel": "whatsapp"}]'::jsonb),
+
+('ndr_delivery_failed', 'Delivery: failed attempt (NDR)',
+ 'Tells customers when the courier could not deliver (Shiprocket NDR) and asks for a good time or a new address, so the parcel is not returned.',
+ 'transactional', 'P2', 'delivery_failed',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "delivery_failed"
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "delivery:{{event.delivery_id}}"
+ },
+ "goals": [],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Delivery failed",
+   "config": {
+    "template_key": "ndr_delivery_failed",
+    "max_delay": "PT6H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "PT12H"
+ }
+}$j$::jsonb,
+ '[{"key": "ndr_delivery_failed", "channel": "whatsapp"}]'::jsonb),
+
+('review_thank_you', 'Reviews: thank happy reviewers',
+ 'Thanks customers who leave a 4 or 5 star review on Judge.me.',
+ 'reviews', 'P2', 'review_created',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "review_created",
+  "filters": {
+   "op": "and",
+   "rules": [
+    {
+     "field": "event.rating",
+     "operator": "gte",
+     "value": 4
+    }
+   ]
+  }
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "review:{{event.review_id}}"
+ },
+ "goals": [],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Thank you",
+   "config": {
+    "template_key": "review_thank_you",
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P1D"
+ }
+}$j$::jsonb,
+ '[{"key": "review_thank_you", "channel": "whatsapp"}]'::jsonb),
+
+('review_low_rating', 'Reviews: follow up on low ratings',
+ 'Asks customers who leave a 1 or 2 star review on Judge.me what went wrong, so your team can reply in the inbox.',
+ 'reviews', 'P2', 'review_created',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "review_created",
+  "filters": {
+   "op": "and",
+   "rules": [
+    {
+     "field": "event.rating",
+     "operator": "lte",
+     "value": 2
+    }
+   ]
+  }
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "review:{{event.review_id}}"
+ },
+ "goals": [],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Follow up",
+   "config": {
+    "template_key": "review_low_rating",
+    "max_delay": "PT12H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P1D"
+ }
+}$j$::jsonb,
+ '[{"key": "review_low_rating", "channel": "whatsapp"}]'::jsonb)
 on conflict (key) do update set name = excluded.name, description = excluded.description,
   default_definition = excluded.default_definition, required_templates = excluded.required_templates,
   trigger_type = excluded.trigger_type,

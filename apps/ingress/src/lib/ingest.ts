@@ -12,7 +12,8 @@ export type InboundProvider =
   | 'razorpay'
   | 'shopify_billing'
   | 'storefront_pixel'
-  | 'nector';
+  | 'nector'
+  | 'app_webhook';
 
 export interface InboundEvent {
   provider: InboundProvider;
