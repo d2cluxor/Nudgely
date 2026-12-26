@@ -69,18 +69,18 @@ so nothing waits on paperwork.
 
 ### Phase C: April 2027 onward
 
-| #   | Gap                                                                                      | Effort |
-| --- | ---------------------------------------------------------------------------------------- | ------ |
-| C1  | Instagram DMs and comment-to-DM — ✅ Done                                                | L      |
-| C2  | SMS fallback with DLT templates ✅ Done; RCS — **Next**                                  | M + M  |
-| C3  | Agency and partner program: many brands per agency, own markup, commissions, white label | M–L    |
-| C4  | Loyalty: Nector integration first                                                        | S      |
-| C5  | Integrations: Shiprocket delivery issues, GoKwik/Shopflo, Judge.me, Gorgias/Freshdesk    | S each |
-| C6  | Predicted lifetime value, churn risk and next order date                                 | M      |
-| C7  | Address check and RTO risk score for COD orders                                          | M      |
-| C8  | WhatsApp calling in the inbox                                                            | L      |
-| C9  | AI marketing agent that drafts campaigns and journeys                                    | M      |
-| C10 | Native phone apps; ISO 27001 / SOC 2                                                     | L      |
+| #   | Gap                                                                                                 | Effort |
+| --- | --------------------------------------------------------------------------------------------------- | ------ |
+| C1  | Instagram DMs and comment-to-DM — ✅ Done                                                           | L      |
+| C2  | SMS fallback with DLT templates, and RCS cards with SMS fallback — ✅ Done                          | M + M  |
+| C3  | Agency and partner program: many brands per agency, own markup, commissions, white label — **Next** | M–L    |
+| C4  | Loyalty: Nector integration first                                                                   | S      |
+| C5  | Integrations: Shiprocket delivery issues, GoKwik/Shopflo, Judge.me, Gorgias/Freshdesk               | S each |
+| C6  | Predicted lifetime value, churn risk and next order date                                            | M      |
+| C7  | Address check and RTO risk score for COD orders                                                     | M      |
+| C8  | WhatsApp calling in the inbox                                                                       | L      |
+| C9  | AI marketing agent that drafts campaigns and journeys                                               | M      |
+| C10 | Native phone apps; ISO 27001 / SOC 2                                                                | L      |
 
 The older tables below stay for history: steps 6–10 and 13–18 are now inside phases A and B, and
 step 11 (admin console) is mostly done as the platform console at `/admin`.

@@ -26,7 +26,9 @@ import {
   listCatalogLinks,
   listChannelAccounts,
   listEmailSenders,
+  listRcsAgents,
   listSmsSenders,
+  recentRcs,
   recentSms,
   type ChannelAccount,
   type CatalogLink,
@@ -45,6 +47,7 @@ import { CatalogPanel } from '@/components/catalog-panel';
 import { EmbeddedSignup } from '@/components/embedded-signup';
 import { CheckChannelButton, ConnectWhatsAppForm, CopyField } from '@/components/channel-forms';
 import { EmailChannelSection } from '@/components/email-channel';
+import { RcsChannelSection } from '@/components/rcs-channel';
 import { SmsChannelSection } from '@/components/sms-channel';
 import { ActionButton } from '@/components/forms';
 import { TopBar } from '@/components/top-bar';
@@ -470,12 +473,15 @@ export default async function ChannelsPage({
   const accounts = await listChannelAccounts(appPool(), actor);
   const catalogs = new Map((await listCatalogLinks(appPool(), actor)).map((c) => [c.accountId, c]));
   const canManage = can(membership.role, 'channels.manage');
-  const [emailSenders, emailSettings, smsSenders, smsRecent] = await Promise.all([
-    listEmailSenders(appPool(), actor),
-    getEmailSettings(appPool(), actor),
-    listSmsSenders(appPool(), actor),
-    recentSms(appPool(), actor, 10),
-  ]);
+  const [emailSenders, emailSettings, smsSenders, smsRecent, rcsAgents, rcsRecent] =
+    await Promise.all([
+      listEmailSenders(appPool(), actor),
+      getEmailSettings(appPool(), actor),
+      listSmsSenders(appPool(), actor),
+      recentSms(appPool(), actor, 10),
+      listRcsAgents(appPool(), actor),
+      recentRcs(appPool(), actor, 10),
+    ]);
   const ingressBase =
     (process.env.INGRESS_PUBLIC_URL || process.env.LINK_BASE_URL || '').replace(/\/+$/, '') || null;
   const whatsapp = accounts.filter((a) => a.channel === 'whatsapp');
@@ -650,6 +656,15 @@ export default async function ChannelsPage({
           slug={slug}
           senders={smsSenders}
           recent={smsRecent}
+          canManage={canManage}
+          sandboxEnabled={sandboxChannelEnabled()}
+          ingressBase={ingressBase}
+        />
+
+        <RcsChannelSection
+          slug={slug}
+          agents={rcsAgents}
+          recent={rcsRecent}
           canManage={canManage}
           sandboxEnabled={sandboxChannelEnabled()}
           ingressBase={ingressBase}

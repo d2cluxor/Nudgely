@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./resend": "./src/resend-email.ts"
+    "./resend": "./src/resend-email.ts",
+    "./google-rbm": "./src/google-rbm.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

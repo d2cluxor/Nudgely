@@ -61,7 +61,7 @@ import {
 import { mediaDownload, mediaSweep } from './tasks/media';
 import { pushNotify, pushNotifySweep } from './tasks/push';
 import { instagramEventsProcess, instagramEventsSweep, instagramWork } from './tasks/instagram';
-import { smsReportsProcess, smsSweep, smsWork } from './tasks/sms';
+import { rcsEventsProcess, smsReportsProcess, smsSweep, smsWork } from './tasks/sms';
 import {
   emailDomainCheck,
   emailDomainsSweep,
@@ -106,6 +106,7 @@ export const ALL_TASKS: AnyTask[] = [
   instagramWork,
   smsWork,
   smsReportsProcess,
+  rcsEventsProcess,
 ];
 export const ALL_SCHEDULES: ScheduleDef[] = [
   segmentsDueSweep,

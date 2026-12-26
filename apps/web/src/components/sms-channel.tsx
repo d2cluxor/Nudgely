@@ -17,7 +17,7 @@ type Recent = {
   text: string;
   status: string;
   error: string | null;
-  fallback: boolean;
+  fallback: 'whatsapp' | 'rcs' | null;
   at: Date;
   test: boolean;
 };
@@ -209,7 +209,9 @@ export function SmsChannelSection({
                   <p className="text-xs text-fg-muted">
                     {r.to} · {timeFmt.format(r.at)}
                     {r.test ? ' · test' : ''}
-                    {r.fallback ? ' · instead of WhatsApp' : ''}
+                    {r.fallback
+                      ? ` · instead of ${r.fallback === 'rcs' ? 'an RCS card' : 'WhatsApp'}`
+                      : ''}
                     {r.error ? ` · ${failureInfo(r.error).label}` : ''}
                   </p>
                 </div>

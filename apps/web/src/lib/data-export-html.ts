@@ -19,7 +19,12 @@ const fmt = new Intl.DateTimeFormat('en-IN', {
 });
 const when = (iso: string | null | undefined) => (iso ? fmt.format(new Date(iso)) : '—');
 const words = (v: string | null | undefined) => (v ? v.replace(/_/g, ' ') : '—');
-const CHANNEL: Record<string, string> = { whatsapp: 'WhatsApp', email: 'Email', sms: 'SMS' };
+const CHANNEL: Record<string, string> = {
+  whatsapp: 'WhatsApp',
+  email: 'Email',
+  sms: 'SMS',
+  rcs: 'RCS',
+};
 const PURPOSE: Record<string, string> = {
   marketing: 'Offers',
   transactional: 'Order updates',

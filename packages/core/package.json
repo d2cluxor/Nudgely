@@ -20,6 +20,7 @@
     "./journey-editor": "./src/journey-editor.ts",
     "./instagram": "./src/instagram.ts",
     "./sms": "./src/sms.ts",
+    "./rcs": "./src/rcs.ts",
     "./ai": "./src/ai.ts",
     "./alerts": "./src/alerts.ts",
     "./campaign-plans": "./src/campaign-plans.ts",

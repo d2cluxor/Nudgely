@@ -1,14 +1,16 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { BadgeCheck, CircleDashed, MessageSquareText } from 'lucide-react';
+import { BadgeCheck, CircleDashed, MessageSquareText, Sparkles } from 'lucide-react';
 import { can } from '@nudgely/core';
-import { listSmsSenders, listSmsTemplates } from '@nudgely/db';
+import { listRcsAgents, listSmsSenders, listSmsTemplates } from '@nudgely/db';
+import { removeRcsCardAction, saveRcsCardAction, testRcsCardAction } from '@/app/rcs-actions';
 import {
   archiveSmsTemplateAction,
   saveSmsTemplateAction,
   testSmsTemplateAction,
 } from '@/app/sms-actions';
 import { ActionButton } from '@/components/forms';
+import { RcsCardForm, RcsTestForm } from '@/components/rcs-forms';
 import { SmsTemplateForm, SmsTestForm } from '@/components/sms-forms';
 import { TemplateTabs } from '@/components/template-tabs';
 import { TopBar } from '@/components/top-bar';
@@ -29,11 +31,16 @@ export default async function SmsTemplatesPage({
   const { user, membership } = await requireMembership(slug);
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
   const canWrite = can(membership.role, 'templates.write');
-  const [templates, senders] = await Promise.all([
+  const channels = can(membership.role, 'channels.read');
+  const [templates, senders, agents] = await Promise.all([
     listSmsTemplates(appPool(), actor),
-    can(membership.role, 'channels.read') ? listSmsSenders(appPool(), actor) : Promise.resolve([]),
+    channels ? listSmsSenders(appPool(), actor) : Promise.resolve([]),
+    channels ? listRcsAgents(appPool(), actor) : Promise.resolve([]),
   ]);
   const hasSender = senders.some((s) => s.status === 'active');
+  const agent =
+    agents.find((a) => a.status === 'active' && a.provider !== 'rcs_sandbox') ??
+    agents.find((a) => a.status === 'active');
   const brand = membership.name || 'Your brand';
 
   return (
@@ -76,6 +83,17 @@ export default async function SmsTemplatesPage({
                         : ''}
                     </span>
                     <span className="flex-1" />
+                    {t.rcsCard ? (
+                      <span
+                        className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary"
+                        data-testid="sms-has-rcs"
+                      >
+                        <Sparkles aria-hidden className="size-3.5" /> RCS card
+                        {t.stats.rcs30d
+                          ? ` · ${t.stats.rcs30d.toLocaleString('en-IN')} delivered`
+                          : ''}
+                      </span>
+                    ) : null}
                     {!t.dltTemplateId ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-warning-bg px-2 py-0.5 text-xs font-medium text-warning">
                         <CircleDashed aria-hidden className="size-3.5" /> Needs DLT id
@@ -115,6 +133,58 @@ export default async function SmsTemplatesPage({
                             </p>
                           </div>
                         ) : null}
+                        <section
+                          aria-label="RCS card"
+                          className="rounded-lg border border-border bg-surface-2/50 p-3"
+                          data-testid="rcs-card-section"
+                        >
+                          <div className="mb-2 flex items-center gap-2">
+                            <Sparkles aria-hidden className="size-4 text-primary" />
+                            <h3 className="flex-1 font-semibold">RCS card (optional)</h3>
+                            {t.rcsCard ? (
+                              <ActionButton
+                                action={removeRcsCardAction.bind(null, slug, t.id)}
+                                label="Remove card"
+                                tone="danger"
+                                confirmText="Remove the RCS card? Everyone gets the plain SMS."
+                              />
+                            ) : null}
+                          </div>
+                          <p className="mb-3 text-sm text-fg-muted">
+                            Android phones with RCS get a branded card with a picture and buttons
+                            instead of this SMS. If the phone has no RCS, or the card is not
+                            delivered in time, the SMS above goes instead — never both.
+                          </p>
+                          {agent ? (
+                            <>
+                              <RcsCardForm
+                                action={saveRcsCardAction.bind(null, slug, t.id)}
+                                initial={t.rcsCard}
+                                waitSeconds={t.rcsWaitSeconds}
+                                brand={brand}
+                                agentName={
+                                  agent.provider === 'rcs_sandbox' ? brand : agent.displayName
+                                }
+                              />
+                              {t.rcsCard ? (
+                                <div className="mt-3 border-t border-border pt-3">
+                                  <RcsTestForm action={testRcsCardAction.bind(null, slug, t.id)} />
+                                </div>
+                              ) : null}
+                            </>
+                          ) : (
+                            <p className="rounded-md bg-info-bg p-3 text-sm text-info">
+                              To add a card,{' '}
+                              <Link
+                                href={`/w/${slug}/settings/channels`}
+                                className="font-medium underline"
+                              >
+                                connect an RCS agent
+                              </Link>{' '}
+                              first.
+                            </p>
+                          )}
+                        </section>
                         <ActionButton
                           action={archiveSmsTemplateAction.bind(null, slug, t.id)}
                           label="Delete"

@@ -5,7 +5,10 @@ import {
   SMS_LIMITS,
   assertCan,
   cleanSmsTemplate,
+  fillRcsCard,
   fillSms,
+  rbmAgentMessage,
+  type RcsCard,
   headerProblem,
   isIndianMobile,
   normalizePhone,
@@ -189,6 +192,15 @@ async function activeSender(db: Queryable): Promise<SenderRow | null> {
   return r.rows[0] ?? null;
 }
 
+/** The RCS agent cards go out from: a real one before a test one. */
+async function activeRcsAgent(db: Queryable): Promise<{ id: string; rcs_agent_id: string } | null> {
+  const r = await db.query<{ id: string; rcs_agent_id: string }>(
+    `select id, rcs_agent_id from channel_accounts
+      where channel = 'rcs' and status = 'active' and rcs_agent_id is not null order by (provider = 'rcs_sandbox'), created_at limit 1`,
+  );
+  return r.rows[0] ?? null;
+}
+
 // ---------------------------------------------------------------------------
 // Templates
 // ---------------------------------------------------------------------------
@@ -200,7 +212,10 @@ export interface SmsTemplate {
   dltTemplateId: string | null;
   verifiedAt: Date | null;
   lastTestStatus: string | null;
-  stats: { sent30d: number; delivered30d: number; failed30d: number };
+  /** Optional RCS card sent first to phones with RCS (C2 part 2). */
+  rcsCard: RcsCard | null;
+  rcsWaitSeconds: number;
+  stats: { sent30d: number; delivered30d: number; failed30d: number; rcs30d: number };
 }
 
 export async function listSmsTemplates(pool: Pool, actor: Actor): Promise<SmsTemplate[]> {
@@ -208,9 +223,10 @@ export async function listSmsTemplates(pool: Pool, actor: Actor): Promise<SmsTem
   return withWorkspace(pool, ctx(actor), async (db) => {
     const r = await db.query<{
       id: string; name: string; purpose: SmsPurpose; body: string; dlt_template_id: string | null; verified_at: Date | null;
-      last_test_status: string | null; sent: number; delivered: number; failed: number;
+      last_test_status: string | null; sent: number; delivered: number; failed: number; rcs_card: RcsCard | null; rcs_wait_seconds: number; rcs: number;
     }>(
-      `select t.id, t.name, t.purpose, t.body, t.dlt_template_id, t.verified_at, t.last_test_status,
+      `select t.id, t.name, t.purpose, t.body, t.dlt_template_id, t.verified_at, t.last_test_status, t.rcs_card, t.rcs_wait_seconds,
+              count(m.id) filter (where m.channel = 'rcs' and m.status in ('delivered', 'read'))::int as rcs,
               count(m.id) filter (where m.status in ('sent', 'delivered', 'read'))::int as sent,
               count(m.id) filter (where m.status in ('delivered', 'read'))::int as delivered,
               count(m.id) filter (where m.status = 'failed')::int as failed
@@ -220,7 +236,8 @@ export async function listSmsTemplates(pool: Pool, actor: Actor): Promise<SmsTem
     );
     return r.rows.map((x) => ({
       id: x.id, name: x.name, purpose: x.purpose, body: x.body, dltTemplateId: x.dlt_template_id, verifiedAt: x.verified_at,
-      lastTestStatus: x.last_test_status, stats: { sent30d: x.sent, delivered30d: x.delivered, failed30d: x.failed },
+      lastTestStatus: x.last_test_status, rcsCard: x.rcs_card, rcsWaitSeconds: x.rcs_wait_seconds,
+      stats: { sent30d: x.sent, delivered30d: x.delivered, failed30d: x.failed, rcs30d: x.rcs },
     }));
   });
 }
@@ -273,11 +290,13 @@ interface TemplateRow {
   purpose: SmsPurpose;
   body: string;
   dlt_template_id: string | null;
+  rcs_card: RcsCard | null;
+  rcs_wait_seconds: number;
 }
 
 async function templateRow(db: Queryable, id: string): Promise<TemplateRow | null> {
   if (!isUuid(id)) return null;
-  const r = await db.query<TemplateRow>(`select id, purpose, body, dlt_template_id from sms_templates where id = $1 and archived_at is null`, [id]);
+  const r = await db.query<TemplateRow>(`select id, purpose, body, dlt_template_id, rcs_card, rcs_wait_seconds from sms_templates where id = $1 and archived_at is null`, [id]);
   return r.rows[0] ?? null;
 }
 
@@ -363,9 +382,15 @@ export type QueueSmsResult = { ok: true; messageId: string } | { ok: false; reas
 export async function queueSms(
   db: Queryable,
   workspaceId: string,
-  input: { contactId: string; templateId: string; values: SmsValues; key: string; journeyId?: string | null; enrollmentId?: string | null; fallbackFor?: string | null },
+  input: {
+    contactId: string; templateId: string; values: SmsValues; key: string; journeyId?: string | null; enrollmentId?: string | null; fallbackFor?: string | null;
+    /** What the SMS replaces: a failed WhatsApp message (default) or an undelivered RCS card. */
+    fallbackFrom?: 'whatsapp' | 'rcs';
+    /** Skip the RCS card (the SMS that follows a card that was not delivered). */
+    noRcs?: boolean;
+  },
 ): Promise<QueueSmsResult> {
-  const dup = await db.query<{ id: string }>(`select id from messages where idempotency_key = $1 and channel = 'sms' limit 1`, [input.key]);
+  const dup = await db.query<{ id: string }>(`select id from messages where idempotency_key = $1 and channel in ('sms', 'rcs') limit 1`, [input.key]);
   if (dup.rows[0]) return { ok: true, messageId: dup.rows[0].id };
   const t = await templateRow(db, input.templateId);
   if (!t) return { ok: false, reason: 'template_missing' };
@@ -376,29 +401,53 @@ export async function queueSms(
   const gate = await smsGate(db, input.contactId, t.purpose);
   if (gate.reason) return { ok: false, reason: gate.reason };
   const brand = await db.query<{ name: string }>(`select name from workspaces where id = $1`, [workspaceId]);
-  const filled = fillSms(t.body, { brand_name: brand.rows[0]?.name.slice(0, 30) ?? null, first_name: gate.firstName, ...input.values });
+  const values: SmsValues = { brand_name: brand.rows[0]?.name.slice(0, 30) ?? null, first_name: gate.firstName, ...input.values };
+  const filled = fillSms(t.body, values);
   if (filled.missing.length) return { ok: false, reason: 'missing_variable' };
   if (filled.tooLong.length) return { ok: false, reason: 'variable_too_long' };
   const window = t.purpose === 'marketing' ? promoWindow(new Date()) : { open: true, next: new Date() };
+  // RCS first: the card goes to phones with RCS; the SMS follows only if the card is not delivered.
+  const agent = !input.noRcs && t.rcs_card ? await activeRcsAgent(db) : null;
+  if (agent && t.rcs_card) {
+    const card = fillRcsCard(t.rcs_card, values);
+    if (!card.missing.length) {
+      const r = await db.query<{ id: string }>(
+        `insert into messages (workspace_id, channel, channel_account_id, contact_id, to_address, purpose, idempotency_key, status, rendered,
+                               sms_template_id, journey_id, journey_enrollment_id, scheduled_at)
+         values ($1, 'rcs', $2, $3, $4, $5, $6, 'queued', $7, $8, $9, $10, $11) returning id`,
+        [
+          workspaceId, agent.id, input.contactId, gate.phone, t.purpose === 'marketing' ? 'marketing' : 'transactional', input.key,
+          {
+            kind: 'rcs', agent_id: agent.rcs_agent_id, text: filled.text, card: card.card, purpose: t.purpose, wait_seconds: t.rcs_wait_seconds,
+            body: rbmAgentMessage({ card: card.card }, { purpose: t.purpose, ttlSeconds: t.rcs_wait_seconds }),
+            sms_fallback: { template_id: t.id, values: input.values },
+            ...(input.fallbackFor ? { fallback_for: input.fallbackFor, fallback_from: input.fallbackFrom ?? 'whatsapp' } : {}),
+          },
+          t.id, input.journeyId ?? null, input.enrollmentId ?? null, window.open ? null : window.next,
+        ],
+      );
+      return { ok: true, messageId: r.rows[0]!.id };
+    }
+  }
   const r = await db.query<{ id: string }>(
     `insert into messages (workspace_id, channel, channel_account_id, contact_id, to_address, purpose, idempotency_key, status, rendered,
                            sms_template_id, sms_segments, journey_id, journey_enrollment_id, scheduled_at)
      values ($1, 'sms', $2, $3, $4, $5, $6, 'queued', $7, $8, $9, $10, $11, $12) returning id`,
     [
       workspaceId, sender.id, input.contactId, gate.phone, t.purpose === 'marketing' ? 'marketing' : 'transactional', input.key,
-      renderedFor(sender, t, filled.text, input.fallbackFor ? { fallback_for: input.fallbackFor } : {}), t.id,
+      renderedFor(sender, t, filled.text, input.fallbackFor ? { fallback_for: input.fallbackFor, fallback_from: input.fallbackFrom ?? 'whatsapp' } : {}), t.id,
       smsSegments(filled.text).segments, input.journeyId ?? null, input.enrollmentId ?? null, window.open ? null : window.next,
     ],
   );
   return { ok: true, messageId: r.rows[0]!.id };
 }
 
-/** Failed WhatsApp messages that asked for an SMS fallback get it (once). */
+/** Failed WhatsApp messages and undelivered RCS cards that carry an SMS fallback get it (once). */
 export async function queueSmsFallbacks(pool: Pool, workspaceId: string, limit = 100): Promise<{ queued: number; skipped: number }> {
   return withWorkspace(pool, sys(workspaceId), async (db) => {
-    const r = await db.query<{ id: string; contact_id: string | null; journey_id: string | null; journey_enrollment_id: string | null; fb: { template_id?: string; values?: SmsValues } }>(
-      `select id, contact_id, journey_id, journey_enrollment_id, rendered->'sms_fallback' as fb from messages
-        where channel = 'whatsapp' and status = 'failed' and rendered ? 'sms_fallback' and rendered->>'sms_fallback_done' is null
+    const r = await db.query<{ id: string; channel: string; contact_id: string | null; journey_id: string | null; journey_enrollment_id: string | null; fb: { template_id?: string; values?: SmsValues } }>(
+      `select id, channel::text, contact_id, journey_id, journey_enrollment_id, rendered->'sms_fallback' as fb from messages
+        where channel in ('whatsapp', 'rcs') and status = 'failed' and rendered ? 'sms_fallback' and rendered->>'sms_fallback_done' is null
           and failed_at > now() - interval '1 day'
         order by failed_at limit $1 for update skip locked`,
       [Math.min(Math.max(limit, 1), 500)],
@@ -409,7 +458,8 @@ export async function queueSmsFallbacks(pool: Pool, workspaceId: string, limit =
       const res = m.contact_id && m.fb?.template_id
         ? await queueSms(db, workspaceId, {
             contactId: m.contact_id, templateId: m.fb.template_id, values: m.fb.values ?? {}, key: `smsfb:${m.id}`,
-            journeyId: m.journey_id, enrollmentId: m.journey_enrollment_id, fallbackFor: m.id,
+            journeyId: m.journey_id, enrollmentId: m.journey_enrollment_id,
+            fallbackFor: m.id, fallbackFrom: m.channel === 'rcs' ? 'rcs' : 'whatsapp', noRcs: m.channel === 'rcs',
           })
         : { ok: false as const, reason: 'invalid_recipient' };
       if (res.ok) queued++;
@@ -631,12 +681,13 @@ export async function workspacesWithPendingSmsReports(pool: Pool, limit = 200): 
 }
 
 /** Recent SMS for the channels page. */
-export async function recentSms(pool: Pool, actor: Actor, limit = 20): Promise<Array<{ id: string; to: string; text: string; status: string; error: string | null; fallback: boolean; at: Date; test: boolean }>> {
+export async function recentSms(pool: Pool, actor: Actor, limit = 20): Promise<Array<{ id: string; to: string; text: string; status: string; error: string | null; fallback: 'whatsapp' | 'rcs' | null; at: Date; test: boolean }>> {
   assertCan(actor.role, 'channels.read');
   const pii = actor.role === 'owner' || actor.role === 'admin' || actor.role === 'support';
   return withWorkspace(pool, ctx(actor), async (db) => {
-    const r = await db.query<{ id: string; to_address: string | null; text: string | null; status: string; error_code: string | null; fallback: boolean; created_at: Date; test: boolean }>(
-      `select id, to_address, rendered->>'text' as text, status::text, error_code, rendered ? 'fallback_for' as fallback, created_at,
+    const r = await db.query<{ id: string; to_address: string | null; text: string | null; status: string; error_code: string | null; fallback: 'whatsapp' | 'rcs' | null; created_at: Date; test: boolean }>(
+      `select id, to_address, rendered->>'text' as text, status::text, error_code,
+              case when rendered ? 'fallback_for' then coalesce(rendered->>'fallback_from', 'whatsapp') end as fallback, created_at,
               idempotency_key like 'smstest:%' as test
          from messages where channel = 'sms' order by created_at desc limit $1`,
       [Math.min(Math.max(limit, 1), 100)],

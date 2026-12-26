@@ -5,6 +5,7 @@ import {
   type AdapterContext,
   type AiResponder,
   type InstagramProvider,
+  type RcsProvider,
   type SmsProvider,
   type WhatsAppProvider,
 } from '@nudgely/core/ports';
@@ -14,6 +15,7 @@ import { MetaCloudWhatsAppProvider } from './meta-whatsapp';
 import { SandboxWhatsAppProvider } from './sandbox-whatsapp';
 import { MetaInstagramProvider, SandboxInstagramProvider } from './meta-instagram';
 import { Msg91SmsProvider, SandboxSmsProvider } from './msg91-sms';
+import { GoogleRbmProvider, SandboxRcsProvider } from './google-rbm';
 
 export { SandboxWhatsAppProvider } from './sandbox-whatsapp';
 export {
@@ -38,6 +40,27 @@ export function smsProviderFor(provider: string): SmsProvider {
   if (provider === 'sms_sandbox') return smsSandbox;
   if (provider === 'sms_msg91')
     return (msg91 ??= new Msg91SmsProvider({ baseUrl: process.env.MSG91_BASE_URL || undefined }));
+  throw new ProviderError('provider_unavailable', false, `adapter_missing:${provider}`);
+}
+
+export {
+  GoogleRbmProvider,
+  SandboxRcsProvider,
+  parseRbmSecret,
+  sandboxRcsBehaviour,
+  verifyRbmSignature,
+  type GoogleRbmOptions,
+  type RbmSecret,
+} from './google-rbm';
+
+const rcsSandbox = new SandboxRcsProvider();
+let rbm: GoogleRbmProvider | undefined;
+
+/** RCS provider for a channel account's `provider`: `rcs_sandbox` or `rcs_google`. */
+export function rcsProviderFor(provider: string): RcsProvider {
+  if (provider === 'rcs_sandbox') return rcsSandbox;
+  if (provider === 'rcs_google')
+    return (rbm ??= new GoogleRbmProvider({ baseUrl: process.env.RBM_BASE_URL || undefined }));
   throw new ProviderError('provider_unavailable', false, `adapter_missing:${provider}`);
 }
 

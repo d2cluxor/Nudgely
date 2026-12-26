@@ -843,7 +843,18 @@ SMS reaches customers who are not on WhatsApp, and is the backup when a WhatsApp
 - **Journeys**: a **Send SMS** step, and on every WhatsApp step **If WhatsApp fails, send SMS**. The backup goes once: when WhatsApp cannot be tried (no WhatsApp consent, not on WhatsApp, template not approved, number paused) or when the message fails later.
 - **Who gets SMS**: Indian mobiles only. Order updates go to people with an order or transactional consent who have not opted out of SMS. Promotions need SMS marketing consent (Shopify's "SMS marketing" checkbox counts) and wait for 10 am–9 pm India time. A DND delivery report blocks promotions to that number for 30 days; order updates still go.
 - **Test sender**: with `ENABLE_SANDBOX_CHANNEL=1`, "Add test SMS sender" sends nothing and reports delivery at once (numbers ending 1111 act as DND, 0000 as invalid).
-- RCS (the second half of C2) is not built yet.
+- **RCS cards**: see the next section. A template with an RCS card goes to RCS phones as a card first; the SMS goes only when the card cannot be delivered.
+
+## RCS cards (Settings → Channels → RCS, Templates → SMS → RCS card)
+
+RCS shows an SMS as a branded card (verified name and logo, a picture, up to 4 buttons) in the phone's own messages app. It runs on Google's RCS Business Messaging (RBM) API, which Jio, Airtel and Vi build on; the brand gets a verified, launched agent through an RCS partner. Card rules and the RBM message format are in `packages/core/src/rcs.ts`, the RBM adapter in `packages/adapters/src/google-rbm.ts`, storage and sending in `packages/db/src/rcs.ts` (migration 068), the webhook at `apps/ingress/src/app/webhooks/rcs/[provider]/[key]/route.ts`, and the worker steps in `packages/jobs/src/tasks/sms.ts`.
+
+- **Connect**: the agent id (`…@rbm.goog`), the agent's service-account key file and the webhook client token. We get a Google token with the key file before saving it (stored encrypted). Set the webhook URL shown on the card on the agent. `RBM_BASE_URL` sets the regional API host.
+- **Card on an SMS template**: title, text (same fields as the SMS), an optional picture link, up to 4 buttons ("Open link" with a link or a link field such as `{{tracking_url}}`, or "Reply"), and how long to wait for the card (1–60 minutes, default 5). The page shows the card with sample values as you type. "Send test card" sends one with sample values; no SMS follows a test card.
+- **How a send works**: anything that sends the template (a journey's Send SMS step, the SMS backup of a WhatsApp step) checks the SMS rules first (consent, DND, 10 am–9 pm for promotions: TRAI treats RCS like SMS). If the brand has an agent and the template has a card, the worker checks the phone can show cards (RBM capability check; 404 = no RCS) and sends it with an expiry. No RCS, a send error, or no delivery within the wait (the card is revoked first, and Google's `TTL_EXPIRATION_REVOKED` does the same) → the template's SMS goes. Customers never get both.
+- **Webhook**: Google's verification request is answered with its secret. Events are stored with their `X-Goog-Signature`, and the worker checks it (HMAC-SHA512 with the client token, which only the worker can decrypt) before using them. DELIVERED / READ update the card, button taps and replies count as clicks, and a STOP reply withdraws SMS marketing consent. RCS replies do not appear in the inbox yet.
+- **Test agent**: with `ENABLE_SANDBOX_CHANNEL=1`, "Add test RCS agent" sends nothing: numbers ending 2222 have no RCS, 3333 never open the card (so the SMS follows after the wait), and the rest get it at once.
+- Not yet confirmed against a live agent [EXT-VERIFY]: the event field names (`eventType`, `senderPhoneNumber`, `suggestionResponse.postbackData`) and that revoking a delivered card answers 404.
 
 ## Nudgely on your phone (Settings → Phone and notifications)
 

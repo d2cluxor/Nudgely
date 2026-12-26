@@ -34,7 +34,12 @@ const timeFmt = new Intl.DateTimeFormat('en-IN', {
   timeZone: 'Asia/Kolkata',
 });
 
-const CHANNEL_LABEL: Record<string, string> = { whatsapp: 'WhatsApp', email: 'Email', sms: 'SMS' };
+const CHANNEL_LABEL: Record<string, string> = {
+  whatsapp: 'WhatsApp',
+  email: 'Email',
+  sms: 'SMS',
+  rcs: 'RCS',
+};
 const PURPOSE_LABEL: Record<string, string> = {
   marketing: 'Marketing',
   transactional: 'Order updates',

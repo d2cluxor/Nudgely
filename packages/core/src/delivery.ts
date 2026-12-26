@@ -107,6 +107,14 @@ const FAILURES: Record<string, ReasonInfo> = {
     label: 'On Do Not Disturb',
     fix: 'Promotional SMS are blocked for DND numbers. We stop trying this number for 30 days.',
   },
+  rcs_unreachable: {
+    label: 'No RCS on this phone · SMS sent instead',
+    fix: 'Nothing to do: the phone cannot show RCS cards, so the plain SMS went.',
+  },
+  rcs_expired: {
+    label: 'RCS card not delivered in time · SMS sent instead',
+    fix: 'The phone was offline or had no data during the wait, so the card was taken back and the SMS went.',
+  },
   rejected: {
     label: 'Rejected by the operator (DLT)',
     fix: 'The header, template id or text did not match DLT. Compare the text with your DLT portal and send a test.',

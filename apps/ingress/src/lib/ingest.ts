@@ -8,6 +8,7 @@ export type InboundProvider =
   | 'ses'
   | 'resend'
   | 'sms_aggregator'
+  | 'google_rbm'
   | 'razorpay'
   | 'shopify_billing'
   | 'storefront_pixel';
