@@ -3,6 +3,7 @@ export * from './task';
 export * from './local-runner';
 export * from './tasks/segments';
 export * from './tasks/rfm';
+export * from './tasks/predictions';
 export * from './tasks/campaigns';
 export * from './tasks/attribution';
 export * from './tasks/shopify';
@@ -34,6 +35,7 @@ import { birthdaysSweep } from './tasks/birthdays';
 import { catalogSync, catalogSyncSweep } from './tasks/catalog';
 import { journeysAdvance, journeysSweep } from './tasks/journeys';
 import { rfmCompute, rfmNightly } from './tasks/rfm';
+import { predictionsCompute, predictionsNightly } from './tasks/predictions';
 import { segmentRefresh, segmentsDueSweep } from './tasks/segments';
 import { webhooksDeliver, webhooksSweep } from './tasks/webhooks';
 import {
@@ -81,6 +83,7 @@ import {
 export const ALL_TASKS: AnyTask[] = [
   segmentRefresh,
   rfmCompute,
+  predictionsCompute,
   campaignStart,
   campaignSend,
   linkClicksProcess,
@@ -116,6 +119,7 @@ export const ALL_TASKS: AnyTask[] = [
 export const ALL_SCHEDULES: ScheduleDef[] = [
   segmentsDueSweep,
   rfmNightly,
+  predictionsNightly,
   campaignsDueSweep,
   linkClicksSweep,
   attributionSweep,

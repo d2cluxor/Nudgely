@@ -172,6 +172,8 @@ describe.skipIf(!url)('journeys against Postgres', () => {
       'review_low_rating',
       'ticket_opened',
       'ticket_resolved_csat',
+      'churn_rescue',
+      'order_due_reminder',
     ]);
     const setup = await playbookSetup(pool, as(), 'cod_confirmation');
     expect(setup.slots.map((s) => [s.key, s.kind])).toEqual([

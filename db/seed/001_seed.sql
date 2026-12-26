@@ -2629,7 +2629,142 @@ values
   "max_enrollment_age": "P1D"
  }
 }$j$::jsonb,
- '[{"key": "ticket_resolved_csat", "channel": "whatsapp"}]'::jsonb)
+ '[{"key": "ticket_resolved_csat", "channel": "whatsapp"}]'::jsonb),
+
+('churn_rescue', 'Win back customers at churn risk',
+ 'When the nightly predictions move a customer into high churn risk, sends a “we miss you” message with your welcome code. At most once every 90 days per customer; stops when they order.',
+ 'lifecycle', 'P2', 'churn_risk_high',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "churn_risk_high"
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "after_exit",
+  "cooldown": "P90D",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "churn:{{enrollment.contact_id}}:{{event.period}}"
+ },
+ "goals": [
+  {
+   "id": "g_order",
+   "event": "order_created",
+   "action": "exit_enrollment",
+   "counts_as_conversion": true
+  },
+  {
+   "id": "g_order_cod",
+   "event": "order_cod_created",
+   "action": "exit_enrollment",
+   "counts_as_conversion": true
+  }
+ ],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "We miss you",
+   "config": {
+    "template_key": "churn_rescue",
+    "max_delay": "PT2H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P2D"
+ }
+}$j$::jsonb,
+ '[{"key": "churn_rescue", "channel": "whatsapp"}]'::jsonb),
+
+('order_due_reminder', 'Reorder reminder on the predicted date',
+ 'On the day a customer’s predicted next order date arrives, reminds them to reorder what they bought last. Skips customers at high churn risk; stops when they order.',
+ 'lifecycle', 'P2', 'order_due',
+ $j${
+ "schema_version": "1.0",
+ "trigger": {
+  "type": "order_due"
+ },
+ "entry": {
+  "require_channel_reachable": [
+   "whatsapp"
+  ]
+ },
+ "reentry": {
+  "mode": "always_new",
+  "on_retrigger_while_active": "ignore",
+  "entry_key": "due:{{enrollment.contact_id}}:{{event.due_on}}"
+ },
+ "goals": [
+  {
+   "id": "g_order",
+   "event": "order_created",
+   "action": "exit_enrollment",
+   "counts_as_conversion": true
+  },
+  {
+   "id": "g_order_cod",
+   "event": "order_cod_created",
+   "action": "exit_enrollment",
+   "counts_as_conversion": true
+  }
+ ],
+ "nodes": [
+  {
+   "id": "n_send",
+   "type": "send_whatsapp",
+   "label": "Reorder reminder",
+   "config": {
+    "template_key": "order_due_reminder",
+    "max_delay": "PT2H"
+   }
+  },
+  {
+   "id": "n_exit",
+   "type": "exit",
+   "config": {}
+  }
+ ],
+ "edges": [
+  {
+   "from": "trigger",
+   "to": "n_send"
+  },
+  {
+   "from": "n_send",
+   "to": "n_exit"
+  }
+ ],
+ "settings": {
+  "timezone_strategy": "contact",
+  "respect_quiet_hours": true,
+  "respect_frequency_caps": true,
+  "max_enrollment_age": "P2D"
+ }
+}$j$::jsonb,
+ '[{"key": "order_due_reminder", "channel": "whatsapp"}]'::jsonb)
 on conflict (key) do update set name = excluded.name, description = excluded.description,
   default_definition = excluded.default_definition, required_templates = excluded.required_templates,
   trigger_type = excluded.trigger_type,

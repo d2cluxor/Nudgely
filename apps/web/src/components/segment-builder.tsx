@@ -152,6 +152,50 @@ function RuleEditor({
             />
           )}
         </>
+      ) : kind === 'churn' ? (
+        <>
+          <select
+            aria-label={`${label}: comparison`}
+            value={rule.op}
+            disabled={disabled}
+            onChange={(e) => set({ op: e.currentTarget.value })}
+            className={control}
+          >
+            <option value="is">is</option>
+            <option value="is_not">is not</option>
+          </select>
+          <select
+            aria-label={`${label}: value`}
+            value={String((rule as { value: string }).value)}
+            disabled={disabled}
+            onChange={(e) => set({ value: e.currentTarget.value })}
+            className={control}
+          >
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+          </select>
+        </>
+      ) : kind === 'due' ? (
+        <>
+          <span className="text-sm text-fg-muted">in the next</span>
+          <input
+            aria-label={`${label}: days`}
+            type="number"
+            min={1}
+            max={365}
+            value={(rule as { value: number }).value}
+            disabled={disabled}
+            onChange={(e) =>
+              set({
+                op: 'within_next_days',
+                value: e.currentTarget.value === '' ? 0 : Number(e.currentTarget.value),
+              })
+            }
+            className={control + ' w-24'}
+          />
+          <span className="text-sm text-fg-muted">days</span>
+        </>
       ) : kind === 'bool' ? (
         <select
           aria-label={`${label}: value`}

@@ -11,6 +11,7 @@
     "./template-library": "./src/template-library.ts",
     "./segments": "./src/segments.ts",
     "./rfm": "./src/rfm.ts",
+    "./predictions": "./src/predictions.ts",
     "./campaigns": "./src/campaigns.ts",
     "./links": "./src/links.ts",
     "./email": "./src/email.ts",

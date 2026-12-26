@@ -309,6 +309,7 @@ async function eraseContact(db: Queryable, workspaceId: string, contactId: strin
   await n(
     `update contacts set first_name = null, last_name = null, phone_e164 = null, email = null, city = null, locale = null,
             timezone = null, country_code = null, tags = '{}', attributes = '{}', rfm_segment = null,
+            predicted_value = null, p_alive = null, churn_risk = null, expected_orders_90d = null, next_order_on = null, predicted_at = null, due_notified_at = null,
             deleted_at = coalesce(deleted_at, now()), pseudonymised_at = now(), updated_at = now()
       where id = $1`,
   );

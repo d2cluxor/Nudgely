@@ -116,6 +116,8 @@ export const INSTALLABLE_PLAYBOOKS = [
   'review_low_rating',
   'ticket_opened',
   'ticket_resolved_csat',
+  'churn_rescue',
+  'order_due_reminder',
 ] as const;
 /** Playbooks that can be set up more than once (one journey per event name). */
 const REPEATABLE_PLAYBOOKS = ['api_event'];
@@ -394,6 +396,14 @@ function installNotes(def: JourneyDefinition): string[] {
     notes.push(
       'Starts when Gorgias or Freshdesk tells us about a ticket for someone who is already a contact here (matched by the linked chat, then email, then phone). Connect your helpdesk in Settings → Integrations and add the webhook shown there.',
       def.trigger.type === 'ticket_resolved' ? 'Sent once per ticket, the first time it is resolved or closed. Replies come to your inbox.' : 'Tickets you create from the inbox are already in the chat, so they do not start this journey.',
+    );
+  if (def.trigger?.type === 'churn_risk_high')
+    notes.push(
+      'Starts when the nightly predictions move a customer from low or medium into high churn risk: they have gone much longer than usual without ordering. Customers already at high risk when predictions first run do not start it.',
+    );
+  if (def.trigger?.type === 'order_due')
+    notes.push(
+      'Starts on the day a customer’s predicted next order date arrives (worked out nightly from their own buying rhythm, or the store’s for one-time buyers). Not sent to customers at high churn risk. Stops if they order.',
     );
   if (def.trigger?.type === 'api_event')
     notes.push(
@@ -725,6 +735,32 @@ export function starterTemplates(linkBase: string): Record<string, TemplateDraft
       variables: {
         'body.1': { sample: 'Masala Chai', binding: 'review.product', fallback: 'your order' },
         'body.2': name,
+        'body.3': { sample: 'Chai Co', binding: 'shop.name' },
+      },
+    },
+    churn_rescue: {
+      ...base,
+      name: 'churn_rescue',
+      category: 'marketing',
+      body: 'Hi {{1}}, it has been a while! We miss you at {{2}}. Here is a little something to welcome you back: use code {{3}} on your next order.',
+      footer: 'Reply STOP to opt out',
+      buttons: [],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: 'Chai Co', binding: 'shop.name' },
+        'body.3': { sample: 'COMEBACK10', binding: 'shop.welcome_code', fallback: 'COMEBACK10' },
+      },
+    },
+    order_due_reminder: {
+      ...base,
+      name: 'order_due_reminder',
+      category: 'marketing',
+      body: 'Hi {{1}}, running low on {{2}}? Reply to this message or visit {{3}} to reorder in a few taps.',
+      footer: 'Reply STOP to opt out',
+      buttons: [],
+      variables: {
+        'body.1': name,
+        'body.2': { sample: 'Masala Chai', binding: 'prediction.last_product', fallback: 'your favourites' },
         'body.3': { sample: 'Chai Co', binding: 'shop.name' },
       },
     },
@@ -1989,6 +2025,16 @@ async function triggerContext(db: Queryable, ev: DomainEventRow): Promise<Record
   }
   if (ev.aggregate_type === 'review') return { review: ev.payload };
   if (ev.aggregate_type === 'ticket') return { ticket: ev.payload };
+  // Predictions: the values from the nightly run, plus the product in their latest order.
+  if (ev.aggregate_type === 'prediction' && ev.contact_id) {
+    const r = await db.query<{ title: string | null }>(
+      `select oi.title from orders o join order_items oi on oi.order_id = o.id
+        where o.contact_id = $1 and o.cancelled_at is null and not o.is_test and oi.title is not null
+        order by o.placed_at desc, oi.unit_price desc nulls last limit 1`,
+      [ev.contact_id],
+    );
+    return { prediction: { ...ev.payload, last_product: r.rows[0]?.title ?? null } };
+  }
   if (ev.aggregate_type === 'product' && ev.aggregate_id) {
     const product = await productContext(db, ev.aggregate_id);
     if (!product) return null;
@@ -2067,7 +2113,8 @@ async function enroll(db: Queryable, workspaceId: string, ev: DomainEventRow): P
     const maxAge = parseDuration(def.settings?.max_enrollment_age);
     if (maxAge != null && new Date(ev.occurred_at).getTime() + maxAge < Date.now()) continue;
     // Browse abandonment (F-11E): one reminder per person at a time, at most once per cooldown.
-    if (trigger === 'product_viewed' || trigger === 'back_in_stock' || trigger === 'price_drop') {
+    // Churn rescue (C6) shares it: once per person per cooldown, however often they slip.
+    if (trigger === 'product_viewed' || trigger === 'back_in_stock' || trigger === 'price_drop' || trigger === 'churn_risk_high') {
       // Still running for this person: the newer event refreshes what the message will say.
       const running = await db.query<{ id: string }>(
         `select id from journey_enrollments where journey_id = $1 and contact_id = $2 and status in ('active', 'waiting') limit 1`,
@@ -2562,6 +2609,7 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
     const delivery = (e.context.delivery ?? {}) as Record<string, unknown>;
     const review = (e.context.review ?? {}) as Record<string, unknown>;
     const ticket = (e.context.ticket ?? {}) as Record<string, unknown>;
+    const prediction = (e.context.prediction ?? {}) as Record<string, unknown>;
     const { components, missing } = buildSendComponents(d, {
       firstName: contact.first_name,
       fullName: [contact.first_name, contact.last_name].filter(Boolean).join(' '),
@@ -2594,6 +2642,7 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
       reviewProduct: (review.product_title as string | null) ?? null,
       ticketNumber: ticket.ticket_number == null ? null : `#${String(ticket.ticket_number)}`,
       ticketSubject: (ticket.subject as string | null) ?? null,
+      lastProduct: (prediction.last_product as string | null) ?? null,
       // API events: "variables" in the event fill template slots, as in POST /v1/messages.
       ...(e.trigger_type === 'api_event' ? { overrides: eventVariables(e.context.trigger_event) } : {}),
       paymentUrl: (payment.url as string | null) ?? null,

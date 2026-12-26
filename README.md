@@ -867,6 +867,19 @@ An agency gets its own login area for all its client brands. Rules (tiers, share
 - **White label:** the agency owner can switch on "Show my agency to client brands": client brands see the agency name and colour at the top of their sidebar, with "Powered by Nudgely".
 - **Not built yet:** the agency's own markup on the brand's price (the agency billing the brand itself), a custom domain or logo upload for white label, agency-level reports across brands, and automatic payouts.
 
+## Customer predictions (Audience → Predictions)
+
+Every night (03:15 India time, after RFM) and on demand, Nudgely predicts for each customer with an order: how likely they are to still be a customer, their churn risk, how many orders they will place, their value over the next 12 months and the date of their next order. Maths in `packages/core/src/predictions.ts`; the run in migration 073 and `packages/db/src/predictions.ts`; the worker task in `packages/jobs/src/tasks/predictions.ts`.
+
+- **Model:** BG/NBD (buying rhythm and drop-off) with Gamma-Gamma (order value), fitted per store. Stores with too few customers or repeat customers (`PREDICTION_MIN`) get a simple estimate from the customer's own gap between orders, or the store's for one-time buyers; the page says which was used.
+- **Churn risk:** low, medium or high from the chance the customer is still active (`CHURN_THRESHOLDS`).
+- **Accuracy check:** each run hides the last 90 days, predicts them and compares with what happened (orders predicted vs actual, how many orders the top 10% made, rank correlation). The page shows it in plain words.
+- **Where it shows:** the Predictions page (totals, risk bands, accuracy, valuable customers at risk, customers due to order soon, most valuable next year), a Predictions card on each contact, and three segment fields: churn risk, predicted value and "next order predicted in the next N days". Segments using them refresh after each run.
+- **Next order date:** last order + their usual gap. It stays put until they order again, so a past date shows as "overdue"; more than a whole cycle late means lapsed, and the date is dropped. Segments and the "due soon" list count overdue customers as due.
+- **Journeys:** "Win back customers at churn risk" starts when a customer moves from low/medium into high risk. It does not start on the first run (which would flag the backlog at once), on a run where the model changed (simple ↔ full), or within 14 days of their last order, and messages each customer at most once every 90 days. "Reorder reminder on the predicted date" starts when the predicted date arrives (within the last 7 days, not for high-risk customers) with the last product bought, once per buying cycle: not again until they order. Both stop when the customer orders.
+- **If order values won't fit** (e.g. one price point), the full model still predicts orders and churn, and order value uses the customer's average pulled toward the store's.
+- **Privacy:** only aggregates are kept per run; per-customer values are cleared on erasure.
+
 ## App integrations (Settings → Integrations)
 
 Brands connect Shiprocket, GoKwik, Shopflo, Judge.me, Gorgias and Freshdesk here so delivery problems, abandoned carts, new reviews and support tickets start WhatsApp journeys. Rules for reading each app's events are in `packages/core/src/integrations.ts`; storage and processing in migration 071 and `packages/db/src/integrations.ts`; the webhook in `apps/ingress/src/lib/app-webhooks.ts`; the screen in `apps/web/src/app/(dashboard)/w/[slug]/settings/integrations/page.tsx`.

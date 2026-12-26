@@ -28,11 +28,15 @@ export type SegmentRule =
         | 'cod_orders'
         | 'cod_cancelled'
         | 'cod_unconfirmed'
-        | 'prepaid_orders';
+        | 'prepaid_orders'
+        | 'predicted_value';
       op: CompareOp;
       value: number;
     }
-  | { field: 'rfm_segment'; op: 'is' | 'is_not'; value: string };
+  | { field: 'rfm_segment'; op: 'is' | 'is_not'; value: string }
+  // Predictions (C6, nightly): churn risk band, predicted value over the next year, next order date.
+  | { field: 'churn_risk'; op: 'is' | 'is_not'; value: 'low' | 'medium' | 'high' }
+  | { field: 'next_order_on'; op: 'within_next_days'; value: number };
 
 export interface SegmentGroup {
   match: 'all' | 'any';
@@ -56,11 +60,21 @@ export const RFM_COHORTS = [
 ] as const;
 
 type FieldKind =
-  'consent' | 'tag' | 'text' | 'bool' | 'date' | 'order_date' | 'number' | 'money' | 'rfm';
+  | 'consent'
+  | 'tag'
+  | 'text'
+  | 'bool'
+  | 'date'
+  | 'order_date'
+  | 'number'
+  | 'money'
+  | 'rfm'
+  | 'churn'
+  | 'due';
 export interface SegmentField {
   field: SegmentRule['field'];
   label: string;
-  group: 'Profile' | 'Consent' | 'Orders' | 'COD history' | 'RFM';
+  group: 'Profile' | 'Consent' | 'Orders' | 'COD history' | 'RFM' | 'Predictions';
   kind: FieldKind;
 }
 
@@ -86,7 +100,28 @@ export const SEGMENT_FIELDS: SegmentField[] = [
     kind: 'number',
   },
   { field: 'rfm_segment', label: 'RFM cohort', group: 'RFM', kind: 'rfm' },
+  { field: 'churn_risk', label: 'Churn risk', group: 'Predictions', kind: 'churn' },
+  {
+    field: 'predicted_value',
+    label: 'Predicted value, next 12 months (₹)',
+    group: 'Predictions',
+    kind: 'money',
+  },
+  { field: 'next_order_on', label: 'Next order predicted', group: 'Predictions', kind: 'due' },
 ];
+
+/** Fields filled by the nightly predictions run (segments using them refresh after it). */
+export const PREDICTION_SEGMENT_FIELDS = [
+  'churn_risk',
+  'predicted_value',
+  'next_order_on',
+] as const;
+const CHURN_VALUES = ['low', 'medium', 'high'] as const;
+const CHURN_WORD: Record<(typeof CHURN_VALUES)[number], string> = {
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+};
 
 export function isGroup(x: SegmentRule | SegmentGroup): x is SegmentGroup {
   return 'match' in x;
@@ -111,6 +146,12 @@ export function defaultRule(field: SegmentRule['field']): SegmentRule {
       return { field, op: 'within_days', value: 90 };
     case 'rfm_segment':
       return { field, op: 'is', value: 'champions' };
+    case 'churn_risk':
+      return { field, op: 'is', value: 'high' };
+    case 'predicted_value':
+      return { field, op: 'gte', value: 2000 };
+    case 'next_order_on':
+      return { field, op: 'within_next_days', value: 14 };
     default:
       return { field, op: 'gte', value: 1 };
   }
@@ -169,6 +210,19 @@ export function parseSegmentDefinition(
           return 'Choose an RFM cohort.';
         return { field: r.field, op: op as 'is', value: v } as SegmentRule;
       }
+      case 'churn_risk':
+        if (
+          !['is', 'is_not'].includes(op as string) ||
+          !(CHURN_VALUES as readonly unknown[]).includes(r.value)
+        )
+          return 'Choose a churn risk.';
+        return { field: 'churn_risk', op: op as 'is', value: r.value as 'high' };
+      case 'next_order_on': {
+        const days = num(r.value, 365);
+        if (op !== 'within_next_days' || days === null || !Number.isInteger(days) || days < 1)
+          return 'Enter a number of days between 1 and 365.';
+        return { field: 'next_order_on', op: 'within_next_days', value: days };
+      }
       case 'has_phone':
       case 'has_email':
         if (op !== 'is' || typeof r.value !== 'boolean') return 'Choose yes or no.';
@@ -189,6 +243,7 @@ export function parseSegmentDefinition(
       }
       case 'total_orders':
       case 'total_spent':
+      case 'predicted_value':
       case 'cod_orders':
       case 'cod_cancelled':
       case 'cod_unconfirmed':
@@ -196,7 +251,8 @@ export function parseSegmentDefinition(
         const v = num(r.value, 1e9);
         if (!['gt', 'gte', 'lt', 'lte', 'eq'].includes(op as string) || v === null)
           return 'Enter a number.';
-        if (r.field !== 'total_spent' && !Number.isInteger(v)) return 'Enter a whole number.';
+        if (r.field !== 'total_spent' && r.field !== 'predicted_value' && !Number.isInteger(v))
+          return 'Enter a whole number.';
         return { field: r.field, op: op as CompareOp, value: v };
       }
       default:
@@ -253,6 +309,10 @@ export function describeRule(r: SegmentRule): string {
     case 'city':
     case 'rfm_segment':
       return `${f.label} ${r.op === 'is' ? 'is' : 'is not'} ${r.field === 'rfm_segment' ? (RFM_INFO[r.value as RfmCohort]?.label ?? r.value) : `“${r.value}”`}`;
+    case 'churn_risk':
+      return `${f.label} ${r.op === 'is' ? 'is' : 'is not'} ${CHURN_WORD[r.value]}`;
+    case 'next_order_on':
+      return `${f.label} in the next ${r.value} days (or overdue)`;
     case 'has_phone':
     case 'has_email':
       return r.value
@@ -269,7 +329,7 @@ export function describeRule(r: SegmentRule): string {
           : f.label;
       return `${f.label} ${r.op === 'within_days' ? 'in the last' : 'more than'} ${r.value} days${r.op === 'within_days' ? '' : ' ago'}`;
     default: {
-      const money = r.field === 'total_spent';
+      const money = r.field === 'total_spent' || r.field === 'predicted_value';
       const v = money ? `₹${r.value.toLocaleString('en-IN')}` : r.value.toLocaleString('en-IN');
       return `${f.label.replace(' (₹)', '')}: ${OP_WORD[r.op]} ${v}`;
     }

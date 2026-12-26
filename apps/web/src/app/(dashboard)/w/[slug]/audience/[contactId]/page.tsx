@@ -2,9 +2,10 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft, Download, TriangleAlert } from 'lucide-react';
-import { can, formatPoints } from '@nudgely/core';
+import { CHURN_RISK_INFO, can, formatPoints } from '@nudgely/core';
 import {
   contactLoyalty,
+  contactPrediction,
   contactFormResponses,
   contactTimeline,
   getContact,
@@ -20,9 +21,35 @@ import { RequestErasureForm } from '@/components/erasure-forms';
 import { ConsentBadge } from '@/components/status-badge';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
+import { timeAgo } from '@/lib/notification-style';
 import { requireMembership } from '@/lib/session';
 
 export const metadata: Metadata = { title: 'Contact' };
+
+const inr = new Intl.NumberFormat('en-IN', {
+  style: 'currency',
+  currency: 'INR',
+  maximumFractionDigits: 0,
+});
+const dayFmt = new Intl.DateTimeFormat('en-IN', {
+  weekday: 'short',
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+  timeZone: 'Asia/Kolkata',
+});
+/** A YYYY-MM-DD calendar date (India) as a readable date. */
+const istToday = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+/** A predicted date stays put until the customer orders again, so a past one means overdue. */
+const formatDay = (d: string) =>
+  d < istToday()
+    ? `Overdue since ${dayFmt.format(new Date(`${d}T12:00:00+05:30`))}`
+    : dayFmt.format(new Date(`${d}T12:00:00+05:30`));
+const RISK_BADGE: Record<'low' | 'medium' | 'high', string> = {
+  low: 'bg-success-bg text-success',
+  medium: 'bg-warning-bg text-warning',
+  high: 'bg-danger-bg text-danger',
+};
 
 const dateFmt = new Intl.DateTimeFormat('en-IN', {
   day: 'numeric',
@@ -99,6 +126,7 @@ export default async function ContactPage({
     ? await listContactOrders(appPool(), actor, contactId, 10)
     : [];
   const loyalty = await contactLoyalty(appPool(), actor, contactId);
+  const prediction = await contactPrediction(appPool(), actor, contactId);
   const timeline = await contactTimeline(appPool(), actor, contactId, { before, limit: 40 });
   const formAnswers = can(membership.role, 'contacts.read_pii')
     ? await contactFormResponses(appPool(), actor, contactId)
@@ -215,6 +243,64 @@ export default async function ContactPage({
             </dd>
           </dl>
         </section>
+
+        {prediction ? (
+          <section
+            aria-labelledby="predictions-title"
+            data-testid="contact-predictions"
+            className="rounded-lg border border-border bg-surface p-4"
+          >
+            <div className="flex flex-wrap items-baseline gap-2">
+              <h2 id="predictions-title" className="flex-1 text-h3 font-semibold">
+                Predictions
+              </h2>
+              <span className="text-xs text-fg-subtle">
+                Worked out {timeAgo(prediction.predictedAt.toISOString())}
+              </span>
+            </div>
+            <dl className="mt-3 grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-5">
+              <div>
+                <dt className="text-fg-muted">Predicted value, next 12 months</dt>
+                <dd className="mt-1 text-h3 font-semibold tabular-nums">
+                  {inr.format(prediction.predictedValue)}
+                </dd>
+              </div>
+              <div className="lg:col-span-2">
+                <dt className="text-fg-muted">Churn risk</dt>
+                <dd className="mt-1">
+                  <span
+                    className={`rounded-full px-2 text-xs leading-5 font-medium ${RISK_BADGE[prediction.churnRisk]}`}
+                  >
+                    {CHURN_RISK_INFO[prediction.churnRisk].label}
+                  </span>
+                  <span className="mt-1 block text-xs text-fg-muted">
+                    {CHURN_RISK_INFO[prediction.churnRisk].hint}
+                  </span>
+                </dd>
+              </div>
+              <div>
+                <dt className="text-fg-muted">Chance still a customer</dt>
+                <dd className="mt-1 font-semibold tabular-nums">
+                  {Math.round(prediction.pAlive * 100)}%
+                </dd>
+              </div>
+              <div>
+                <dt className="text-fg-muted">Expected orders, next 90 days</dt>
+                <dd className="mt-1 font-semibold tabular-nums">
+                  {prediction.expectedOrders90d.toLocaleString('en-IN', {
+                    maximumFractionDigits: 1,
+                  })}
+                </dd>
+              </div>
+              <div className="sm:col-span-2 lg:col-span-5">
+                <dt className="text-fg-muted">Next order predicted</dt>
+                <dd className="mt-1">
+                  {prediction.nextOrderOn ? formatDay(prediction.nextOrderOn) : 'Not expected soon'}
+                </dd>
+              </div>
+            </dl>
+          </section>
+        ) : null}
 
         <section aria-labelledby="consent-title">
           <div className="flex items-center gap-3">

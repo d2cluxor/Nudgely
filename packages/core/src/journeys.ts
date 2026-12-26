@@ -134,6 +134,8 @@ export const TRIGGER_LABELS: Record<string, string> = {
   review_created: 'They left a product review',
   ticket_created: 'A support ticket was opened for them',
   ticket_resolved: 'Their support ticket was resolved',
+  churn_risk_high: 'They moved into high churn risk (predicted)',
+  order_due: 'Their predicted next order date arrived',
 };
 
 /** Domain event type (outbox) → journey trigger type. */
@@ -166,6 +168,9 @@ export const EVENT_TRIGGERS: Record<string, string> = {
   // Helpdesks (Gorgias, Freshdesk).
   'ticket.created': 'ticket_created',
   'ticket.resolved': 'ticket_resolved',
+  // Predictions (nightly).
+  'prediction.churn_risk_high': 'churn_risk_high',
+  'prediction.order_due': 'order_due',
 };
 
 /**

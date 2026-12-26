@@ -70,6 +70,13 @@ export function compileSegment(g: SegmentGroup, params: unknown[]): string {
         return r.op === 'is' ? `lower(c.city) = lower(${p(r.value)})` : `lower(c.city) is distinct from lower(${p(r.value)})`;
       case 'rfm_segment':
         return r.op === 'is' ? `c.rfm_segment = ${p(r.value)}` : `c.rfm_segment is distinct from ${p(r.value)}`;
+      case 'churn_risk':
+        return r.op === 'is' ? `c.churn_risk = ${p(r.value)}` : `c.churn_risk is distinct from ${p(r.value)}`;
+      case 'predicted_value':
+        return `c.predicted_value ${CMP[r.op]} ${p(r.value)}::numeric`;
+      case 'next_order_on':
+        // Overdue (date passed, still likely to buy) counts as due: the date stays put between orders.
+        return `c.next_order_on <= (now() at time zone 'Asia/Kolkata')::date + ${p(r.value)}::int`;
       case 'has_phone':
         return `(c.phone_e164 is not null) = ${p(r.value)}::boolean`;
       case 'has_email':
@@ -362,6 +369,15 @@ export async function refreshSegmentAsSystem(pool: Pool, workspaceId: string, se
 export async function rfmSegmentIds(db: Queryable): Promise<string[]> {
   const r = await db.query<{ id: string }>(
     `select id from segments where kind = 'dynamic' and archived_at is null and jsonb_path_exists(definition, '$.** ? (@.field == "rfm_segment")')`,
+  );
+  return r.rows.map((x) => x.id);
+}
+
+/** Live dynamic segments using prediction fields (refreshed after a predictions run). */
+export async function predictionSegmentIds(db: Queryable): Promise<string[]> {
+  const r = await db.query<{ id: string }>(
+    `select id from segments where kind = 'dynamic' and archived_at is null
+        and jsonb_path_exists(definition, '$.** ? (@.field == "churn_risk" || @.field == "predicted_value" || @.field == "next_order_on")')`,
   );
   return r.rows.map((x) => x.id);
 }
