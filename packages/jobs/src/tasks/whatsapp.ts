@@ -112,6 +112,8 @@ export const whatsappEventsSweep: ScheduleDef = {
   cron: '* * * * *',
   offsetMinutes: 0,
   catchUpMinutes: 5,
+  // Customer replies should reach the inbox, journeys and the assistant within seconds.
+  pollEverySeconds: 3,
   async run({ pool, enqueue }) {
     for (const workspaceId of await workspacesWithPendingWhatsApp(pool, 1000))
       enqueue(whatsappEventsProcess, { workspaceId });

@@ -10,7 +10,7 @@
 //   webhook  WhatsApp inbound messages, signed like Meta.  INGRESS_URL, META_APP_SECRET,
 //            WABA_ID, PHONE_NUMBER_ID (a connected number of a test brand)
 //   links    Tracked link redirects.                      INGRESS_URL, LINK_CODES=abc,def
-//   api      Public API reads (GET /api/v1/contacts).      WEB_URL, API_KEY
+//   api      Public API reads (GET /v1/contacts).      WEB_URL, API_KEY
 //   health   Readiness checks (web and ingress).           WEB_URL, INGRESS_URL
 //   page     A signed-in dashboard page.                   WEB_URL, PAGE_PATH, COOKIE
 // Exit code 1 when a target in docs/LOAD-TEST.md is missed (p99 or error rate).
@@ -103,7 +103,7 @@ function makeRequest() {
       const base = need('WEB_URL');
       const key = need('API_KEY');
       return () => [
-        `${base}/api/v1/contacts?limit=50`,
+        `${base}/v1/contacts?limit=50`,
         { headers: { authorization: `Bearer ${key}` } },
       ];
     }

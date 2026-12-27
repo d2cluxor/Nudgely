@@ -89,6 +89,12 @@ export interface ScheduleDef {
   offsetMinutes: number;
   /** After downtime, a missed slot still runs if it is at most this old. */
   catchUpMinutes: number;
+  /**
+   * Also run every this many seconds on each worker, without claiming a slot. Only for schedules
+   * that just find work and enqueue it idempotently (for example webhooks waiting to be applied),
+   * so a reply reaches the inbox in seconds instead of at the next minute.
+   */
+  pollEverySeconds?: number;
   run: (ctx: ScheduleContext) => Promise<void>;
 }
 

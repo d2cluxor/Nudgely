@@ -128,6 +128,31 @@ export class LocalRunner {
     void this.tick();
     this.timers.push(setInterval(() => void this.tick(), this.tickMs));
     this.timers.push(setInterval(() => this.pump(), 1000));
+    for (const s of this.schedules) {
+      const every = s.def.pollEverySeconds;
+      if (!every || every < 1) continue;
+      let busy = false;
+      this.timers.push(
+        setInterval(() => {
+          if (busy || this.stopping) return;
+          busy = true;
+          s.def
+            .run({
+              pool: this.pool,
+              log: this.log,
+              enqueue: this.enqueue,
+              slot: new Date(this.now()),
+            })
+            .catch((err) =>
+              this.log('warn', 'schedule poll failed', {
+                schedule: s.def.name,
+                error: errText(err),
+              }),
+            )
+            .finally(() => (busy = false));
+        }, every * 1000),
+      );
+    }
     this.log('info', 'runner started', {
       tasks: this.tasks.size,
       schedules: this.schedules.length,

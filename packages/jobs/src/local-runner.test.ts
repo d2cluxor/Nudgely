@@ -124,4 +124,28 @@ describe('LocalRunner', () => {
     await r.tick();
     expect(ran).toHaveLength(2);
   });
+
+  it('polls schedules that ask for it every few seconds, without claiming a slot', async () => {
+    let polls = 0;
+    const r = new LocalRunner({
+      pool,
+      tasks: [],
+      schedules: [
+        {
+          name: 'fast',
+          cron: '0 3 * * *',
+          offsetMinutes: 0,
+          catchUpMinutes: 0,
+          pollEverySeconds: 1,
+          run: async () => void polls++,
+        },
+      ],
+      log: quiet,
+      claim: async () => false, // no slot is ever claimed: only the poll can run it
+    });
+    r.start();
+    await sleep(2300);
+    await r.stop(100);
+    expect(polls).toBeGreaterThanOrEqual(2);
+  });
 });
