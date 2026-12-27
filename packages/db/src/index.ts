@@ -69,3 +69,5 @@ export * from './integrations';
 export * from './helpdesk';
 export * from './rate-limit';
 export * from './audit-findings';
+export * from './shopify-billing';
+export * from './api-v1-manage';

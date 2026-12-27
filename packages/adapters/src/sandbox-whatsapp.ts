@@ -105,13 +105,19 @@ export class SandboxWhatsAppProvider implements WhatsAppProvider {
     msg: { to: string; body: { type: string; payload: unknown }; clientReference: string },
   ): Promise<SendResult> {
     if (ctx.signal?.aborted) throw new ProviderError('provider_unavailable', true, 'aborted');
-    // Text, interactive (buttons, list, link button) and photos/documents sent by media id.
-    if (!['text', 'interactive', 'image', 'document'].includes(msg.body.type))
+    // Text, interactive (buttons, list, link button), and photos, videos, stickers and documents
+    // sent by media id (or, except stickers, by an https link).
+    const MEDIA = ['image', 'document', 'video', 'sticker'];
+    if (!['text', 'interactive', ...MEDIA].includes(msg.body.type))
       throw unsupported('session_message');
-    if (msg.body.type === 'image' || msg.body.type === 'document') {
-      const id = (msg.body.payload as { id?: unknown } | null)?.id;
-      if (typeof id !== 'string' || !id.startsWith('sbx-media.'))
-        throw new ProviderError('bad_request', false, 'media_id');
+    if (MEDIA.includes(msg.body.type)) {
+      const p = (msg.body.payload as { id?: unknown; link?: unknown } | null) ?? {};
+      const byId = typeof p.id === 'string' && p.id.startsWith('sbx-media.');
+      const byLink =
+        msg.body.type !== 'sticker' && typeof p.link === 'string' && /^https:\/\/\S+$/.test(p.link);
+      if (!byId && !byLink) throw new ProviderError('bad_request', false, 'media_id');
+      if (msg.body.type === 'sticker' && 'caption' in p)
+        throw new ProviderError('bad_request', false, 'sticker_caption');
     }
     if (msg.body.type === 'interactive') {
       const t = (msg.body.payload as { type?: unknown } | null)?.type;

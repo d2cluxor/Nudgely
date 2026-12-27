@@ -245,3 +245,6 @@ export {
   type HelpdeskClientOptions,
   type SandboxHelpdeskCall,
 } from './helpdesk';
+export { CashfreeProvider, cashfreeProvider, cashfreeTime, type CashfreeOptions } from './cashfree';
+export { PayuProvider, payuProvider, payuHash, payuTxnId, type PayuOptions } from './payu';
+export { paymentGatewayFor, paymentGateways } from './payment-gateways';

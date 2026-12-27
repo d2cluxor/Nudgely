@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
@@ -31,10 +31,15 @@ describe('TS constants match the SQL schema', () => {
     expect([...values]).toEqual(sqlEnum(m001, type));
   });
 
-  it('API scopes match app.api_scopes()', () => {
-    const body = /function app\.api_scopes\(\)[\s\S]*?array\[([\s\S]*?)\]::text\[\]/.exec(
-      migration('007_developer.sql'),
-    );
+  it('API scopes match app.api_scopes() as last defined', () => {
+    const dir = fileURLToPath(new URL('../../../db/migrations/', import.meta.url));
+    const re = /function app\.api_scopes\(\)[\s\S]*?array\[([\s\S]*?)\]::text\[\]/;
+    const latest = readdirSync(dir)
+      .filter((f) => f.endsWith('.sql'))
+      .sort()
+      .filter((f) => re.test(migration(f)))
+      .at(-1)!;
+    const body = re.exec(migration(latest));
     const sqlScopes = [...(body?.[1] ?? '').matchAll(/'([^']+)'/g)].map((x) => x[1]);
     expect([...API_SCOPES]).toEqual(sqlScopes);
   });

@@ -136,6 +136,34 @@ export function describeNotification(
         tone: 'info',
       };
     }
+    case 'campaign_approval_requested':
+    case 'campaign_approved':
+    case 'campaign_rejected': {
+      const campaign = id(payload.campaign_id);
+      const name = str(payload.name) ?? 'A campaign';
+      const by = str(payload.by);
+      const note = str(payload.note);
+      return type === 'campaign_approval_requested'
+        ? {
+            title: `${name} needs your approval`,
+            body: `${by ? `${by} asked to send it` : 'Someone asked to send it'}${Number(payload.recipients) > 0 ? ` to about ${Number(payload.recipients).toLocaleString('en-IN')} people` : ''}. Approve or reject it on the campaign page.`,
+            href: campaign ? `/campaigns/${campaign}` : '/campaigns',
+            tone: 'warning',
+          }
+        : type === 'campaign_approved'
+          ? {
+              title: `${name} was approved`,
+              body: `${by ? `${by} approved it. ` : ''}It is scheduled or sending now.`,
+              href: campaign ? `/campaigns/${campaign}` : '/campaigns',
+              tone: 'info',
+            }
+          : {
+              title: `${name} was not approved`,
+              body: `${note ? `Note: ${note} ` : ''}It is back in draft. Change it and ask again.`,
+              href: campaign ? `/campaigns/${campaign}` : '/campaigns',
+              tone: 'warning',
+            };
+    }
     case 'ai_handoff': {
       const contact = id(payload.contact_id);
       const reason = str(payload.reason);

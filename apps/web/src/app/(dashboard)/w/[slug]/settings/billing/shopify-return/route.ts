@@ -1,0 +1,32 @@
+import { NextResponse, type NextRequest } from 'next/server';
+import { shopifyClient } from '@nudgely/adapters';
+import { confirmShopifyBilling } from '@nudgely/db';
+import { appPool } from '@/lib/db';
+import { credentialVault } from '@/lib/keys';
+import { requireMembership } from '@/lib/session';
+import { appBaseUrl } from '@/lib/shopify';
+
+export const dynamic = 'force-dynamic';
+
+/**
+ * Shopify sends the merchant back here after the plan charge's approval page (?charge=<our id>
+ * &charge_id=<Shopify's>). Nothing in the URL is trusted: we ask Shopify's API which charges
+ * are active. The worker checks again every 10 minutes.
+ */
+export async function GET(req: NextRequest, { params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params;
+  const { membership } = await requireMembership(slug);
+  const chargeId = req.nextUrl.searchParams.get('charge') ?? '';
+  const r = await confirmShopifyBilling(
+    appPool(),
+    credentialVault(),
+    membership.workspaceId,
+    shopifyClient(),
+    { chargeId },
+  );
+  const flag = r === 'active' ? 'paid=1' : r === 'ended' ? 'shopify=declined' : 'pending=1';
+  return NextResponse.redirect(
+    `${appBaseUrl()}/w/${slug}/settings/billing?${flag}#shopify-billing`,
+    303,
+  );
+}

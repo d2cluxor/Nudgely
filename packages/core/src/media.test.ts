@@ -24,7 +24,7 @@ describe('media rules', () => {
       checkOutgoingMedia({ bytes: new TextEncoder().encode('<html>'), name: 'photo.png' }),
     ).toEqual({
       ok: false,
-      error: 'Send a JPG or PNG photo, or a PDF.',
+      error: 'Send a JPG or PNG photo, an MP4 video, a WebP sticker or a PDF.',
     });
     expect(checkOutgoingMedia({ bytes: new Uint8Array(), name: 'x' }).ok).toBe(false);
   });

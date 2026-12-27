@@ -46,3 +46,4 @@ export * from './loyalty';
 export * from './integrations';
 export * from './helpdesk';
 export * from './calling';
+export * from './shopify-billing';

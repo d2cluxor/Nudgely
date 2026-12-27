@@ -110,6 +110,16 @@ describe('/pay/:token (Razorpay links)', () => {
     expect(paid).not.toContain('Test payment');
   });
 
+  it('asks for a check when the customer comes back from Cashfree', async () => {
+    const d = {
+      ...deps(rzp({ provider: 'cashfree', redirect: 'https://payments.cashfree.com/links/x' })),
+      requestCheck: vi.fn(async () => {}),
+    };
+    const html = await (await handlePay(at('?returned=cashfree'), TOKEN, d)).text();
+    expect(d.requestCheck).toHaveBeenCalledWith(TOKEN);
+    expect(html).toContain('Confirming your payment');
+  });
+
   it('marks Razorpay test-mode links as tests', async () => {
     const html = await (
       await handlePay(at(), TOKEN, deps(rzp({ test: true, redirect: null })))

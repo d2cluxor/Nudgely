@@ -19,6 +19,11 @@ import {
   evaluateRules,
   formatButtonPayload,
   formatInr,
+  interactivePreview,
+  MEDIA_REF_PREFIX,
+  mediaLabel,
+  type InteractiveMessage,
+  type StepMedia,
   formatLoyaltyDate,
   formatPoints,
   inQuietHours,
@@ -126,7 +131,7 @@ export const INSTALLABLE_PLAYBOOKS = [
   'order_due_reminder',
 ] as const;
 /** Playbooks that can be set up more than once (one journey per event name). */
-const REPEATABLE_PLAYBOOKS = ['api_event'];
+export const REPEATABLE_PLAYBOOKS = ['api_event'];
 export const API_EVENT_NAME_RE = /^[a-z][a-z0-9_.]{1,63}$/;
 /** A send whose outcome was never recorded for this long is marked failed, never re-sent. */
 const STALE_SEND_MINUTES = 10;
@@ -210,6 +215,8 @@ export interface TemplateOption {
   category: string;
   status: string;
   quickReplies: string[];
+  /** The header's kind when it is a file (image, video, document): a step may send its own. */
+  headerType?: string;
 }
 export interface PlaybookSetup {
   key: string;
@@ -316,7 +323,7 @@ const isPaymentLinkStep = (n: JourneyNode) => n.type === 'webhook_call' && n.con
 
 const BUTTON_LABELS: Record<string, string> = { confirm: 'Confirm', cancel: 'Cancel', change_address: 'Change address' };
 
-async function loadPlaybook(db: Queryable, key: string) {
+export async function loadPlaybook(db: Queryable, key: string) {
   if (!(INSTALLABLE_PLAYBOOKS as readonly string[]).includes(key)) throw new JourneyError('not_found', 'Playbook not found.');
   const r = await db.query<{ key: string; name: string; description: string; trigger_type: string; default_definition: JourneyDefinition; version: number }>(
     `select key, name, description, trigger_type, default_definition, version from playbooks where key = $1 and is_active`,
@@ -330,14 +337,14 @@ async function loadPlaybook(db: Queryable, key: string) {
 export type PrepaidTiming = 'after_confirm' | 'standalone';
 
 /** Whether the workspace has a COD confirmation journey (set up, or turned on). */
-async function hasCodConfirmation(db: Queryable, on = false): Promise<boolean> {
+export async function hasCodConfirmation(db: Queryable, on = false): Promise<boolean> {
   const r = await db.query(
     `select 1 from journeys where playbook_key = 'cod_confirmation' and ${on ? "status = 'active'" : "status <> 'archived'"} limit 1`,
   );
   return !!r.rowCount;
 }
 
-function installNotes(def: JourneyDefinition): string[] {
+export function installNotes(def: JourneyDefinition): string[] {
   const notes: string[] = [];
   if (def.nodes.some((n) => n.type === 'send_whatsapp' && n.config.fallback))
     notes.push('Email fallback is not available yet: contacts who cannot get WhatsApp are skipped.');
@@ -514,7 +521,7 @@ function dropSteps(def: JourneyDefinition, drop: (n: JourneyDefinition['nodes'][
 }
 
 export async function templateOptions(db: Queryable): Promise<TemplateOption[]> {
-  const r = await db.query<{ id: string; name: string; language: string; category: string; status: string; components: Array<{ type: string; buttons?: Array<{ type: string; text: string }> }> }>(
+  const r = await db.query<{ id: string; name: string; language: string; category: string; status: string; components: Array<{ type: string; format?: string; buttons?: Array<{ type: string; text: string }> }> }>(
     `select t.id, t.name, t.language, t.category, t.status, v.components
        from templates t join template_versions v on v.id = t.current_version_id
       where t.channel = 'whatsapp' and t.status <> 'disabled'
@@ -527,7 +534,13 @@ export async function templateOptions(db: Queryable): Promise<TemplateOption[]> 
     category: t.category,
     status: t.status,
     quickReplies: (t.components.find((c) => c.type === 'BUTTONS')?.buttons ?? []).map((b) => (b.type === 'QUICK_REPLY' ? b.text : '')),
+    ...headerTypeOf(t.components),
   }));
+}
+
+function headerTypeOf(components: Array<{ type: string; format?: string }>): { headerType?: string } {
+  const f = components.find((c) => c.type === 'HEADER')?.format?.toLowerCase();
+  return f === 'image' || f === 'video' || f === 'document' ? { headerType: f } : {};
 }
 
 export async function playbookSetup(pool: Pool, actor: Actor, key: string): Promise<PlaybookSetup> {
@@ -1119,7 +1132,7 @@ function keepPrepaidVariant(def: JourneyDefinition, keep: 'offer' | 'plain') {
  * The journey a playbook gives for these setup choices. Shared by setup and by playbook updates,
  * so an update is built exactly as a fresh setup with the same answers would be.
  */
-async function buildFromPlaybook(
+export async function buildFromPlaybook(
   db: Queryable,
   p: { trigger_type: string; default_definition: JourneyDefinition },
   input: InstallInput,
@@ -1436,6 +1449,22 @@ export async function journeyProblems(db: Queryable, def: JourneyDefinition): Pr
       else if (!row.dlt_template_id) problems.push({ nodeId: n.id, message: `SMS ${row.name} for "${label}" has no DLT template id yet.` });
     }
   }
+  // Files the steps send must still be there (and be the kind the step says).
+  const fileOf = (n: JourneyNode) =>
+    (n.type === 'send_media' ? n.config.media : n.type === 'send_buttons' || n.type === 'send_whatsapp' ? n.config.header_media : null) as StepMedia | null | undefined;
+  const fileIds = def.nodes.map((n) => fileOf(n)?.file_id).filter(isUuid);
+  if (fileIds.length) {
+    const f = await db.query<{ id: string; kind: string }>(
+      `select id, kind from media_files where id = any($1::uuid[]) and purpose = 'template' and status = 'stored'`,
+      [fileIds],
+    );
+    for (const n of def.nodes) {
+      const m = fileOf(n);
+      if (!m || !isUuid(m.file_id)) continue;
+      const row = f.rows.find((x) => x.id === m.file_id);
+      if (!row || row.kind !== m.kind) problems.push({ nodeId: n.id, message: `The file for "${n.label ?? n.id}" was deleted. Choose another.` });
+    }
+  }
   for (const n of def.nodes) {
     if (n.type !== 'send_whatsapp' || n.config.session_text) continue;
     const label = n.label ?? SESSION_LABELS[String(n.config.template_key ?? '')] ?? n.id;
@@ -1449,6 +1478,9 @@ export async function journeyProblems(db: Queryable, def: JourneyDefinition): Pr
       problems.push({ nodeId: n.id, message: `Template ${t.name} for "${label}" is not approved yet.` });
       continue;
     }
+    const hm = n.config.header_media as { kind?: string } | undefined;
+    if (hm && t.approved.draft.header.type !== hm.kind)
+      problems.push({ nodeId: n.id, message: `Template ${t.name} for "${label}" has no ${hm.kind === 'document' ? 'PDF' : hm.kind} header. Remove the step's own header file or choose another template.` });
     if (Object.entries(t.approved.draft.variables).some(([slot, v]) => slot.startsWith('button.') && v.binding === 'link.tracked')) {
       const store = await db.query(`select 1 from stores where uninstalled_at is null limit 1`);
       if (!store.rowCount) problems.push({ nodeId: n.id, message: `Connect your Shopify store first: the button in "${label}" links to it.` });
@@ -1586,6 +1618,14 @@ function stepSummary(n: JourneyNode, templateNames: Map<string, string>): string
       return `Email ${templateNames.get(String(c.email_template_id)) ?? '(not chosen)'}`;
     case 'send_sms':
       return `SMS ${templateNames.get(String(c.sms_template_id)) ?? '(not chosen)'}`;
+    case 'send_buttons': {
+      const labels = (Array.isArray(c.choices) ? (c.choices as Array<{ label?: string }>) : []).map((x) => x.label ?? '').filter(Boolean);
+      return `${c.style === 'list' ? 'List' : 'Buttons'} in the chat (${labels.join(', ')}), up to ${describeDuration(c.timeout)} for an answer`;
+    }
+    case 'send_media': {
+      const kind = String((c.media as { kind?: unknown } | undefined)?.kind ?? 'file');
+      return `Sends a ${kind === 'image' ? 'photo' : kind === 'document' ? 'PDF' : kind} in the chat`;
+    }
     case 'wait_delay':
       return c.relative_to === 'enrollment_start' ? `Until ${describeDuration(c.duration)} after the journey started` : `For ${describeDuration(c.duration)}`;
     case 'wait_until_event': {
@@ -2271,6 +2311,10 @@ interface PendingSend {
   components?: unknown[];
   category?: string;
   text?: string;
+  /** Free-form steps: buttons or a list, or a file with a caption. */
+  interactive?: unknown;
+  media?: unknown;
+  caption?: string;
 }
 
 type StepResult = { kind: 'idle' } | { kind: 'continue' } | { kind: 'send'; send: PendingSend };
@@ -2709,6 +2753,23 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
       await finishStep(db, run.id, 'skipped', 'skipped_missing_variable');
       return moveOn(db, e, node);
     }
+    // The step may send its own header file (a stored file or a picture variable) instead of
+    // the template's sample, when the template has a header of that kind.
+    const hm = node.config.header_media as StepMedia | undefined;
+    if (hm && d.header.type === hm.kind) {
+      const src = await resolveStepMedia(db, hm, lookup);
+      if (!src) {
+        await db.query(
+          `update messages set status = 'failed', error_code = 'media_missing', error_message = 'Header file not found', failed_at = now(), updated_at = now() where id = $1`,
+          [msgId],
+        );
+        await finishStep(db, run.id, 'skipped', 'skipped_media_missing');
+        return moveOn(db, e, node);
+      }
+      const ref = src.fileId ? { id: `${MEDIA_REF_PREFIX}${src.fileId}` } : { link: src.link! };
+      const at = components.findIndex((x) => (x as { type?: string }).type === 'header');
+      if (at >= 0) components[at] = { type: 'header', parameters: [{ type: hm.kind, [hm.kind]: ref }] };
+    }
     const buttons = d.buttons.map((b, i) => (b.type === 'quick_reply' ? { text: b.text, payload: quickReplyPayloads[i] ?? null } : { text: 'text' in b ? b.text : '' }));
     rendered = { kind: 'template', template_name: approved.name, language: approved.language, components, buttons };
     pending = { messageId: msgId, provider: account.provider, to: contact.phone_e164, kind: 'template', templateName: approved.name, language: approved.language, components, category: approved.category };
@@ -2718,6 +2779,270 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
   await db.query(`update messages set rendered = $2 where id = $1`, [msgId, rendered]);
   await db.query(`update journey_enrollments set next_run_at = now() + make_interval(mins => $2) where id = $1`, [e.id, STALE_SEND_MINUTES]);
   return { kind: 'send', send: pending };
+}
+
+// ---------------------------------------------------------------------------
+// Free-form steps: "Reply with buttons" and "Send media" (only inside the 24-hour window)
+// ---------------------------------------------------------------------------
+
+/** A step's file, ready to send: a stored brand file or an https link. Null when missing. */
+async function resolveStepMedia(
+  db: Queryable,
+  m: StepMedia,
+  lookup: (path: string) => unknown,
+): Promise<{ kind: StepMedia['kind']; fileId?: string; link?: string; filename: string | null } | null> {
+  if (isUuid(m.file_id)) {
+    const f = await db.query<{ kind: string; filename: string | null }>(
+      `select kind, filename from media_files where id = $1 and purpose = 'template' and status = 'stored'`,
+      [m.file_id],
+    );
+    const row = f.rows[0];
+    if (!row || row.kind !== m.kind) return null;
+    return { kind: m.kind, fileId: m.file_id, filename: row.filename };
+  }
+  if (typeof m.url !== 'string' || m.kind === 'sticker') return null;
+  const link = renderPlaceholders(m.url, lookup).trim();
+  if (!/^https:\/\/[^\s"'<>]{1,2000}$/.test(link)) return null;
+  return { kind: m.kind, link, filename: m.filename ?? null };
+}
+
+type GateResult =
+  | { reason: string }
+  | { reason: null; contact: NonNullable<Awaited<ReturnType<typeof contactRow>>>; phone: string; account: { id: string; provider: string } };
+
+/** What every free-form step checks before sending: a reachable contact, the window, consent, a number. */
+async function freeFormGate(db: Queryable, e: EnrollmentRowFull): Promise<GateResult> {
+  const contact = await contactRow(db, e.contact_id);
+  if (!contact?.live || !contact.phone_e164) return { reason: 'invalid_recipient' };
+  const suppressed = await db.query(
+    `select 1 from contact_identities i join suppression_list s on s.address_hmac = i.value_hmac and s.channel = 'whatsapp'
+        and (s.expires_at is null or s.expires_at > now())
+      where i.contact_id = $1 and i.type = 'phone' and i.value = $2 limit 1`,
+    [contact.id, contact.phone_e164],
+  );
+  if (suppressed.rowCount) return { reason: 'suppressed' };
+  // Free-form messages are only allowed within 24 hours of the customer's last message.
+  const recent = await db.query(
+    `select 1 from inbound_messages where contact_id = $1 and received_at > now() - interval '24 hours' limit 1`,
+    [contact.id],
+  );
+  if (!recent.rowCount) return { reason: 'outside_session_window' };
+  const marketing = await consentState(db, contact.id, 'marketing');
+  const transactional = await consentState(db, contact.id, 'transactional');
+  if (transactional === 'withdrawn' && marketing !== 'granted') return { reason: 'no_consent' };
+  const acc = await db.query<{ id: string; provider: string }>(
+    `select id, provider from channel_accounts where channel = 'whatsapp' and status = 'active' order by created_at limit 1`,
+  );
+  if (!acc.rows[0]) return { reason: 'channel_paused' };
+  return { reason: null, contact, phone: contact.phone_e164, account: acc.rows[0] };
+}
+
+/** A service message for a free-form step, linked to the step (status 'sending': we hold the lease). */
+async function insertSessionMessage(
+  db: Queryable,
+  workspaceId: string,
+  e: EnrollmentRowFull,
+  run: StepRun,
+  g: Extract<GateResult, { reason: null }>,
+  rendered: Record<string, unknown>,
+): Promise<string> {
+  const ins = await db.query<{ id: string }>(
+    `insert into messages (workspace_id, channel, channel_account_id, contact_id, to_address, purpose, journey_id, journey_enrollment_id,
+                           idempotency_key, status, pricing_category, rendered)
+     values ($1, 'whatsapp', $2, $3, $4, 'service', $5, $6, $7, 'sending', 'service', $8) returning id`,
+    [workspaceId, g.account.id, g.contact.id, g.phone, e.journey_id, e.id, `jsr:${run.id}`, rendered],
+  );
+  const msgId = ins.rows[0]!.id;
+  await db.query(
+    `update journey_step_runs s set message_id = m.id, message_created_at = m.created_at from messages m where s.id = $1 and m.id = $2`,
+    [run.id, msgId],
+  );
+  await db.query(`update journey_enrollments set next_run_at = now() + make_interval(mins => $2) where id = $1`, [e.id, STALE_SEND_MINUTES]);
+  return msgId;
+}
+
+/**
+ * The message a free-form step already made: 'done' once sent, 'failed' (finished as failed),
+ * a send to retry (queued after a provider back-off), or 'wait' while it is in flight.
+ */
+async function followSessionMessage(
+  db: Queryable,
+  e: EnrollmentRowFull,
+  run: StepRun,
+): Promise<{ state: 'done' } | { state: 'failed' } | { state: 'wait' } | { state: 'resend'; send: PendingSend }> {
+  const m = await db.query<{ status: string; stale: boolean; error_code: string | null; to_address: string | null; rendered: Record<string, unknown> | null; provider: string | null }>(
+    `select m.status::text, m.updated_at < now() - make_interval(mins => $2) as stale, m.error_code, m.to_address, m.rendered, a.provider
+       from messages m left join channel_accounts a on a.id = m.channel_account_id where m.id = $1`,
+    [run.message_id, STALE_SEND_MINUTES],
+  );
+  const msg = m.rows[0];
+  if (!msg) {
+    await finishStep(db, run.id, 'failed', 'failed_missing');
+    return { state: 'failed' };
+  }
+  if (['sent', 'delivered', 'read'].includes(msg.status)) return { state: 'done' };
+  if (msg.status === 'failed') {
+    await finishStep(db, run.id, 'failed', `failed_${msg.error_code ?? 'unknown'}`);
+    return { state: 'failed' };
+  }
+  if (msg.status === 'sending' && msg.stale) {
+    await db.query(
+      `update messages set status = 'failed', error_code = 'outcome_unknown', failed_at = now(), updated_at = now() where id = $1 and status = 'sending'`,
+      [run.message_id],
+    );
+    await finishStep(db, run.id, 'failed', 'failed_outcome_unknown');
+    return { state: 'failed' };
+  }
+  if (msg.status === 'queued' && msg.provider && msg.to_address && msg.rendered) {
+    await db.query(`update messages set status = 'sending', updated_at = now() where id = $1 and status = 'queued'`, [run.message_id]);
+    await db.query(`update journey_enrollments set next_run_at = now() + make_interval(mins => $2) where id = $1`, [e.id, STALE_SEND_MINUTES]);
+    const r = msg.rendered;
+    return {
+      state: 'resend',
+      send: {
+        messageId: run.message_id!,
+        provider: msg.provider,
+        to: msg.to_address,
+        kind: 'session',
+        text: (r.text as string | undefined) ?? '',
+        ...(r.interactive ? { interactive: r.interactive } : {}),
+        ...(r.media ? { media: r.media, caption: (r.caption as string | undefined) ?? '' } : {}),
+      },
+    };
+  }
+  await db.query(`update journey_enrollments set next_run_at = now() + make_interval(mins => $2) where id = $1`, [e.id, STALE_SEND_MINUTES]);
+  return { state: 'wait' };
+}
+
+const freeFormLookup = (e: EnrollmentRowFull, firstName: string | null) =>
+  objectLookup({ context: e.context, event: e.context.trigger_event ?? {}, contact: { first_name: firstName } });
+
+/**
+ * "Reply with buttons": an interactive message (up to 3 reply buttons, or a list of up to 10
+ * rows) whose answers each lead down their own path; "timeout" when nobody answers in time.
+ * Each option's id is a signed journey payload, so the tap routes back here (routeJourneyReply).
+ * Outside the 24-hour window the step is skipped and the journey takes the "No reply" path.
+ */
+async function runSendButtons(db: Queryable, workspaceId: string, e: EnrollmentRowFull, node: JourneyNode, run: StepRun): Promise<StepResult> {
+  const c = node.config;
+  const skip = async (reason: string) => {
+    await finishStep(db, run.id, 'skipped', `skipped_${reason}`);
+    await db.query(`update journey_wait_tokens set completed_at = coalesce(completed_at, now()) where enrollment_id = $1 and node_id = $2`, [e.id, node.id]);
+    return moveOn(db, e, node, 'timeout');
+  };
+  if (run.message_id) {
+    const f = await followSessionMessage(db, e, run);
+    if (f.state === 'resend') return { kind: 'send', send: f.send };
+    if (f.state === 'wait') return { kind: 'idle' };
+    if (f.state === 'failed') {
+      await db.query(`update journey_wait_tokens set completed_at = coalesce(completed_at, now()) where enrollment_id = $1 and node_id = $2`, [e.id, node.id]);
+      return moveOn(db, e, node, 'timeout');
+    }
+    // Sent: wait for a tap (or a typed answer) until the token runs out.
+    const choice = typeof run.output?.choice === 'string' ? run.output.choice : null;
+    if (choice) {
+      await finishStep(db, run.id, 'succeeded', `choice:${choice}`);
+      return moveOn(db, e, node, `choice:${choice}`);
+    }
+    const t = await db.query<{ id: string; expires_at: Date; completed_at: Date | null }>(
+      `select id, expires_at, completed_at from journey_wait_tokens where enrollment_id = $1 and node_id = $2 order by created_at desc limit 1`,
+      [e.id, node.id],
+    );
+    const token = t.rows[0];
+    if (token && !token.completed_at && token.expires_at.getTime() > Date.now()) {
+      await waitUntil(db, e, run.id, token.expires_at, 'waiting', 'waiting');
+      return { kind: 'idle' };
+    }
+    if (token) await db.query(`update journey_wait_tokens set completed_at = coalesce(completed_at, now()) where id = $1`, [token.id]);
+    await finishStep(db, run.id, 'succeeded', 'timeout');
+    return moveOn(db, e, node, 'timeout');
+  }
+
+  const g = await freeFormGate(db, e);
+  if (g.reason !== null) return skip(g.reason);
+  const lookup = freeFormLookup(e, g.contact.first_name);
+  const body = renderPlaceholders(String(c.body ?? ''), lookup).trim().slice(0, 1024);
+  if (!body) return skip('missing_variable');
+  const choices = buttonsChoicesOf(node);
+  if (!choices.length) return skip('missing_variable');
+  const idFor = (choice: string) => formatButtonPayload(e.short_id, node.id, choice, macFor(e.id, e.short_id, node.id, choice));
+  const header = typeof c.header === 'string' && c.header.trim() ? renderPlaceholders(c.header, lookup).trim().slice(0, 60) : undefined;
+  const footer = typeof c.footer === 'string' && c.footer.trim() ? c.footer.trim().slice(0, 60) : undefined;
+  let msg: InteractiveMessage;
+  if (c.style === 'list') {
+    msg = {
+      kind: 'list',
+      body,
+      ...(header ? { header } : {}),
+      ...(footer ? { footer } : {}),
+      button: String(c.list_button ?? 'Choose').trim().slice(0, 20) || 'Choose',
+      sections: [{ rows: choices.map((ch) => ({ id: idFor(ch.id), title: ch.label.trim().slice(0, 24), ...(ch.description ? { description: ch.description.slice(0, 72) } : {}) })) }],
+    };
+  } else {
+    let headerMedia: Extract<InteractiveMessage, { kind: 'buttons' }>['headerMedia'];
+    if (c.header_media) {
+      const src = await resolveStepMedia(db, c.header_media as StepMedia, lookup);
+      if (!src || src.kind === 'sticker') return skip('media_missing');
+      headerMedia = { kind: src.kind, ...(src.fileId ? { fileId: src.fileId } : { link: src.link! }) };
+    }
+    msg = {
+      kind: 'buttons',
+      body,
+      ...(header && !headerMedia ? { header } : {}),
+      ...(footer ? { footer } : {}),
+      buttons: choices.map((ch) => ({ id: idFor(ch.id), title: ch.label.trim().slice(0, 20) })),
+      ...(headerMedia ? { headerMedia } : {}),
+    };
+  }
+  const text = interactivePreview(msg);
+  const msgId = await insertSessionMessage(db, workspaceId, e, run, g, { kind: 'session', text, interactive: msg });
+  // The wait starts now, so a tap that arrives before the next pass is never lost. Typing an
+  // option's title also counts.
+  await db.query(
+    `insert into journey_wait_tokens (workspace_id, enrollment_id, node_id, kind, event_type, match, trigger_token_id, expires_at)
+     values ($1, $2, $3, 'event', 'button_reply', $4, $5, now() + make_interval(secs => $6))`,
+    [workspaceId, e.id, node.id, { choices: choices.map((ch) => ({ id: ch.id, text_intents: [ch.label] })) }, `local:${e.id}:${node.id}`, Math.round((parseDuration(c.timeout) ?? 86_400_000) / 1000)],
+  );
+  return { kind: 'send', send: { messageId: msgId, provider: g.account.provider, to: g.phone, kind: 'session', text, interactive: msg } };
+}
+
+function buttonsChoicesOf(node: JourneyNode): Array<{ id: string; label: string; description?: string }> {
+  const raw = Array.isArray(node.config.choices) ? (node.config.choices as Array<Record<string, unknown>>) : [];
+  return raw
+    .filter((x) => typeof x?.id === 'string' && /^[a-z0-9_]{1,24}$/.test(x.id) && typeof x.label === 'string' && x.label.trim())
+    .slice(0, 10)
+    .map((x) => ({ id: x.id as string, label: x.label as string, ...(typeof x.description === 'string' && x.description.trim() ? { description: x.description.trim() } : {}) }));
+}
+
+/** "Send media": a photo, video, PDF or sticker with an optional caption, inside the window. */
+async function runSendMedia(db: Queryable, workspaceId: string, e: EnrollmentRowFull, node: JourneyNode, run: StepRun): Promise<StepResult> {
+  const skip = async (reason: string) => {
+    await finishStep(db, run.id, 'skipped', `skipped_${reason}`);
+    return moveOn(db, e, node);
+  };
+  if (run.message_id) {
+    const f = await followSessionMessage(db, e, run);
+    if (f.state === 'resend') return { kind: 'send', send: f.send };
+    if (f.state === 'wait') return { kind: 'idle' };
+    if (f.state === 'done') await finishStep(db, run.id, 'succeeded', 'sent');
+    return moveOn(db, e, node);
+  }
+  const g = await freeFormGate(db, e);
+  if (g.reason !== null) return skip(g.reason);
+  const lookup = freeFormLookup(e, g.contact.first_name);
+  const m = node.config.media as StepMedia | undefined;
+  const src = m ? await resolveStepMedia(db, m, lookup) : null;
+  if (!src) return skip('media_missing');
+  const caption = src.kind === 'sticker' ? '' : renderPlaceholders(String(node.config.caption ?? ''), lookup).trim().slice(0, 1024);
+  const media = {
+    kind: src.kind,
+    library: true,
+    ...(src.fileId ? { id: src.fileId } : { link: src.link }),
+    ...(src.filename ? { filename: src.filename } : {}),
+  };
+  const text = caption || mediaLabel(src.kind, { filename: src.filename });
+  const msgId = await insertSessionMessage(db, workspaceId, e, run, g, { kind: 'session', text, caption, media });
+  return { kind: 'send', send: { messageId: msgId, provider: g.account.provider, to: g.phone, kind: 'session', text, media, caption } };
 }
 
 /**
@@ -2906,15 +3231,15 @@ async function runPaymentLink(db: Queryable, workspaceId: string, e: EnrollmentR
     const total = Number(o.total);
     const saving = prepaidSaving(total, await savedPrepaidDiscount(db));
     const token = payToken();
-    // With Razorpay connected the link is a real one: the worker creates it at Razorpay and our
-    // short URL redirects there. Otherwise it is a test link (no money moves).
+    // With a gateway connected (Razorpay, Cashfree or PayU) the link is a real one: the worker
+    // creates it at the gateway and our short URL redirects there. Otherwise it is a test link.
     const gateway = await activeGatewayFor(db);
     link = (
       await db.query<{ id: string; url: string; amount: string; discount_amount: string; expires_at: Date }>(
         `insert into payment_links (workspace_id, order_id, contact_id, journey_enrollment_id, provider, provider_link_id, url, amount, discount_amount, expires_at, gateway_id, test_mode)
          values ($1, $2, $3, $4, $10::payment_link_provider, $5, $6, $7, $8, now() + make_interval(hours => $9), $11, $12)
          returning id, url, amount::text, discount_amount::text, expires_at`,
-        [workspaceId, orderId, e.contact_id, e.id, token, `${linkBase}/pay/${token}`, (total - saving).toFixed(2), saving.toFixed(2), o.hours ?? 24, gateway ? 'razorpay' : 'test', gateway?.id ?? null, gateway?.mode === 'test'],
+        [workspaceId, orderId, e.contact_id, e.id, token, `${linkBase}/pay/${token}`, (total - saving).toFixed(2), saving.toFixed(2), o.hours ?? 24, gateway ? gateway.provider : 'test', gateway?.id ?? null, gateway?.mode === 'test'],
       )
     ).rows[0]!;
   }
@@ -2969,6 +3294,12 @@ async function runNode(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
 
     case 'send_sms':
       return runSendSms(db, workspaceId, e, node, run);
+
+    case 'send_buttons':
+      return runSendButtons(db, workspaceId, e, node, run);
+
+    case 'send_media':
+      return runSendMedia(db, workspaceId, e, node, run);
 
     case 'wait_delay': {
       const base = c.relative_to === 'enrollment_start' ? e.entered_at : run.started_at;
@@ -3263,7 +3594,11 @@ export async function advanceDueEnrollments(
                 ? await sender.email(r.send.email!)
                 : { ok: false, errorKind: 'bad_request', errorCode: 'email_not_available', retryable: false }
               : r.send.kind === 'session'
-              ? await sender.session(r.send.provider, { messageId: r.send.messageId, to: r.send.to, text: r.send.text ?? '' })
+              ? await sender.session(r.send.provider, {
+                  messageId: r.send.messageId, to: r.send.to, text: r.send.text ?? '',
+                  ...(r.send.interactive ? { interactive: r.send.interactive } : {}),
+                  ...(r.send.media ? { media: r.send.media, caption: r.send.caption ?? '' } : {}),
+                })
               : await sender.template(r.send.provider, {
                   messageId: r.send.messageId,
                   to: r.send.to,

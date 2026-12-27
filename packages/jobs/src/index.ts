@@ -18,6 +18,7 @@ export * from './tasks/payments';
 export * from './tasks/media';
 export * from './tasks/email';
 export * from './tasks/billing';
+export * from './tasks/shopify-billing';
 export * from './tasks/instagram';
 export * from './tasks/sms';
 
@@ -82,6 +83,7 @@ import {
   billingPaymentsCheck,
   billingPaymentsSweep,
 } from './tasks/billing';
+import { shopifyBillingCheck, shopifyBillingSweep } from './tasks/shopify-billing';
 
 export const ALL_TASKS: AnyTask[] = [
   segmentRefresh,
@@ -110,6 +112,7 @@ export const ALL_TASKS: AnyTask[] = [
   emailDomainCheck,
   billingPaymentsCheck,
   billingLifecycle,
+  shopifyBillingCheck,
   adConversions,
   catalogSync,
   instagramEventsProcess,
@@ -143,6 +146,7 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   emailDomainsSweep,
   billingPaymentsSweep,
   billingLifecycleSweep,
+  shopifyBillingSweep,
   shopifyStoresSweep,
   aiRepliesSweep,
   paymentLinksSweep,

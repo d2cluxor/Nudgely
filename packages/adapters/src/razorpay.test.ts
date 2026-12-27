@@ -2,7 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { ProviderError, razorpayMode } from '@nudgely/core/ports';
 import { RazorpayProvider, toPaise } from './razorpay';
 
-type Call = { url: string; method: string; auth: string; body: Record<string, unknown> | null };
+type Call = {
+  url: string;
+  method: string;
+  auth: string;
+  headers: Record<string, string>;
+  body: Record<string, unknown> | null;
+};
 
 function fakeFetch(responses: Array<{ status?: number; body: unknown }>) {
   const calls: Call[] = [];
@@ -12,6 +18,7 @@ function fakeFetch(responses: Array<{ status?: number; body: unknown }>) {
       url,
       method: String(init.method),
       auth: h.authorization ?? '',
+      headers: h,
       body: init.body ? JSON.parse(String(init.body)) : null,
     });
     const r = responses.shift() ?? { body: {} };
@@ -48,6 +55,7 @@ describe('RazorpayProvider', () => {
       url: 'https://rzp.io/i/xyz',
       status: 'created',
       amountPaid: 0,
+      paymentRef: null,
     });
     const c = calls[0]!;
     expect(c.url).toBe('https://api.razorpay.com/v1/payment_links');
@@ -110,5 +118,53 @@ describe('RazorpayProvider', () => {
     expect(razorpayMode('rzp_live_AbCdEf123456')).toBe('live');
     expect(razorpayMode(' rzp_test_AbCdEf123456 ')).toBe('test');
     expect(razorpayMode('sk_live_x')).toBeNull();
+  });
+
+  it('reads the captured payment and refunds it with our id as the idempotency key', async () => {
+    const { fn, calls } = fakeFetch([
+      {
+        body: link({
+          status: 'paid',
+          amount_paid: 124950,
+          payments: [
+            { payment_id: 'pay_Fail1', status: 'failed' },
+            { payment_id: 'pay_Ok123', status: 'captured' },
+          ],
+        }),
+      },
+      { body: { id: 'rfnd_A1', amount: 50000, status: 'pending' } },
+      { body: { id: 'rfnd_A1', amount: 50000, status: 'processed' } },
+    ]);
+    const rp = new RazorpayProvider({ fetch: fn });
+    expect((await rp.fetchLink(keys, 'plink_Abc123')).paymentRef).toBe('pay_Ok123');
+    const r = await rp.createRefund(keys, {
+      paymentRef: 'pay_Ok123',
+      refundId: 'ref-uuid-1',
+      amount: 500,
+      note: 'Damaged',
+    });
+    expect(r).toEqual({ id: 'rfnd_A1', status: 'pending', amount: 500, providerStatus: 'pending' });
+    expect(calls[1]!.url).toBe('https://api.razorpay.com/v1/payments/pay_Ok123/refund');
+    expect(calls[1]!.headers['x-refund-idempotency']).toBe('ref-uuid-1');
+    expect(calls[1]!.body).toMatchObject({ amount: 50000, speed: 'normal', receipt: 'ref-uuid-1' });
+    const f = await rp.fetchRefund(keys, {
+      paymentRef: 'pay_Ok123',
+      refundId: 'ref-uuid-1',
+      providerRefundId: 'rfnd_A1',
+    });
+    expect(f.status).toBe('processed');
+    expect(calls[2]!.url).toBe('https://api.razorpay.com/v1/payments/pay_Ok123/refunds/rfnd_A1');
+    await expect(
+      rp.createRefund(keys, { paymentRef: '../x', refundId: 'r', amount: 1 }),
+    ).rejects.toBeInstanceOf(ProviderError);
+  });
+
+  it('cancels a link', async () => {
+    const { fn, calls } = fakeFetch([{ body: link({ status: 'cancelled' }) }]);
+    await new RazorpayProvider({ fetch: fn }).cancelLink(keys, 'plink_Abc123');
+    expect(calls[0]).toMatchObject({
+      method: 'POST',
+      url: 'https://api.razorpay.com/v1/payment_links/plink_Abc123/cancel',
+    });
   });
 });

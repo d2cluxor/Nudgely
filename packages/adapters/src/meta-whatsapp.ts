@@ -508,7 +508,10 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
     ctx: AdapterContext,
     msg: {
       to: string;
-      body: { type: 'text' | 'interactive' | 'image' | 'document'; payload: unknown };
+      body: {
+        type: 'text' | 'interactive' | 'image' | 'document' | 'video' | 'sticker';
+        payload: unknown;
+      };
       clientReference: string;
     },
   ): Promise<SendResult> {

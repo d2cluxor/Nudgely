@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { CreditCard, MessageCircleMore, ShieldCheck } from 'lucide-react';
 import { can, formatPaise } from '@nudgely/core';
+import { GATEWAY_LABEL, type GatewayName } from '@nudgely/core/ports';
 import {
   getPaySettings,
   getPaymentGateway,
@@ -13,8 +14,16 @@ import {
 import { savePaySettingsAction, updateOrderStatusAction } from '@/app/pay-actions';
 import { PayRequestList, PaySettingsForm } from '@/components/pay-request';
 import { payView } from '@/lib/pay-view';
-import { connectRazorpayAction, disconnectGatewayAction } from '@/app/payment-actions';
-import { ConnectRazorpayForm, DisconnectGatewayButton } from '@/components/payment-forms';
+import {
+  connectGatewayAction,
+  disconnectGatewayAction,
+  refundPaymentAction,
+} from '@/app/payment-actions';
+import {
+  ConnectGatewayForm,
+  DisconnectGatewayButton,
+  RefundForm,
+} from '@/components/payment-forms';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
@@ -35,7 +44,37 @@ const when = (d: Date) =>
     timeZone: 'Asia/Kolkata',
   }).format(d);
 
+const gatewayName = (p: string) => GATEWAY_LABEL[p as GatewayName] ?? p;
+
+const KEY_HELP: Record<GatewayName, string[]> = {
+  razorpay: [
+    'Open the Razorpay Dashboard.',
+    'Go to Account & Settings → API keys.',
+    'Generate a Test mode key first to try it, then a Live mode key once your account is activated.',
+  ],
+  cashfree: [
+    'Open the Cashfree Merchant Dashboard (Payment Gateway).',
+    'Go to Developers → API keys.',
+    'Copy the App ID and Secret key. Use the Sandbox (Test) keys first; their App ID starts with TEST.',
+  ],
+  payu: [
+    'Open the PayU Dashboard.',
+    'Go to Developers → API keys (Key and Salt).',
+    'Use your test key and salt first and tick “Test keys”, then your live ones.',
+  ],
+};
+
+function refundState(status: 'pending' | 'processed' | 'failed') {
+  if (status === 'processed') return { label: 'Refunded', tone: 'text-success' };
+  if (status === 'failed') return { label: 'Refund failed', tone: 'text-danger' };
+  return { label: 'Refund pending', tone: 'text-warning' };
+}
+
 function linkState(l: PaymentLinkRow): { label: string; tone: string } {
+  if (l.status === 'paid' && l.refundablePaise === 0 && l.refundedPaise > 0)
+    return { label: 'Refunded', tone: 'bg-surface-2 text-fg-muted' };
+  if (l.status === 'paid' && l.refundedPaise > 0)
+    return { label: 'Part refunded', tone: 'bg-success-bg text-success' };
   if (l.status === 'paid') return { label: 'Paid', tone: 'bg-success-bg text-success' };
   if (l.status === 'expired') return { label: 'Expired', tone: 'bg-surface-2 text-fg-muted' };
   if (l.status === 'cancelled')
@@ -149,8 +188,9 @@ export default async function PaymentsPage({ params }: { params: Promise<{ slug:
             COD-to-prepaid journey
           </Link>{' '}
           offers cash-on-delivery customers a payment link, with a discount if you set one. Connect
-          Razorpay and customers pay on Razorpay into your own account. Until then, links open a
-          test page where nothing is charged.
+          Razorpay, Cashfree or PayU and customers pay on that gateway, straight into your own
+          account: Nudgely never holds the money. Until then, links open a test page where nothing
+          is charged.
         </p>
 
         <section
@@ -163,7 +203,7 @@ export default async function PaymentsPage({ params }: { params: Promise<{ slug:
             </span>
             <div className="min-w-0 flex-1">
               <h2 id="gw-title" className="text-h3 font-semibold">
-                Razorpay
+                {gateway ? gatewayName(gateway.provider) : 'Payment gateway'}
               </h2>
               {gateway ? (
                 <p className="text-sm text-fg-muted">
@@ -205,26 +245,32 @@ export default async function PaymentsPage({ params }: { params: Promise<{ slug:
 
           {manage ? (
             <div className="grid gap-6 md:grid-cols-[1fr_16rem]">
-              <ConnectRazorpayForm
-                action={connectRazorpayAction.bind(null, slug)}
-                replacing={Boolean(gateway)}
+              <ConnectGatewayForm
+                action={connectGatewayAction.bind(null, slug)}
+                current={gateway?.provider ?? null}
               />
               <aside className="space-y-3 text-sm text-fg-muted">
                 <p className="font-medium text-fg">Where to find the keys</p>
-                <ol className="list-decimal space-y-1 pl-5">
-                  <li>Open the Razorpay Dashboard.</li>
-                  <li>Go to Account &amp; Settings → API keys.</li>
-                  <li>
-                    Generate a key in <strong>Test mode</strong> first to try it, then a{' '}
-                    <strong>Live mode</strong> key once your account is activated.
-                  </li>
-                </ol>
+                {(Object.keys(KEY_HELP) as GatewayName[]).map((g) => (
+                  <details key={g} open={g === (gateway?.provider ?? 'razorpay')}>
+                    <summary className="cursor-pointer text-fg">{gatewayName(g)}</summary>
+                    <ol className="mt-1 list-decimal space-y-1 pl-5">
+                      {KEY_HELP[g].map((step) => (
+                        <li key={step}>{step}</li>
+                      ))}
+                    </ol>
+                  </details>
+                ))}
                 <p className="flex gap-2">
                   <ShieldCheck aria-hidden className="mt-0.5 size-4 shrink-0 text-success" />
-                  No webhook to set up: we check each link with Razorpay until it is paid.
+                  One gateway at a time. No webhook to set up: we check each link with the gateway
+                  until it is paid.
                 </p>
                 {gateway ? (
-                  <DisconnectGatewayButton action={disconnectGatewayAction.bind(null, slug)} />
+                  <DisconnectGatewayButton
+                    action={disconnectGatewayAction.bind(null, slug)}
+                    name={gatewayName(gateway.provider)}
+                  />
                 ) : null}
               </aside>
             </div>
@@ -262,15 +308,39 @@ export default async function PaymentsPage({ params }: { params: Promise<{ slug:
                         {l.provider === 'test'
                           ? 'Test link'
                           : l.testMode
-                            ? 'Razorpay test mode'
-                            : 'Razorpay'}{' '}
+                            ? `${gatewayName(l.provider)} test mode`
+                            : gatewayName(l.provider)}{' '}
                         · {when(l.paidAt ?? l.createdAt)}
                         {l.status === 'cancelled' && l.lastError ? ` · ${l.lastError}` : ''}
                       </span>
+                      {l.refunds.length ? (
+                        <ul className="mt-1 space-y-0.5 text-xs" data-testid="payment-refunds">
+                          {l.refunds.map((f) => {
+                            const rs = refundState(f.status);
+                            return (
+                              <li key={f.id}>
+                                <span className={`font-medium ${rs.tone}`}>{rs.label}</span>{' '}
+                                {formatPaise(f.amountPaise)} · {when(f.processedAt ?? f.createdAt)}
+                                {f.reason ? ` · ${f.reason}` : ''}
+                                {f.lastError ? (
+                                  <span className="text-fg-subtle"> · {f.lastError}</span>
+                                ) : null}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : null}
                     </span>
                     <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${st.tone}`}>
                       {st.label}
                     </span>
+                    {manage && l.refundablePaise > 0 ? (
+                      <RefundForm
+                        action={refundPaymentAction.bind(null, slug, l.id)}
+                        maxRupees={(l.refundablePaise / 100).toFixed(2)}
+                        gatewayName={gatewayName(l.provider)}
+                      />
+                    ) : null}
                   </li>
                 );
               })}

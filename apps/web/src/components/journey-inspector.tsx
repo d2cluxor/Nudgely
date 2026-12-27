@@ -19,6 +19,9 @@ import {
   NODE_TYPE_LABELS,
   TRIGGER_NODE,
   describeDuration,
+  freeFormWarnings,
+  isFreeFormStep,
+  type StepMedia,
   describeRules,
   isEventWait,
   type JourneyDefinition,
@@ -29,8 +32,14 @@ import {
   type WaitChoice,
 } from '@nudgely/core/journeys';
 import type { TemplateOption } from '@nudgely/db';
+import {
+  ButtonsStepForm,
+  MediaSourcePicker,
+  MediaStepForm,
+  type MediaOptions,
+} from './journey-media-forms';
 
-export interface EditorOptions {
+export interface EditorOptions extends MediaOptions {
   templates: TemplateOption[];
   emailTemplates: Array<{ id: string; name: string; purpose: string }>;
   smsTemplates: Array<{ id: string; name: string; purpose: string; ready: boolean }>;
@@ -72,6 +81,17 @@ export function stepSummary(n: JourneyNode, o: EditorOptions): string {
     case 'send_sms': {
       const t = o.smsTemplates.find((x) => x.id === c.sms_template_id);
       return t ? `SMS ${t.name}${t.ready ? '' : ' (needs DLT id)'}` : 'Choose an SMS';
+    }
+    case 'send_buttons': {
+      const body = typeof c.body === 'string' ? c.body : '';
+      return `${c.style === 'list' ? 'List' : 'Buttons'}: “${body.slice(0, 50)}${body.length > 50 ? '…' : ''}”`;
+    }
+    case 'send_media': {
+      const m = c.media as StepMedia | undefined;
+      const noun = { image: 'photo', video: 'video', document: 'PDF', sticker: 'sticker' }[
+        m?.kind ?? 'image'
+      ];
+      return m?.file_id || m?.url ? `Sends a ${noun}` : `Choose the ${noun}`;
     }
     case 'wait_delay':
       return c.relative_to === 'enrollment_start'
@@ -448,7 +468,7 @@ export function Inspector({
                   value={String(c.template_id ?? '')}
                   disabled={disabled}
                   onChange={(e) => {
-                    const { button_payloads: _b, ...rest } = c;
+                    const { button_payloads: _b, header_media: _h, ...rest } = c;
                     set(
                       e.target.value
                         ? { ...rest, template_id: e.target.value }
@@ -476,6 +496,42 @@ export function Inspector({
                   Meta has not approved this template yet. The journey can only be turned on once it
                   is.
                 </p>
+              ) : null}
+              {t?.headerType ? (
+                <>
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={c.header_media != null}
+                      disabled={disabled}
+                      onChange={(e) => {
+                        const { header_media: _h, ...rest } = c;
+                        set(
+                          e.target.checked
+                            ? { ...rest, header_media: { kind: t.headerType } }
+                            : rest,
+                        );
+                      }}
+                      className="size-4"
+                    />
+                    Send a different {t.headerType === 'document' ? 'PDF' : t.headerType} in the
+                    header
+                  </label>
+                  {c.header_media != null ? (
+                    <MediaSourcePicker
+                      id="tpl-header"
+                      value={c.header_media as StepMedia}
+                      kinds={[t.headerType as StepMedia['kind']]}
+                      onChange={(m) => set({ ...c, header_media: m })}
+                      options={options}
+                      disabled={disabled}
+                    />
+                  ) : (
+                    <p className="text-xs text-fg-muted">
+                      Otherwise the template’s own sample goes out.
+                    </p>
+                  )}
+                </>
               ) : null}
               {t && t.quickReplies.some(Boolean) ? (
                 <fieldset>
@@ -565,6 +621,27 @@ export function Inspector({
       );
       break;
     }
+    case 'send_buttons':
+      body = (
+        <>
+          <ButtonsStepForm config={c} set={set} options={options} disabled={disabled} />
+          <DurationInput
+            id="buttons-timeout"
+            label="Wait for an answer up to"
+            value={c.timeout}
+            disabled={disabled}
+            onChange={(timeout) => set({ ...c, timeout })}
+          />
+          <p className="text-xs text-fg-muted">
+            No answer in time, or no message from them in the last 24 hours: the journey goes down
+            “No reply”.
+          </p>
+        </>
+      );
+      break;
+    case 'send_media':
+      body = <MediaStepForm config={c} set={set} options={options} disabled={disabled} />;
+      break;
     case 'send_email':
       body = (
         <>
@@ -976,6 +1053,15 @@ export function Inspector({
           name="label"
         />
       </label>
+      {isFreeFormStep(n) ? (
+        <p
+          className="rounded-md bg-warning-bg px-3 py-2 text-xs text-warning"
+          data-testid="window-warning"
+        >
+          {freeFormWarnings(def).find((w) => w.nodeId === n.id)?.message ??
+            'Sent as a chat message: it goes out because the customer has just replied.'}
+        </p>
+      ) : null}
       {body}
     </div>
   );

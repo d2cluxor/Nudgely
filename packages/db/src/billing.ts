@@ -27,11 +27,12 @@ import { withRole, withWorkspace, type Pool, type Queryable } from './with-works
 
 /**
  * Billing (BUILD-PLAN A8, doc 13), direct channel: each plan period is paid up front through a
- * Razorpay payment link on Nudgely's own account, then a GST invoice is issued. Wallet top-ups
- * use the same path. A payment only counts once Razorpay's API says the link is paid (checked
- * when the merchant comes back and by the worker), never from anything in a URL.
+ * payment link on Nudgely's own Cashfree or Razorpay account (Cashfree when its keys are set),
+ * then a GST invoice is issued. Wallet top-ups use the same path. A payment only counts once the
+ * gateway's API says the link is paid (checked when the merchant comes back and by the worker),
+ * never from anything in a URL.
  *
- * Without Nudgely's Razorpay keys, a server with ENABLE_SANDBOX_CHANNEL=1 offers a test payment
+ * Without Nudgely's gateway keys, a server with ENABLE_SANDBOX_CHANNEL=1 offers a test payment
  * page instead; nothing else differs.
  */
 
@@ -54,7 +55,7 @@ const ctx = (a: Actor) => ({ workspaceId: a.workspaceId, userId: a.userId, actor
 const sys = (workspaceId: string) => ({ workspaceId, actorType: 'system' as const });
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Nudgely's own Razorpay account, or a test payment page. */
+/** Nudgely's own Cashfree or Razorpay account, or a test payment page. */
 export interface PlatformGateway {
   provider: PaymentGatewayProvider;
   keys: GatewayKeys;
@@ -63,7 +64,7 @@ export interface CheckoutDeps {
   gateway: PlatformGateway | null;
   sandbox: boolean;
   supplier: Supplier;
-  /** Where Razorpay sends the merchant back to, for this payment. */
+  /** Where the gateway sends the merchant back to, for this payment. */
   returnUrl(paymentId: string): string;
 }
 
@@ -117,6 +118,8 @@ export interface OpenPayment {
 
 export interface BillingOverview {
   status: 'trialing' | 'active' | 'past_due' | 'paused' | 'cancelled';
+  /** How the live plan is paid: Razorpay/test page ('direct') or the brand's Shopify bill. */
+  channel: 'direct' | 'shopify';
   workspaceStatus: string;
   plan: { code: string; name: string };
   interval: BillingInterval;
@@ -163,12 +166,14 @@ interface SubRow {
   billing_hold_since: Date | null;
   reminded_at: Date | null;
   created_at: Date;
+  billing_channel: 'direct' | 'shopify';
 }
 
 const SUB_SQL = `select s.id, s.status, s.plan_id, p.code as plan_code, p.name as plan_name,
          p.price_inr_monthly, p.price_inr_annual, p.limits, s.interval, s.current_period_start,
          s.current_period_end, s.trial_ends_at, s.scheduled_plan_id, s.scheduled_interval,
-         s.cancel_at_period_end, s.billing_hold, s.billing_hold_since, s.reminded_at, s.created_at
+         s.cancel_at_period_end, s.billing_hold, s.billing_hold_since, s.reminded_at, s.created_at,
+         s.billing_channel::text as billing_channel
     from subscriptions s join plans p on p.id = s.plan_id
    where s.status in ('trialing', 'active', 'past_due', 'paused')
    order by s.created_at desc limit 1`;
@@ -274,6 +279,7 @@ export async function billingOverview(pool: Pool, actor: Actor, now = new Date()
     const u = usage.rows[0]!;
     return {
       status: s.status,
+      channel: s.billing_channel === 'shopify' ? 'shopify' : 'direct',
       workspaceStatus: u.ws_status,
       plan: { code: s.plan_code, name: s.plan_name },
       interval: s.interval,
@@ -475,6 +481,8 @@ export async function startCheckout(pool: Pool, actor: Actor, input: CheckoutInp
     const profile = await profileFor(db);
     if (!profile) throw new BillingError('profile_required', 'Add your billing details first: they go on the GST invoice.');
     const s = await liveSub(db, true);
+    if (input.kind === 'plan' && s.billing_channel === 'shopify' && !s.cancel_at_period_end)
+      throw new BillingError('conflict', 'Your plan is paid through Shopify. Change it from the Shopify section, or cancel it there first.');
     let intent: Intent;
     if (input.kind === 'plan') {
       const q = quoteFor(s, await plansFor(db), input.plan, input.interval, profile, deps.supplier, now);
@@ -508,14 +516,16 @@ export async function startCheckout(pool: Pool, actor: Actor, input: CheckoutInp
     const r = await db.query<{ id: string }>(
       `insert into payment_transactions (workspace_id, provider, purpose, amount, tax_amount, currency, status, intent, expires_at, created_by)
        values ($1, $2, $3, $4, $5, 'INR', 'created', $6, now() + interval '2 days', $7) returning id`,
-      [actor.workspaceId, deps.gateway ? 'razorpay' : 'sandbox', intent.kind === 'plan' ? 'subscription' : 'wallet_topup',
+      [actor.workspaceId, deps.gateway ? deps.gateway.provider.provider : 'sandbox', intent.kind === 'plan' ? 'subscription' : 'wallet_topup',
        (intent.totalMinor / 100).toFixed(2), ((intent.cgstMinor + intent.sgstMinor + intent.igstMinor) / 100).toFixed(2), intent, actor.userId],
     );
-    return { id: r.rows[0]!.id, intent } as const;
+    // Prefills the gateway's page (Cashfree needs a customer on every link).
+    const customer = { name: profile.legalName, email: profile.emails[0] ?? null };
+    return { id: r.rows[0]!.id, intent, customer } as const;
   });
   if ('scheduled' in prepared) return { kind: 'scheduled', note: prepared.scheduled ?? '' };
 
-  const { id, intent } = prepared;
+  const { id, intent, customer } = prepared;
   let url: string;
   let linkId: string | null = null;
   if (deps.gateway) {
@@ -527,12 +537,14 @@ export async function startCheckout(pool: Pool, actor: Actor, input: CheckoutInp
         description: `${intent.label} (incl. GST)`,
         expiresAt: new Date(now.getTime() + 2 * 86_400_000),
         callbackUrl: deps.returnUrl(id),
+        customer,
       });
       url = link.url;
       linkId = link.id;
     } catch (err) {
       await withWorkspace(pool, ctx(actor), (db) => db.query(`update payment_transactions set status = 'failed' where id = $1`, [id]));
-      throw new BillingError('provider', `Razorpay did not create the payment page${err instanceof Error && err.message ? ` (${err.message})` : ''}. Try again.`);
+      const gwName = deps.gateway.provider.provider === 'cashfree' ? 'Cashfree' : 'Razorpay';
+      throw new BillingError('provider', `${gwName} did not create the payment page${err instanceof Error && err.message ? ` (${err.message})` : ''}. Try again.`);
     }
   } else {
     url = deps.returnUrl(id).replace(/\/return\?.*$/, `/pay/${id}`);
@@ -662,14 +674,15 @@ async function lockPayment(db: Queryable, id: string): Promise<PaymentRow | null
   return r.rows[0] ?? null;
 }
 
-/** Asks Razorpay whether a payment link is paid, and applies it once (merchant return and worker). */
+/** Asks the gateway whether a payment link is paid, and applies it once (merchant return and worker). */
 export async function settlePayment(pool: Pool, workspaceId: string, paymentId: string, deps: { gateway: PlatformGateway | null; supplier: Supplier }, now = new Date()): Promise<SettleResult> {
   if (!UUID_RE.test(paymentId)) return 'not_found';
   const pt = await withWorkspace(pool, sys(workspaceId), (db) => lockPayment(db, paymentId));
   if (!pt) return 'not_found';
   if (pt.status === 'captured') return 'already_paid';
   if (pt.status !== 'created') return 'failed';
-  if (pt.provider !== 'razorpay' || !pt.link_id || !deps.gateway) return 'pending';
+  // A link made on the other gateway (the server's keys changed) waits until it expires.
+  if (!deps.gateway || pt.provider !== deps.gateway.provider.provider || !pt.link_id) return 'pending';
   let status: string;
   try {
     status = (await deps.gateway.provider.fetchLink(deps.gateway.keys, pt.link_id)).status;
@@ -682,7 +695,7 @@ export async function settlePayment(pool: Pool, workspaceId: string, paymentId: 
     if (fresh.status === 'captured') return 'already_paid';
     if (fresh.status !== 'created') return 'failed';
     if (status === 'paid') {
-      await applyPayment(db, workspaceId, fresh, deps.supplier, 'razorpay', now);
+      await applyPayment(db, workspaceId, fresh, deps.supplier, fresh.provider, now);
       return 'paid';
     }
     if (status === 'expired' || status === 'cancelled') {
@@ -741,12 +754,12 @@ export function workspacesWithOpenPayments(pool: Pool, limit = 200): Promise<str
   return withRole(pool, 'app_user', async (db) => (await db.query<{ id: string }>(`select app.workspaces_with_open_payments($1) as id`, [limit])).rows.map((r) => r.id));
 }
 
-/** Worker: check every open Razorpay link of one workspace; expire old ones. */
+/** Worker: check every open gateway link of one workspace; expire old ones. */
 export async function checkOpenPayments(pool: Pool, workspaceId: string, deps: { gateway: PlatformGateway | null; supplier: Supplier }, now = new Date()): Promise<{ paid: number; failed: number }> {
   const open = await withWorkspace(pool, sys(workspaceId), async (db) => {
     await db.query(`update payment_transactions set status = 'failed', raw = coalesce(raw, '{}') || '{"closed":"expired"}'
                      where status = 'created' and expires_at < now() - interval '1 hour'`);
-    return (await db.query<{ id: string }>(`select id from payment_transactions where status = 'created' and provider = 'razorpay'`)).rows;
+    return (await db.query<{ id: string }>(`select id from payment_transactions where status = 'created' and provider in ('razorpay', 'cashfree')`)).rows;
   });
   let paid = 0;
   let failed = 0;
@@ -858,7 +871,9 @@ export async function runBillingLifecycle(pool: Pool, workspaceId: string, now =
     // Reminders 7 days and 1 day before the end, once each (not after a cancellation).
     let reminded = false;
     const daysLeft = (end.getTime() - now.getTime()) / 86_400_000;
-    if (!s.cancel_at_period_end && daysLeft > 0 && daysLeft <= 7) {
+    // Shopify renews its charges by itself: no "renew now" reminders for those.
+    const autoRenews = s.billing_channel === 'shopify';
+    if (!s.cancel_at_period_end && !autoRenews && daysLeft > 0 && daysLeft <= 7) {
       const stage = daysLeft <= 1 ? 1 : 7;
       const last = s.reminded_at ? (end.getTime() - s.reminded_at.getTime()) / 86_400_000 : Infinity;
       if (last > stage + 0.01) {

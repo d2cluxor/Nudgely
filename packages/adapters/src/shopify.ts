@@ -1,4 +1,7 @@
 import {
+  ACTIVE_SUBSCRIPTIONS_QUERY,
+  APP_SUBSCRIPTION_CANCEL_MUTATION,
+  APP_SUBSCRIPTION_CREATE_MUTATION,
   ORDER_MARK_PAID_MUTATION,
   SHOPIFY_API_VERSION_DEFAULT,
   SHOPIFY_WEBHOOK_TOPICS,
@@ -11,7 +14,9 @@ import {
   WEB_PIXEL_CREATE_MUTATION,
   isShopDomain,
   orderGid,
+  readActiveSubscriptions,
   updatedSince,
+  type ShopifyAppSubscription,
   type SyncResource,
 } from '@nudgely/core';
 import { ProviderError } from '@nudgely/core/ports';
@@ -246,6 +251,69 @@ export class ShopifyAdminClient {
     if (!e) return 'created';
     if (e.code === 'TAKEN' || /already/i.test(String(e.message))) return 'exists';
     throw new ProviderError('bad_request', false, String(e.message).slice(0, 120));
+  }
+
+  // -------------------------------------------------------------------------
+  // Shopify Billing
+  // -------------------------------------------------------------------------
+
+  /**
+   * Ask the merchant to approve a recurring charge (every 30 days). They approve on Shopify's
+   * confirmation page, then come back to `returnUrl` with ?charge_id=. STANDARD replacement lets
+   * Shopify swap an existing plan charge (upgrades now, downgrades at the end of the cycle).
+   */
+  async createAppSubscription(
+    shop: string,
+    token: string,
+    input: { name: string; amount: string; currency: string; returnUrl: string; test: boolean },
+  ): Promise<{ id: string; status: string; confirmationUrl: string }> {
+    const d = await this.graphql<{
+      appSubscriptionCreate: {
+        appSubscription: { id: string; status: string } | null;
+        confirmationUrl: string | null;
+        userErrors: Json[];
+      };
+    }>(shop, token, APP_SUBSCRIPTION_CREATE_MUTATION, {
+      name: input.name,
+      returnUrl: input.returnUrl,
+      test: input.test,
+      amount: input.amount,
+      currency: input.currency,
+      replacement: 'STANDARD',
+    });
+    const r = d.appSubscriptionCreate;
+    const e = r?.userErrors?.[0];
+    if (e) throw new ProviderError('bad_request', false, String(e.message).slice(0, 120));
+    const url = r?.confirmationUrl ?? '';
+    if (!r?.appSubscription?.id || !/^https:\/\//.test(url))
+      throw new ProviderError('provider_unavailable', true, 'no_confirmation_url');
+    return { id: r.appSubscription.id, status: r.appSubscription.status, confirmationUrl: url };
+  }
+
+  /** Stop a plan charge now. Already cancelled counts as done. */
+  async cancelAppSubscription(
+    shop: string,
+    token: string,
+    id: string,
+    prorate = false,
+  ): Promise<{ id: string; status: string }> {
+    const d = await this.graphql<{
+      appSubscriptionCancel: {
+        appSubscription: { id: string; status: string } | null;
+        userErrors: Json[];
+      };
+    }>(shop, token, APP_SUBSCRIPTION_CANCEL_MUTATION, { id, prorate });
+    const e = d.appSubscriptionCancel?.userErrors?.[0];
+    if (e) {
+      if (/already|cancelled|canceled/i.test(String(e.message))) return { id, status: 'CANCELLED' };
+      throw new ProviderError('bad_request', false, String(e.message).slice(0, 120));
+    }
+    return d.appSubscriptionCancel?.appSubscription ?? { id, status: 'CANCELLED' };
+  }
+
+  /** The app's live charges on this shop (Shopify allows one plan charge at a time). */
+  async activeAppSubscriptions(shop: string, token: string): Promise<ShopifyAppSubscription[]> {
+    return readActiveSubscriptions(await this.graphql(shop, token, ACTIVE_SUBSCRIPTIONS_QUERY));
   }
 }
 

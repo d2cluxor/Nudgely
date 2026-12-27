@@ -19,6 +19,7 @@ export const CAMPAIGN_LIMITS = {
 
 export const CAMPAIGN_STATUSES = [
   'draft',
+  'pending_approval',
   'scheduled',
   'running',
   'paused',

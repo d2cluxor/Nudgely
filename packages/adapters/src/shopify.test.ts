@@ -171,3 +171,145 @@ describe('ShopifyAdminClient', () => {
     expect(await client(fn).createWebPixel(shop, 'tok', { accountID: 'x' })).toBe('exists');
   });
 });
+
+describe('ShopifyAdminClient billing', () => {
+  it('creates a 30-day recurring charge in the plan currency and returns the confirmation URL', async () => {
+    const { fn, calls } = fakeFetch([
+      {
+        body: {
+          data: {
+            appSubscriptionCreate: {
+              appSubscription: { id: 'gid://shopify/AppSubscription/77', status: 'PENDING' },
+              confirmationUrl: 'https://brand.myshopify.com/admin/charges/77/confirm',
+              userErrors: [],
+            },
+          },
+        },
+      },
+    ]);
+    const r = await client(fn).createAppSubscription(shop, 'tok', {
+      name: 'Nudgely Growth plan',
+      amount: '5999.00',
+      currency: 'INR',
+      returnUrl: 'https://app.example.com/back',
+      test: true,
+    });
+    expect(r).toEqual({
+      id: 'gid://shopify/AppSubscription/77',
+      status: 'PENDING',
+      confirmationUrl: 'https://brand.myshopify.com/admin/charges/77/confirm',
+    });
+    expect(calls[0]!.url).toContain('/admin/api/2025-07/graphql.json');
+    expect(calls[0]!.headers['x-shopify-access-token']).toBe('tok');
+    expect(calls[0]!.body.query).toContain('appSubscriptionCreate');
+    expect(calls[0]!.body.query).toContain('EVERY_30_DAYS');
+    expect(calls[0]!.body.variables).toEqual({
+      name: 'Nudgely Growth plan',
+      returnUrl: 'https://app.example.com/back',
+      test: true,
+      amount: '5999.00',
+      currency: 'INR',
+      replacement: 'STANDARD',
+    });
+  });
+
+  it('turns Shopify user errors into a bad request', async () => {
+    const { fn } = fakeFetch([
+      {
+        body: {
+          data: {
+            appSubscriptionCreate: {
+              appSubscription: null,
+              confirmationUrl: null,
+              userErrors: [{ field: ['price'], message: 'Currency not supported' }],
+            },
+          },
+        },
+      },
+    ]);
+    await expect(
+      client(fn).createAppSubscription(shop, 'tok', {
+        name: 'x',
+        amount: '1.00',
+        currency: 'INR',
+        returnUrl: 'https://app.example.com/back',
+        test: true,
+      }),
+    ).rejects.toMatchObject({
+      kind: 'bad_request',
+      providerCode: expect.stringMatching(/Currency/),
+    });
+  });
+
+  it('cancels a charge, treating already cancelled as done', async () => {
+    const { fn, calls } = fakeFetch([
+      {
+        body: {
+          data: {
+            appSubscriptionCancel: {
+              appSubscription: { id: 'gid://shopify/AppSubscription/77', status: 'CANCELLED' },
+              userErrors: [],
+            },
+          },
+        },
+      },
+      {
+        body: {
+          data: {
+            appSubscriptionCancel: {
+              appSubscription: null,
+              userErrors: [{ message: 'Subscription is already cancelled' }],
+            },
+          },
+        },
+      },
+    ]);
+    const c = client(fn);
+    expect(
+      (await c.cancelAppSubscription(shop, 'tok', 'gid://shopify/AppSubscription/77')).status,
+    ).toBe('CANCELLED');
+    expect(calls[0]!.body.variables).toEqual({
+      id: 'gid://shopify/AppSubscription/77',
+      prorate: false,
+    });
+    expect(
+      (await c.cancelAppSubscription(shop, 'tok', 'gid://shopify/AppSubscription/77')).status,
+    ).toBe('CANCELLED');
+  });
+
+  it('reads the active subscriptions of the installation', async () => {
+    const { fn, calls } = fakeFetch([
+      {
+        body: {
+          data: {
+            currentAppInstallation: {
+              activeSubscriptions: [
+                {
+                  id: 'gid://shopify/AppSubscription/77',
+                  name: 'Nudgely Growth plan',
+                  status: 'ACTIVE',
+                  test: true,
+                  createdAt: '2026-12-01T00:00:00Z',
+                  currentPeriodEnd: '2026-12-31T00:00:00Z',
+                },
+                { id: 'not-a-gid', status: 'ACTIVE' },
+              ],
+            },
+          },
+        },
+      },
+    ]);
+    const subs = await client(fn).activeAppSubscriptions(shop, 'tok');
+    expect(calls[0]!.body.query).toContain('currentAppInstallation');
+    expect(subs).toEqual([
+      {
+        id: 'gid://shopify/AppSubscription/77',
+        name: 'Nudgely Growth plan',
+        status: 'ACTIVE',
+        test: true,
+        createdAt: '2026-12-01T00:00:00Z',
+        currentPeriodEnd: '2026-12-31T00:00:00Z',
+      },
+    ]);
+  });
+});

@@ -55,7 +55,7 @@ export default async function HealthPage() {
           <Stat
             label="AI replies failed"
             value={h.ai_failed_24h}
-            note={`${h.gateways_broken} Razorpay keys broken`}
+            note={`${h.gateways_broken} payment gateway keys broken`}
           />
         </div>
         <div className="grid gap-6 lg:grid-cols-2">

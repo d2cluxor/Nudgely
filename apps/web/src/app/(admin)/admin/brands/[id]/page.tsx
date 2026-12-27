@@ -130,7 +130,7 @@ export default async function BrandPage({ params }: { params: Promise<{ id: stri
               {b.stores.length === 0 ? <li className="text-fg-muted">No store connected</li> : null}
               <li>
                 {b.gateway
-                  ? `Razorpay · ${b.gateway.mode} mode · ${b.gateway.status}`
+                  ? `Payment gateway · ${b.gateway.mode} mode · ${b.gateway.status}`
                   : 'No payment gateway'}
               </li>
             </ul>

@@ -1,4 +1,5 @@
 import { normaliseKeyword } from './replies';
+import { INTERACTIVE_LIMITS } from './interactive';
 
 /**
  * Journey definitions (doc 08, schema_version 1.0): a graph of nodes joined by edges, a
@@ -82,6 +83,8 @@ export const RUNNABLE_NODE_TYPES = [
   'send_whatsapp',
   'send_email',
   'send_sms',
+  'send_buttons',
+  'send_media',
   'wait_delay',
   'wait_until_event',
   'condition',
@@ -99,6 +102,8 @@ export const NODE_TYPE_LABELS: Record<string, string> = {
   send_whatsapp: 'Send WhatsApp',
   send_email: 'Send email',
   send_sms: 'Send SMS',
+  send_buttons: 'Reply with buttons',
+  send_media: 'Send media',
   wait_delay: 'Wait',
   wait_until_event: 'Wait for reply',
   condition: 'Check',
@@ -209,6 +214,151 @@ export const EVENT_WAITS = ['payment_link_paid'] as const;
 export const isEventWait = (n: JourneyNode): boolean =>
   n.type === 'wait_until_event' &&
   (EVENT_WAITS as readonly string[]).includes(String(n.config.event ?? ''));
+
+// ---------------------------------------------------------------------------
+// Media and buttons in journeys (free-form: only inside the 24-hour window)
+// ---------------------------------------------------------------------------
+export const STEP_MEDIA_KINDS = ['image', 'video', 'document', 'sticker'] as const;
+export type StepMediaKind = (typeof STEP_MEDIA_KINDS)[number];
+
+/**
+ * A file a journey step sends: one of the brand's stored files (`file_id`), or a web address
+ * (`url`, which may be a variable such as {{context.product.image_url}}).
+ */
+export interface StepMedia {
+  kind: StepMediaKind;
+  file_id?: string;
+  url?: string;
+  filename?: string;
+}
+
+/** Variables that hold a picture, offered as a media source in the editor. */
+export const MEDIA_URL_VARIABLES: ReadonlyArray<{ value: string; label: string }> = [
+  {
+    value: '{{context.product.image_url}}',
+    label: 'Product picture (viewed, back in stock or cheaper)',
+  },
+];
+
+export interface ButtonsChoice {
+  id: string;
+  label: string;
+  /** List rows only: small text under the title. */
+  description?: string;
+}
+
+/** Steps that send a free-form message: WhatsApp only delivers them within 24 hours of the customer's last message. */
+export function isFreeFormStep(n: JourneyNode): boolean {
+  return (
+    n.type === 'send_buttons' ||
+    n.type === 'send_media' ||
+    (n.type === 'send_whatsapp' && typeof n.config.session_text === 'string')
+  );
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Problems with a step's media source, or null. `kinds` limits what this step may send. */
+export function stepMediaProblem(
+  raw: unknown,
+  kinds: readonly string[] = STEP_MEDIA_KINDS,
+): string | null {
+  if (!raw || typeof raw !== 'object') return 'Choose the file to send.';
+  const m = raw as Record<string, unknown>;
+  if (!kinds.includes(String(m.kind))) return 'Choose what kind of file to send.';
+  const url = typeof m.url === 'string' ? m.url.trim() : '';
+  if (typeof m.file_id === 'string' && UUID_RE.test(m.file_id)) return null;
+  if (!url) return 'Choose the file to send, or a web address.';
+  if (!/^https:\/\/\S+$/.test(url) && !/^\{\{\s*[a-z0-9_.]+\s*\}\}$/i.test(url))
+    return 'The web address must start with https://.';
+  if (m.kind === 'sticker') return 'Stickers must be one of your files, not a web address.';
+  return null;
+}
+
+/** The choices of a "Reply with buttons" step. */
+export function buttonsChoices(n: JourneyNode): ButtonsChoice[] {
+  return Array.isArray(n.config.choices) ? (n.config.choices as ButtonsChoice[]) : [];
+}
+
+/** Problems with a "Reply with buttons" step's message, in plain words. */
+export function buttonsStepProblems(n: JourneyNode): string[] {
+  const c = n.config;
+  const p: string[] = [];
+  const L = INTERACTIVE_LIMITS;
+  const list = c.style === 'list';
+  const len = (v: unknown) => (typeof v === 'string' ? v.trim().length : 0);
+  if (!len(c.body)) p.push('Write the message text.');
+  if (len(c.body) > L.body) p.push(`Keep the message under ${L.body} characters.`);
+  if (len(c.header) > L.header) p.push(`Keep the heading under ${L.header} characters.`);
+  if (len(c.footer) > L.footer) p.push(`Keep the small print under ${L.footer} characters.`);
+  if (list && (!len(c.list_button) || len(c.list_button) > L.listButton))
+    p.push(`The list button needs 1 to ${L.listButton} characters.`);
+  const choices = buttonsChoices(n);
+  const max = list ? L.maxRows : L.maxButtons;
+  const titleMax = list ? L.rowTitle : L.buttonTitle;
+  if (choices.length < 1 || choices.length > max)
+    p.push(list ? `A list has 1 to ${max} options.` : `Use 1 to ${max} buttons.`);
+  const ids = new Set<string>();
+  const titles = new Set<string>();
+  for (const ch of choices) {
+    if (!ch?.id || !/^[a-z0-9_]{1,24}$/.test(ch.id) || ids.has(ch.id)) {
+      p.push('Two options have the same name.');
+      break;
+    }
+    ids.add(ch.id);
+    const t = typeof ch.label === 'string' ? ch.label.trim() : '';
+    if (!t) p.push(list ? 'An option has no title.' : 'A button has no text.');
+    else if (t.length > titleMax) p.push(`“${t}” is over ${titleMax} characters.`);
+    else if (titles.has(t.toLowerCase())) p.push(`“${t}” is used twice.`);
+    titles.add(t.toLowerCase());
+    if (list && len(ch.description) > L.rowDescription)
+      p.push(`Keep the small text under ${L.rowDescription} characters.`);
+  }
+  if (c.header_media != null) {
+    if (list) p.push('A list cannot have a picture or video above it.');
+    else {
+      const mp = stepMediaProblem(c.header_media, ['image', 'video', 'document']);
+      if (mp) p.push(`Picture above the buttons: ${mp}`);
+    }
+  }
+  if (parseDuration(c.timeout) == null) p.push('Choose how long to wait for an answer.');
+  return p;
+}
+
+/**
+ * Free-form steps someone may reach without having just answered us: WhatsApp drops them
+ * unless the customer wrote in the last 24 hours, so the editor warns (it does not block).
+ * A step reached only through a reply path ("Yes", a button) is fine: they just wrote.
+ */
+export function freeFormWarnings(def: JourneyDefinition): DefinitionProblem[] {
+  if (!def || !Array.isArray(def.nodes) || !Array.isArray(def.edges)) return [];
+  const byId = new Map(def.nodes.map((n) => [n.id, n]));
+  const replyPort = (from: string, port?: string) => {
+    const n = byId.get(from);
+    return (
+      !!port &&
+      port.startsWith('choice:') &&
+      !!n &&
+      (n.type === 'send_buttons' || (n.type === 'wait_until_event' && !isEventWait(n)))
+    );
+  };
+  const seen = new Set<string>();
+  const queue = [TRIGGER_NODE];
+  while (queue.length) {
+    const id = queue.shift()!;
+    for (const e of def.edges)
+      if (e.from === id && !replyPort(e.from, e.port) && !seen.has(e.to)) {
+        seen.add(e.to);
+        queue.push(e.to);
+      }
+  }
+  return def.nodes
+    .filter((n) => isFreeFormStep(n) && seen.has(n.id))
+    .map((n) => ({
+      nodeId: n.id,
+      message: `"${n.label ?? NODE_TYPE_LABELS[n.type] ?? n.id}" only reaches people who messaged you in the last 24 hours. Everyone else skips it${n.type === 'send_buttons' ? ' and goes down “No reply”' : ''}.`,
+    }));
+}
 
 // ---------------------------------------------------------------------------
 // Durations
@@ -385,6 +535,8 @@ function requiredPorts(n: JourneyNode): string[] {
       const choices = Array.isArray(n.config.choices) ? (n.config.choices as WaitChoice[]) : [];
       return [...choices.map((c) => `choice:${c.id}`), 'timeout'];
     }
+    case 'send_buttons':
+      return [...buttonsChoices(n).map((c) => `choice:${c.id}`), 'timeout'];
     default:
       return [''];
   }
@@ -469,6 +621,21 @@ export function validateDefinition(def: JourneyDefinition): DefinitionProblem[] 
       p.push({ nodeId: n.id, message: 'The send has an invalid latest-send window.' });
     if (n.type === 'condition' && !isRuleGroup(n.config.if))
       p.push({ nodeId: n.id, message: 'The check has no rule.' });
+    if (n.type === 'send_buttons')
+      for (const message of buttonsStepProblems(n)) p.push({ nodeId: n.id, message });
+    if (n.type === 'send_media') {
+      const mp = stepMediaProblem(n.config.media);
+      if (mp) p.push({ nodeId: n.id, message: mp });
+      const caption = typeof n.config.caption === 'string' ? n.config.caption.trim() : '';
+      if (caption.length > 1024)
+        p.push({ nodeId: n.id, message: 'Keep the caption under 1024 characters.' });
+      if (caption && (n.config.media as { kind?: unknown } | undefined)?.kind === 'sticker')
+        p.push({ nodeId: n.id, message: 'Stickers cannot have a caption.' });
+    }
+    if (n.type === 'send_whatsapp' && n.config.header_media != null) {
+      const mp = stepMediaProblem(n.config.header_media, ['image', 'video', 'document']);
+      if (mp) p.push({ nodeId: n.id, message: `Template header: ${mp}` });
+    }
   }
 
   const starts = def.edges.filter((e) => e.from === TRIGGER_NODE);

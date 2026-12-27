@@ -34,7 +34,7 @@ export interface TaskServices {
   webhookTransport?: WebhookTransport;
   /** Writes AI replies; defaults to Claude when ANTHROPIC_API_KEY is set, else the demo responder. */
   ai?: AiResponder;
-  /** Tests swap in a fake; the worker uses Razorpay. */
+  /** Tests swap in a fake; the worker uses each brand's gateway (Razorpay, Cashfree or PayU). */
   paymentGateway?: PaymentGatewayProvider;
   /** Tests swap in a fake Web Push sender; the worker reads VAPID keys from its environment. */
   pushSender?: (

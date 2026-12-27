@@ -9,6 +9,7 @@ import {
   Plus,
   SendHorizontal,
   Smile,
+  Sticker,
   StickyNote,
   X,
   ShoppingBag,
@@ -24,7 +25,19 @@ const ATTACH: Record<string, { max: number; label: string }> = {
   'image/jpeg': { max: 5 * 1024 * 1024, label: 'photos' },
   'image/png': { max: 5 * 1024 * 1024, label: 'photos' },
   'application/pdf': { max: 16 * 1024 * 1024, label: 'PDFs' },
+  'video/mp4': { max: 16 * 1024 * 1024, label: 'videos' },
+  'video/3gpp': { max: 16 * 1024 * 1024, label: 'videos' },
+  'image/webp': { max: 500 * 1024, label: 'stickers' },
 };
+const ACCEPT = Object.keys(ATTACH).join(',');
+/** Brand-neutral stickers that ship with the app (512×512 WebP, under 100 KB each). */
+const STICKERS = [
+  { name: 'thumbs-up', label: 'Thumbs up' },
+  { name: 'thank-you', label: 'Thank you' },
+  { name: 'smile', label: 'Smile' },
+  { name: 'heart', label: 'Heart' },
+  { name: 'done', label: 'Done' },
+];
 const size = (n: number) =>
   n < 1024 * 1024
     ? `${Math.max(1, Math.round(n / 1024))} KB`
@@ -62,7 +75,7 @@ export function WaComposer({
   /** Published forms to send; shows the form button when given. */
   forms?: FormPickerActions;
   action: (prev: FormState, form: FormData) => Promise<FormState>;
-  /** Sends a photo or PDF (field `file`) with an optional caption (`text`). */
+  /** Sends a photo, video, sticker or PDF (field `file`) with an optional caption (`text`). */
   attachAction?: (prev: FormState, form: FormData) => Promise<FormState>;
   locked?: string | null;
   windowNote?: string | null;
@@ -87,6 +100,7 @@ export function WaComposer({
   const [picker, setPicker] = useState(false);
   const [shop, setShop] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
+  const [stickers, setStickers] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -135,14 +149,37 @@ export function WaComposer({
     if (fileRef.current) fileRef.current.value = '';
     if (!f) return;
     const spec = ATTACH[f.type];
-    if (!spec) return setLocalError('Send a JPG or PNG photo, or a PDF.');
+    if (!spec)
+      return setLocalError('Send a JPG or PNG photo, an MP4 video, a WebP sticker or a PDF.');
     if (f.size > spec.max)
       return setLocalError(
-        `That file is too big. WhatsApp allows ${spec.max / 1024 / 1024} MB for ${spec.label}.`,
+        spec.max < 1024 * 1024
+          ? `That sticker is too big. WhatsApp allows ${spec.max / 1024} KB.`
+          : `That file is too big. WhatsApp allows ${spec.max / 1024 / 1024} MB for ${spec.label}.`,
       );
     setFile(f);
-    setPreview(f.type.startsWith('image/') ? URL.createObjectURL(f) : null);
+    setPreview(
+      f.type.startsWith('image/') || f.type.startsWith('video/') ? URL.createObjectURL(f) : null,
+    );
     ref.current?.focus();
+  };
+  const isSticker = file?.type === 'image/webp';
+  /** A built-in sticker goes at once (stickers have no caption). */
+  const sendSticker = async (name: string) => {
+    if (pending) return;
+    setLocalError(null);
+    try {
+      const res = await fetch(`/stickers/${name}.webp`);
+      if (!res.ok) throw new Error(String(res.status));
+      const fd = new FormData();
+      fd.set('text', '');
+      fd.set('file', new File([await res.blob()], `${name}.webp`, { type: 'image/webp' }));
+      setStickers(false);
+      setLast('media');
+      startTransition(() => mediaAction(fd));
+    } catch {
+      setLocalError('Could not load that sticker. Try again.');
+    }
   };
   const submit = () => {
     if (pending) return;
@@ -156,6 +193,8 @@ export function WaComposer({
     }
     if (savedId) fd.set('savedReplyId', savedId);
     if (file) {
+      // Stickers have no caption: typed text is not sent with them.
+      if (file.type === 'image/webp') fd.set('text', '');
       fd.set('file', file);
       setLast('media');
       startTransition(() => mediaAction(fd));
@@ -240,9 +279,20 @@ export function WaComposer({
           className="mb-2 flex items-center gap-3 rounded-lg bg-wa-in p-2 text-wa-text"
           data-testid="wa-attachment"
         >
-          {preview ? (
+          {preview && file.type.startsWith('video/') ? (
+            <video
+              src={preview}
+              muted
+              preload="metadata"
+              className="size-14 rounded bg-black object-cover"
+            />
+          ) : preview ? (
             // eslint-disable-next-line @next/next/no-img-element -- local preview of the chosen file
-            <img src={preview} alt="" className="size-14 rounded object-cover" />
+            <img
+              src={preview}
+              alt=""
+              className={`size-14 rounded ${isSticker ? 'object-contain' : 'object-cover'}`}
+            />
           ) : (
             <span className="grid size-14 place-items-center rounded bg-danger text-white">
               <FileText aria-hidden className="size-6" />
@@ -251,7 +301,10 @@ export function WaComposer({
           <span className="min-w-0 flex-1">
             <span className="block truncate text-sm font-medium">{file.name}</span>
             <span className="block text-xs text-wa-meta">
-              {size(file.size)} · type a caption below, or just send
+              {size(file.size)} ·{' '}
+              {isSticker
+                ? 'stickers are sent without a caption'
+                : 'type a caption below, or just send'}
             </span>
           </span>
           <button
@@ -303,6 +356,31 @@ export function WaComposer({
       ) : null}
       {formOpen && forms && mode === 'reply' ? (
         <FormPicker actions={forms} onClose={() => setFormOpen(false)} />
+      ) : null}
+      {stickers && attachAction && mode === 'reply' ? (
+        <div
+          className="mb-2 flex flex-wrap items-center gap-2 rounded-lg bg-bg p-2"
+          role="group"
+          aria-label="Send a sticker"
+          data-testid="sticker-picker"
+        >
+          {STICKERS.map((st) => (
+            <button
+              key={st.name}
+              type="button"
+              disabled={pending}
+              onClick={() => void sendSticker(st.name)}
+              aria-label={`Send the ${st.label} sticker`}
+              className="grid size-16 place-items-center rounded-lg hover:bg-black/5 disabled:opacity-50"
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element -- tiny static sticker */}
+              <img src={`/stickers/${st.name}.webp`} alt="" className="size-14 object-contain" />
+            </button>
+          ))}
+          <span className="text-xs text-wa-meta">
+            Or attach your own: WebP, 512×512 pixels, up to 100 KB (500 KB if animated).
+          </span>
+        </div>
       ) : null}
       {emoji ? (
         <div className="mb-2 flex gap-1" role="group" aria-label="Add an emoji">
@@ -393,7 +471,16 @@ export function WaComposer({
             <>
               <button
                 type="button"
-                aria-label="Attach a photo or PDF"
+                aria-label="Stickers"
+                aria-pressed={stickers}
+                onClick={() => setStickers((v) => !v)}
+                className="grid size-10 shrink-0 place-items-center rounded-full text-wa-meta hover:bg-black/5"
+              >
+                <Sticker aria-hidden className="size-5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Attach a photo, video, sticker or PDF"
                 onClick={() => fileRef.current?.click()}
                 className="grid size-10 shrink-0 place-items-center rounded-full text-wa-meta hover:bg-black/5"
               >
@@ -402,7 +489,7 @@ export function WaComposer({
               <input
                 ref={fileRef}
                 type="file"
-                accept="image/jpeg,image/png,application/pdf"
+                accept={ACCEPT}
                 className="sr-only"
                 tabIndex={-1}
                 aria-hidden

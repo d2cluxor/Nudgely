@@ -201,7 +201,7 @@ export async function sendReplyAction(
   return { ok: true };
 }
 
-/** Shared inbox: a photo or PDF (with an optional caption) inside the 24-hour window. */
+/** Shared inbox: a photo, video, sticker or PDF (with an optional caption) inside the 24-hour window. */
 export async function sendMediaAction(
   slug: string,
   contactId: string,
@@ -211,7 +211,8 @@ export async function sendMediaAction(
   const blocked = await verificationBlock(slug);
   if (blocked) return { error: blocked };
   const file = form.get('file');
-  if (!(file instanceof File) || !file.size) return { error: 'Choose a photo or PDF to send.' };
+  if (!(file instanceof File) || !file.size)
+    return { error: 'Choose a photo, video, sticker or PDF to send.' };
   try {
     await sendAgentMedia(appPool(), await actorFor(slug), contactId, {
       bytes: new Uint8Array(await file.arrayBuffer()),

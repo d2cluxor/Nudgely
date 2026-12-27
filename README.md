@@ -312,6 +312,22 @@ the next request.
   (TIER_250, TIER_2K, …, from the account status webhook), so a big send can be split over days.
 - Not built yet: A/B tests, recurring campaigns, and sending to a CSV without importing contacts.
 
+## Campaign approval
+
+Settings → Sending rules → "Campaigns need approval" (owners/admins). Optionally only for campaigns to more than N people. A marketer's Send now / Schedule (or an API key's schedule call) puts the campaign in "Waiting for approval"; owners and admins get a notification and see it on the Campaigns page. Approve re-checks everything (template approved, number connected, plan paid) and sends or schedules as asked; Reject returns it to draft with your note. Editing a waiting campaign returns it to draft. Owners and admins send their own campaigns without approval. Every step is in the audit log.
+
+## Public API v1: more endpoints
+
+New scopes: `campaigns:send` (schedule/cancel) and `journeys:publish` (activate/pause).
+
+- `POST /v1/templates`, `POST /v1/templates/{id}/submit` (templates:write)
+- `GET /v1/campaigns/{id}` (campaigns:read); `POST /v1/campaigns` (campaigns:write); `POST /v1/campaigns/{id}/schedule`, `POST /v1/campaigns/{id}/cancel` (campaigns:send). Schedule returns `status: "pending_approval"` when the brand requires approval.
+- `POST /v1/segments` (segments:write), `GET /v1/segments/{id}/count` (segments:read)
+- `POST /v1/journeys` from `playbook` + `templates` or the editor's `definition` (journeys:write); `POST /v1/journeys/{id}/activate|pause` (journeys:publish)
+- `GET /v1/analytics/summary?from=&to=`, `GET /v1/analytics/campaigns/{id}` (analytics:read)
+
+Test keys run every check and store nothing (`"simulated": true`). Full reference: `/v1/openapi.json`.
+
 ## Clicks, attribution and replies notes
 
 - Tracked links: a template's website button can be filled with **Tracked link** (URL
@@ -525,10 +541,12 @@ the next request.
 - The journey page reports the last 7 days, the last 30 days and all time: offers sent, offers whose link was tapped (suspected bots and link previews left out), payments, the share of offers paid, the amount collected online, the discounts given, and how many of the period's cash-on-delivery orders were paid online instead. Offers, taps and payments count from when the offer or link was created; COD orders from when they were placed; test orders are left out. Webhook subscribers can receive `payment_link.paid`.
 - **Paid and asked to cancel** (doc 03 F-11C edge case): the payment wins, but the order goes to COD orders → Needs action marked “Paid online, then asked to cancel”, and everyone who can act on COD orders gets a notification. That happens whichever came second: paying the link after asking to cancel, or asking to cancel after paying while the confirmation was still open. The “ships as usual” thank-you is held back (skipped as “Order needs a review”). **Keep** leaves the order paid online; **Mark cancelled** cancels it, and the confirmation reminds the team to refund through their payment gateway.
 - The offer's button always opens the payment page. The payment URL is built from the configured link domain, so it may be plain http in local runs; other link destinations come from store data and must be https.
-- **Razorpay** (Settings → Payments): the merchant pastes their own key id and secret. One API call checks them; then the secret goes into the credential vault. `rzp_test_` keys are test mode (no money moves; Shopify isn't marked paid; webhooks say `test: true`). `rzp_live_` keys take real payments into the merchant's account. Once connected, new links are Razorpay links. The message still carries our `/pay/<token>` URL, so it goes out at once. `payment-links-work` (queue `commerce`; started by `journeys-advance` and by a sweep every minute) creates the Razorpay link with `reference_id` = our link id, so a retried create finds the first link instead of making a second. The pay page then redirects to Razorpay; it shows “Getting your payment page ready” for the few seconds before that. Razorpay's own SMS and email are off.
-- Payment is confirmed by **polling** Razorpay's API, not by a webhook, so there's nothing to set up and nothing unsigned is trusted. Checks run every minute for the first 30 minutes, then every 5, then every 15, then every 30. When the customer comes back from Razorpay (the `callback_url` is our pay page), the page asks for a check at once (`app.request_payment_link_check`), shows “Confirming your payment”, and refreshes until the worker has seen the payment. A paid link raises the same `payment_link.paid` event as the test page, so the order, the journey, the thank-you and Shopify's “mark as paid” follow as before.
-- If Razorpay refuses the keys (regenerated or the account closed), the gateway shows “Needs attention” and stops until it is connected again. A link Razorpay refuses (for example, below ₹1) is closed and shown as Failed with Razorpay's reason. Network errors are retried up to 5 times. Disconnecting makes new links test links again; links already sent keep working until they expire. Recent links and their state are listed on the Payments page.
-- Not yet: Cashfree, PayU and Shopify-invoice gateways; refunds through the gateway.
+- **Payment gateway** (Settings → Payments): the brand connects ONE gateway, **Razorpay**, **Cashfree** or **PayU**, with its own keys. One API call checks them, then the secret goes into the credential vault. The money always goes straight to the brand's own gateway account; Nudgely never holds it. Test keys are shown as test mode and no money moves: `rzp_test_` for Razorpay, a Cashfree App ID starting `TEST` (sandbox), or "Test keys" ticked for PayU, whose keys don't say. Connecting another gateway replaces the first.
+- The message carries our `/pay/<token>` URL, so it goes out at once. `payment-links-work` then creates the link at the gateway, using our link id as the reference: Razorpay `reference_id`, Cashfree `link_id`, PayU `txnid`. A retry finds the first link instead of making a second, and the pay page redirects to it. The gateway's own SMS and email are off.
+- Payment is confirmed by **polling**: every minute for 30 minutes, then every 5, 15 and 30 minutes. When the customer comes back, an early check runs. A paid link raises `payment_link.paid`. If the keys are refused, the gateway shows "Needs attention".
+- **Refunds**: on the Payments list, an owner or admin can refund a paid link in full or in part, never more than was paid minus earlier refunds. Our refund id goes to the gateway as its idempotency key, so a retry never refunds twice. Refunds show as pending, refunded or failed; the worker checks pending ones until the gateway answers. Each refund is in the audit log.
+- **Plans** are paid on Nudgely's own Cashfree account (`NUDGELY_CASHFREE_APP_ID`/`_SECRET_KEY`, `NUDGELY_CASHFREE_ENV=sandbox|production`) when set, else Razorpay (`NUDGELY_RAZORPAY_KEY_ID`/`_SECRET`), else the test page.
+- Not verified against live docs: PayU response shapes (built to the key+salt `postservice` commands); Cashfree plan payments send a placeholder phone. A refund does not update Shopify.
 
 ## Browse abandonment notes
 
@@ -710,6 +728,9 @@ utility and login templates are not affected.
   who came from one of our messages (the `ndg_ct` click token), and only with tracking consent.
 - Not yet: an embedded admin app (App Bridge), Shopify Billing, GDPR data-request export to the
   merchant (requests are logged), multi-store workspaces.
+- **Embedded app** (Shopify admin → Apps → Nudgely, `/shopify/app`): App Bridge loads from Shopify's CDN. Every page load checks Shopify's session token (`id_token`: HS256 with the client secret, our client id as audience, the shop, the expiry). The page shows the linked brand, whether the connection works, the last 30 days (messages sent, revenue from messages, COD orders confirmed) and the plan. Buttons open Nudgely in a new tab. A shop with no brand gets "Connect to a Nudgely brand": sign in, pick or create a brand, then the normal OAuth connect. Only this page may be framed, and only by `admin.shopify.com` and the shop. Set App URL `https://<web>/shopify/app` with Embedded on.
+- **Shopify Billing** (Billing → Pay through Shopify; owner, store connected): monthly plans are charged on the brand's Shopify bill every 30 days at ₹2,499 / ₹5,999 / ₹14,999 (`appSubscriptionCreate`). The merchant approves on Shopify, then returns to `/settings/billing/shopify-return`. Only Shopify's API (`activeSubscriptions`) turns the plan on, also after the `app_subscriptions/update` webhook and every 10 minutes (`shopify-billing-sweep`). The subscription then shows billing channel Shopify; limits and meters are unchanged. Cancelling uses `appSubscriptionCancel`, and the plan works until the paid period ends. Charges are test-only outside production, or with `SHOPIFY_BILLING_TEST=1`. Shopify sends the invoice. Webhook topics are now 16.
+- Owner: Partner Dashboard App URL `https://<web>/shopify/app`, Embedded on, `npx shopify app deploy`; `SHOPIFY_APP_HANDLE` if not `nudgely`; `SHOPIFY_BILLING_TEST=1` on staging. Open: INR acceptance for app charges and GST unverified; Razorpay period not credited on switch.
 
 ## Inbox notes
 
@@ -760,11 +781,20 @@ Settings → **Get subscribers** (also linked from Audience).
 ## Photos, PDFs and voice notes in the inbox
 
 - **Received:** when a customer sends a photo, video, voice note, sticker or document, the chat shows it (photos inline, voice notes and videos with a player, documents as a download card). The worker downloads each file right after the webhook (Meta's download links expire within minutes) and retries a failed download up to 5 times. Files over 16 MB are not kept; the chat says so (the customer's phone still has it).
-- **Sent:** the paperclip in the reply box sends a JPG/PNG photo (up to 5 MB) or a PDF (up to 16 MB), with an optional caption, inside the 24-hour window. The type is checked from the file's bytes, not its name. The worker uploads it to Meta and sends it. Each send is in the audit log (`inbox.media_sent`).
 - **Who can see files:** only workspace members who may see customer details (owner, admin, marketer, support). Analysts see "hidden". Files are served from `/w/<brand>/media/<id>` with a strict sandbox CSP; only images, audio and video open in the browser, everything else downloads.
 - **Storage and privacy:** files are stored in Postgres under the brand's row-level security (migration 045). Bytes are cleared after 180 days by default (`messaging_policies.media_retention_days`); the chat keeps a "removed" note. Erasing a customer deletes their files. Every file counts towards database size and backups.
 - **Test number:** the "Try it with the test number" box can attach a photo or PDF as if the customer sent it.
-- Not built yet: sending voice notes, videos or stickers from the inbox, and media in journeys or the AI assistant.
+- **Sent:** the paperclip sends a JPG/PNG photo (up to 5 MB), an MP4/3GP video (up to 16 MB, H.264 video with AAC sound), a WebP sticker (512×512, up to 100 KB, or 500 KB if animated) or a PDF (up to 16 MB), with an optional caption (none on stickers), inside the 24-hour window. The sticker button offers five built-in stickers. Types, sizes, sticker dimensions and video codecs are checked from the file's bytes.
+- Not built yet: sending voice notes from the inbox, and media in the AI assistant.
+
+## Media and buttons in journeys
+
+- **Reply with buttons:** a chat message with up to 3 buttons (20 characters each) or a list of up to 10 options (24 characters each), an optional heading, small print and (buttons only) a photo, video or PDF above it. Each answer gets its own path on the canvas, and typing an answer's words counts too. If nobody answers in time, the journey takes "No reply".
+- **Send media:** a photo, video, PDF or sticker, with an optional caption.
+- **Template headers:** a template with a photo, video or PDF header can send a different file per step.
+- **Files** come from your files (upload them in the editor; they are kept until deleted and uploaded to WhatsApp once per number), from the product picture, or from an https address.
+- **24-hour rule:** these are chat messages, so they only reach people who messaged you in the last 24 hours. Anyone else skips the step ("No recent reply") and buttons go down "No reply". The editor warns about steps people can reach without having just replied.
+- Database: migration 083 (the two new step types).
 
 ## Chat menu and interactive messages
 
@@ -971,6 +1001,7 @@ the team works. The written programme (policies, risk register, Statement of App
   staff list, console audit log); every download is logged.
 - **Public page:** `/security` lists the controls we really have, and `/.well-known/security.txt`
   gives the address for reporting a security problem.
+- **Audit findings** (Compliance → Findings, owner and developer staff): every finding from audits, pentests, access reviews, incidents, scans or a brand's report, with a ref (FND-2026-001), severity, owner, fix-by date (default 7 / 30 / 90 / 180 days for critical / high / medium / low), status (open, being fixed, fixed to be checked, checked and closed, risk accepted), fix, evidence link and history. "Fixed" needs the fix written; "Risk accepted" needs the reason and who agreed. The overview shows open and overdue findings; the findings CSV is in Evidence (owner only). Every change is in the console audit log. Migration 084.
 
 ## Hardening (launch readiness)
 

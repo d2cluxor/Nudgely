@@ -70,6 +70,10 @@ const SKIPS: Record<string, ReasonInfo> = {
     label: 'No recent reply (24-hour window)',
     fix: 'Chat replies can only go out within 24 hours of the customer’s last message. Use a template instead.',
   },
+  media_missing: {
+    label: 'File not found',
+    fix: 'The step’s photo, video or sticker was deleted, or the picture variable (such as the product picture) was empty or not an https address. Choose another file.',
+  },
   missing_variable: {
     label: 'Missing details for the message',
     fix: 'A value the template needs was missing (for example a tracking link or store address). Check the template’s variables, and that your store is connected.',

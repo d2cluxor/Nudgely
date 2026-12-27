@@ -50,7 +50,12 @@ const OUTCOME_LABELS: Record<string, string> = {
   'branch:false': 'No',
 };
 const outcomeLabel = (o: string) =>
-  OUTCOME_LABELS[o] ?? (o.startsWith('tag:') ? `Tagged ${o.slice(4)}` : o.replace(/_/g, ' '));
+  OUTCOME_LABELS[o] ??
+  (o.startsWith('tag:')
+    ? `Tagged ${o.slice(4)}`
+    : o.startsWith('choice:')
+      ? `Answered “${o.slice(7).replace(/_/g, ' ')}”`
+      : o.replace(/_/g, ' '));
 
 export default async function JourneyPage({
   params,

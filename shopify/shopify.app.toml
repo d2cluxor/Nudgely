@@ -4,8 +4,10 @@
 client_id = "REPLACE_WITH_SHOPIFY_API_KEY"
 name = "Nudgely"
 handle = "nudgely"
-application_url = "https://app.example.com/shopify"
-embedded = false
+# The embedded app: Shopify admin → Apps → Nudgely opens this page inside admin (App Bridge,
+# session tokens). Installs still go through /shopify and the OAuth flow below.
+application_url = "https://app.example.com/shopify/app"
+embedded = true
 
 [access_scopes]
 # Keep in step with SHOPIFY_SCOPES in packages/core/src/shopify-app.ts.
@@ -22,6 +24,11 @@ api_version = "2025-07"
   # Mandatory privacy webhooks. All other topics are subscribed per shop at connect time.
   [[webhooks.subscriptions]]
   compliance_topics = ["customers/data_request", "customers/redact", "shop/redact"]
+  uri = "https://go.example.com/webhooks/shopify"
+
+  # Shopify Billing: the merchant approved, declined or cancelled their plan charge.
+  [[webhooks.subscriptions]]
+  topics = ["app_subscriptions/update"]
   uri = "https://go.example.com/webhooks/shopify"
 
 [pos]

@@ -1,4 +1,4 @@
-/** Mirrors app.api_scopes() in db/migrations/007_developer.sql (single source of truth; checked by tests). */
+/** Mirrors app.api_scopes() in the latest migration that defines it (082_approvals_api.sql) (single source of truth; checked by tests). */
 export const API_SCOPES = [
   'contacts:read',
   'contacts:write',
@@ -12,8 +12,10 @@ export const API_SCOPES = [
   'templates:write',
   'campaigns:read',
   'campaigns:write',
+  'campaigns:send',
   'journeys:read',
   'journeys:write',
+  'journeys:publish',
   'segments:read',
   'segments:write',
   'events:write',

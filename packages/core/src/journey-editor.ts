@@ -1,9 +1,13 @@
 import {
   NODE_TYPE_LABELS,
   TRIGGER_LABELS,
+  STEP_MEDIA_KINDS,
   TRIGGER_NODE,
+  buttonsChoices,
   isEventWait,
   parseDuration,
+  type ButtonsChoice,
+  type StepMedia,
   type JourneyDefinition,
   type JourneyEdge,
   type JourneyGoal,
@@ -51,6 +55,16 @@ export const PALETTE: ReadonlyArray<{ type: string; label: string; hint: string 
   },
   { type: 'send_email', label: 'Send email', hint: 'One of your email templates' },
   { type: 'send_sms', label: 'Send SMS', hint: 'A DLT-registered SMS template' },
+  {
+    type: 'send_buttons',
+    label: 'Reply with buttons',
+    hint: 'Buttons or a list, a path per answer (24-hour window)',
+  },
+  {
+    type: 'send_media',
+    label: 'Send media',
+    hint: 'A photo, video, PDF or sticker (24-hour window)',
+  },
   { type: 'wait_delay', label: 'Wait', hint: 'Pause for minutes, hours or days' },
   {
     type: 'wait_until_event',
@@ -199,6 +213,11 @@ export function nodePorts(n: JourneyNode): PortInfo[] {
         { port: 'timeout', label: 'No reply' },
       ];
     }
+    case 'send_buttons':
+      return [
+        ...buttonsChoices(n).map((c) => ({ port: `choice:${c.id}`, label: choiceLabel(c) })),
+        { port: 'timeout', label: 'No reply' },
+      ];
     default:
       return [{ port: '', label: 'Next' }];
   }
@@ -230,6 +249,18 @@ export function defaultConfig(type: string): Record<string, unknown> {
       return {
         if: { op: 'and', rules: [{ field: 'contact.orders_count', operator: 'gt', value: 0 }] },
       };
+    case 'send_buttons':
+      return {
+        style: 'buttons',
+        body: 'Hi {{contact.first_name}}, how can we help?',
+        timeout: 'P1D',
+        choices: [
+          { id: 'yes', label: 'Yes' },
+          { id: 'no', label: 'No' },
+        ],
+      };
+    case 'send_media':
+      return { media: { kind: 'image' } };
     case 'update_contact':
       return { add_tags: [] };
     case 'commerce_action':
@@ -244,6 +275,8 @@ export function newNodeId(def: JourneyDefinition, type: string): string {
     send_whatsapp: 'whatsapp',
     send_email: 'email',
     send_sms: 'sms',
+    send_buttons: 'buttons',
+    send_media: 'media',
     wait_delay: 'wait',
     wait_until_event: 'reply',
     condition: 'check',
@@ -452,6 +485,21 @@ function cleanRule(r: unknown, depth: number): Rule | RuleGroup | null {
 }
 
 const TAG_RE = /^[a-z0-9_:-]{1,64}$/i;
+const UUID_RE = /^[0-9a-f-]{36}$/i;
+
+/** A step's media source as stored: kind plus a stored file or a web address/variable. */
+function cleanMedia(v: unknown, kinds: readonly string[]): StepMedia | undefined {
+  if (!plainObject(v) || !kinds.includes(String(v.kind))) return undefined;
+  const out: StepMedia = { kind: v.kind as StepMedia['kind'] };
+  if (typeof v.file_id === 'string' && UUID_RE.test(v.file_id)) out.file_id = v.file_id;
+  else {
+    const url = str(v.url, 500)?.trim();
+    if (url) out.url = url;
+  }
+  const filename = str(v.filename, 120)?.trim();
+  if (filename) out.filename = filename;
+  return out;
+}
 
 /** The settings a step type keeps; anything else the browser sends is dropped. */
 function cleanConfig(
@@ -481,6 +529,9 @@ function cleanConfig(
       else if (typeof c.max_delay === 'string' && parseDuration(c.max_delay) != null)
         out.max_delay = c.max_delay;
       if (typeof c.skip_if_delivered === 'boolean') out.skip_if_delivered = c.skip_if_delivered;
+      const header = cleanMedia(c.header_media, ['image', 'video', 'document']);
+      if (header && out.template_id) out.header_media = header;
+      else delete out.header_media;
       if (c.sms_fallback_template_id === null || c.sms_fallback_template_id === '')
         delete out.sms_fallback_template_id;
       else if (
@@ -489,6 +540,44 @@ function cleanConfig(
       )
         out.sms_fallback_template_id = c.sms_fallback_template_id;
       return out;
+    }
+    case 'send_buttons': {
+      const list = c.style === 'list';
+      const result: Record<string, unknown> = {
+        style: list ? 'list' : 'buttons',
+        body: str(c.body, 1024) ?? '',
+        timeout:
+          typeof c.timeout === 'string' && parseDuration(c.timeout) != null ? c.timeout : 'P1D',
+      };
+      const header = str(c.header, 60)?.trim();
+      if (header) result.header = header;
+      const footer = str(c.footer, 60)?.trim();
+      if (footer) result.footer = footer;
+      if (list) result.list_button = str(c.list_button, 20)?.trim() || 'Choose';
+      else {
+        const hm = cleanMedia(c.header_media, ['image', 'video', 'document']);
+        if (hm) result.header_media = hm;
+      }
+      const choices: ButtonsChoice[] = [];
+      for (const raw of Array.isArray(c.choices) ? c.choices.slice(0, EDITOR_LIMITS.choices) : []) {
+        if (!plainObject(raw) || typeof raw.id !== 'string' || !/^[a-z0-9_]{1,24}$/.test(raw.id))
+          continue;
+        if (choices.some((x) => x.id === raw.id)) continue;
+        const choice: ButtonsChoice = { id: raw.id, label: str(raw.label, 24) ?? '' };
+        const d = list ? str(raw.description, 72)?.trim() : undefined;
+        if (d) choice.description = d;
+        choices.push(choice);
+      }
+      result.choices = choices;
+      return result;
+    }
+    case 'send_media': {
+      const result: Record<string, unknown> = {};
+      const media = cleanMedia(c.media, STEP_MEDIA_KINDS);
+      result.media = media ?? { kind: 'image' };
+      const caption = str(c.caption, 1024);
+      if (caption?.trim() && media?.kind !== 'sticker') result.caption = caption;
+      return result;
     }
     case 'send_sms':
       delete out.sms_template_id;

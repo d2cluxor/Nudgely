@@ -107,9 +107,9 @@ const PAGES: PalettePage[] = [
   },
   {
     group: 'Go to',
-    label: 'Payments (Razorpay)',
+    label: 'Payments (Razorpay, Cashfree, PayU)',
     path: '/settings/payments',
-    keywords: 'razorpay payment link gateway prepaid upi cod to prepaid',
+    keywords: 'razorpay cashfree payu payment link gateway prepaid upi cod to prepaid refund',
     perms: ['workspace.settings.read'],
   },
 

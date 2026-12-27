@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Megaphone, Sparkles } from 'lucide-react';
 import { can } from '@nudgely/core';
-import { campaignOptions, listCampaigns } from '@nudgely/db';
+import { campaignOptions, listCampaigns, pendingApprovals } from '@nudgely/db';
 import { createCampaignAction } from '@/app/campaign-actions';
 import { NewCampaignForm } from '@/components/campaign-forms';
 import { CampaignStatusBadge } from '@/components/campaign-status';
@@ -40,10 +40,12 @@ export default async function CampaignsPage({ params }: { params: Promise<{ slug
       </>
     );
   const canWrite = can(membership.role, 'campaigns.write');
-  const [campaigns, options] = await Promise.all([
+  const [campaigns, options, waiting] = await Promise.all([
     listCampaigns(appPool(), actor),
     canWrite ? campaignOptions(appPool(), actor) : Promise.resolve(null),
+    pendingApprovals(appPool(), actor),
   ]);
+  const approver = membership.role === 'owner' || membership.role === 'admin';
 
   return (
     <>
@@ -63,6 +65,44 @@ export default async function CampaignsPage({ params }: { params: Promise<{ slug
             Plan with AI
           </Link>
         </div>
+        {waiting.length ? (
+          <section
+            aria-labelledby="waiting-title"
+            className="rounded-lg border border-warning bg-surface p-5"
+            data-testid="waiting-approval"
+          >
+            <h2 id="waiting-title" className="flex items-center gap-2 font-semibold">
+              Waiting for approval
+              <span className="rounded-full bg-warning-bg px-2 text-xs text-warning">
+                {waiting.length}
+              </span>
+            </h2>
+            <p className="mb-2 text-sm text-fg-muted">
+              {approver
+                ? 'Open a campaign to approve or reject it.'
+                : 'An owner or admin must approve these before they go out.'}
+            </p>
+            <ul className="divide-y divide-border text-sm">
+              {waiting.map((w) => (
+                <li key={w.id} className="flex flex-wrap items-center gap-2 py-2">
+                  <Link
+                    href={`/w/${slug}/campaigns/${w.id}`}
+                    className="font-medium text-primary hover:underline"
+                  >
+                    {w.name}
+                  </Link>
+                  <span className="text-fg-muted">
+                    {w.mine ? 'asked by you' : w.requestedBy ? `asked by ${w.requestedBy}` : ''}
+                    {w.recipients !== null
+                      ? ` · about ${w.recipients.toLocaleString('en-IN')} people`
+                      : ''}{' '}
+                    · {timeFmt.format(w.requestedAt)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
         {options ? (
           <section
             aria-labelledby="new-title"

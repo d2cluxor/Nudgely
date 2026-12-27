@@ -20,6 +20,7 @@ import { prepareContact, upsertPrepared } from './contacts';
 import type { IdentityHasher } from './identity-hasher';
 import { raiseProductChangeEvents } from './product-journeys';
 import { handleStorefrontEvent } from './storefront';
+import { endShopifyBillingOnUninstall, noteShopifySubscriptionUpdate } from './shopify-billing';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -209,6 +210,10 @@ async function handleEvent(db: Queryable, hasher: IdentityHasher, workspaceId: s
       return handleFulfillment(ctx, ev.payload);
     case 'app_uninstalled':
       return handleUninstall(ctx);
+    case 'app_subscription':
+      return (await noteShopifySubscriptionUpdate(db, ev.payload))
+        ? { status: 'processed' }
+        : { status: 'ignored', note: 'charge not found' };
     case 'customers_redact':
       return handleCustomerRedact(ctx, ev.payload);
     case 'shop_redact':
@@ -737,6 +742,8 @@ async function handleUninstall(c: Ctx): Promise<Outcome> {
   const reason = 'Stopped because the Shopify app was uninstalled.';
   const paused = await c.db.query(`update campaigns set status = 'paused', status_reason = $1 where status = 'running'`, [reason]);
   const unscheduled = await c.db.query(`update campaigns set status = 'draft', status_reason = $1 where status = 'scheduled'`, [reason]);
+  // Shopify cancels the app's plan charges on uninstall.
+  await endShopifyBillingOnUninstall(c.db, c.workspaceId);
   await notifyAdmins(c, 'store_uninstalled', { store_id: c.store.id });
   await audit(c, 'store.uninstalled', 'stores', c.store.id, { paused_campaigns: paused.rowCount ?? 0, unscheduled_campaigns: unscheduled.rowCount ?? 0 });
   return { status: 'processed' };

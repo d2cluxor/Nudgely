@@ -6,3 +6,4 @@ export * from './webhook-signing';
 export * from './from-env';
 export * from './flow-endpoint';
 export * from './web-push';
+export * from './shopify-session';

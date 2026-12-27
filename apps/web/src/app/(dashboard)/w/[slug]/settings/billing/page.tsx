@@ -3,7 +3,13 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { AlertTriangle, CheckCircle2, FileText, Wallet } from 'lucide-react';
 import { GST_STATES, can, formatPaise, usageLevel, type BillingInterval } from '@nudgely/core';
-import { billingOverview, quotePlan, type BillingOverview, type PlanQuote } from '@nudgely/db';
+import {
+  billingOverview,
+  quotePlan,
+  shopifyBillingState,
+  type BillingOverview,
+  type PlanQuote,
+} from '@nudgely/db';
 import {
   cancelPlanAction,
   checkoutAction,
@@ -20,6 +26,7 @@ import {
   type QuoteView,
 } from '@/components/billing-forms';
 import { TopBar } from '@/components/top-bar';
+import { ShopifyBillingCard } from '@/components/shopify-billing-card';
 import { platformBilling } from '@/lib/billing';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
@@ -113,7 +120,7 @@ export default async function BillingPage({
   searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ paid?: string; pending?: string }>;
+  searchParams: Promise<{ paid?: string; pending?: string; shopify?: string }>;
 }) {
   const { slug } = await params;
   const sp = await searchParams;
@@ -123,6 +130,9 @@ export default async function BillingPage({
   const pb = platformBilling();
   const o = await billingOverview(appPool(), actor);
   const canPay = can(membership.role, 'subscription.manage');
+  const shopify = await shopifyBillingState(appPool(), actor);
+  // Paid through Shopify: plan changes happen in the Shopify section until that is cancelled.
+  const viaShopify = o.channel === 'shopify' && !o.cancelAtPeriodEnd;
   const ready = Boolean(o.profile) && pb.mode !== 'off';
 
   const plans: PlanCard[] = [];
@@ -177,6 +187,16 @@ export default async function BillingPage({
             invoice is below.
           </p>
         ) : null}
+        {sp.shopify === 'declined' ? (
+          <p role="status" className="rounded-md border border-warning bg-warning-bg p-3 text-sm">
+            The Shopify charge was not approved. Choose a plan again to retry.
+          </p>
+        ) : null}
+        {viaShopify ? (
+          <p role="status" className="rounded-md border border-info bg-info-bg p-3 text-sm">
+            Your plan is paid through Shopify. Change or stop it in the Shopify section below.
+          </p>
+        ) : null}
         {sp.pending ? (
           <p role="status" className="rounded-md border border-info bg-info-bg p-3 text-sm">
             We have not seen the payment yet. If you paid, it shows here within 5 minutes.
@@ -184,8 +204,8 @@ export default async function BillingPage({
         ) : null}
         {pb.mode === 'sandbox' ? (
           <p className="rounded-md border border-dashed border-warning p-3 text-sm text-warning">
-            Test mode: payments open a test page and no money moves. Set Nudgely&apos;s Razorpay
-            keys to take real payments.
+            Test mode: payments open a test page and no money moves. Set Nudgely&apos;s Cashfree or
+            Razorpay keys to take real payments.
           </p>
         ) : null}
         {pb.mode === 'off' ? (
@@ -251,6 +271,8 @@ export default async function BillingPage({
           ) : null}
         </section>
 
+        <ShopifyBillingCard slug={slug} state={shopify} overview={o} canPay={canPay} />
+
         <section aria-labelledby="plans-title" className="space-y-3">
           <h2 id="plans-title" className="text-h3 font-semibold">
             Plans
@@ -264,7 +286,7 @@ export default async function BillingPage({
             action={checkoutAction.bind(null, slug)}
             plans={plans}
             initialInterval={o.interval}
-            canPay={canPay && pb.mode !== 'off'}
+            canPay={canPay && pb.mode !== 'off' && !viaShopify}
             ready={ready}
           />
         </section>
@@ -429,7 +451,7 @@ export default async function BillingPage({
           />
         </section>
 
-        {canPay && o.status !== 'trialing' && !o.cancelAtPeriodEnd && o.periodEnd ? (
+        {canPay && !viaShopify && o.status !== 'trialing' && !o.cancelAtPeriodEnd && o.periodEnd ? (
           <CancelPlanForm action={cancelPlanAction.bind(null, slug)} until={day(o.periodEnd)} />
         ) : null}
       </main>

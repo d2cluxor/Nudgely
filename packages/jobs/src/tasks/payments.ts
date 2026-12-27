@@ -1,14 +1,10 @@
 import {
   contextForAccount,
   isSandbox,
-  razorpayProvider,
+  paymentGateways,
   whatsAppProviderFor,
 } from '@nudgely/adapters';
-import {
-  ProviderError,
-  type AdapterContext,
-  type PaymentGatewayProvider,
-} from '@nudgely/core/ports';
+import { ProviderError, type AdapterContext } from '@nudgely/core/ports';
 import {
   runPaymentLinkWork,
   runWaPaymentWork,
@@ -22,8 +18,9 @@ import { journeysAdvance } from './journeys';
 const linkBase = () => (process.env.LINK_BASE_URL ?? 'https://go.nudgely.app').replace(/\/+$/, '');
 
 /**
- * `payment-links-work`: create the Razorpay links journeys asked for and check open ones for
- * payment. A payment raises `payment_link.paid`; the journeys task then moves the order on.
+ * `payment-links-work`: create the gateway links (Razorpay, Cashfree or PayU) journeys asked for,
+ * check open ones for payment, and send and check refunds. A payment raises `payment_link.paid`;
+ * the journeys task then moves the order on.
  */
 export const paymentLinksWork = defineTask<{ workspaceId: string }>({
   name: 'payment-links-work',
@@ -34,19 +31,23 @@ export const paymentLinksWork = defineTask<{ workspaceId: string }>({
   parse: uuidPayload('workspaceId'),
   async run(p, { pool, log, enqueue, services }) {
     if (!services.vault) throw new Error('payment-links-work needs the credential vault');
-    const gateway: PaymentGatewayProvider = services.paymentGateway ?? razorpayProvider();
-    const sum = await runPaymentLinkWork(pool, services.vault, gateway, p.workspaceId, {
+    const gateways = services.paymentGateway ?? paymentGateways();
+    const sum = await runPaymentLinkWork(pool, services.vault, gateways, p.workspaceId, {
       limit: 50,
       deadlineMs: 45_000,
       linkBase: linkBase(),
     });
     if (sum.paid) enqueue(journeysAdvance, { workspaceId: p.workspaceId });
-    if (sum.created + sum.paid + sum.closed + sum.failed)
-      log(sum.failed ? 'warn' : 'info', 'payment links', { workspaceId: p.workspaceId, ...sum });
+    const done = sum.created + sum.paid + sum.closed + sum.failed;
+    if (done + sum.refundsSent + sum.refundsDone + sum.refundsFailed)
+      log(sum.failed || sum.refundsFailed ? 'warn' : 'info', 'payment links', {
+        workspaceId: p.workspaceId,
+        ...sum,
+      });
   },
 });
 
-/** Every minute: links to create at Razorpay, or due a payment check. */
+/** Every minute: links to create at the gateway, due a payment check, or refunds to check. */
 export const paymentLinksSweep: ScheduleDef = {
   name: 'payment-links-sweep',
   cron: '* * * * *',

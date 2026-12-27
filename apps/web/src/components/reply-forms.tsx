@@ -59,13 +59,13 @@ export function SimulateReplyForm({ action }: { action: Action }) {
       </div>
       <div>
         <label htmlFor="sim-file" className="block text-sm font-medium">
-          Photo or PDF from the customer (optional)
+          Photo, video, sticker or PDF from the customer (optional)
         </label>
         <input
           id="sim-file"
           name="file"
           type="file"
-          accept="image/jpeg,image/png,application/pdf"
+          accept="image/jpeg,image/png,image/webp,video/mp4,video/3gpp,application/pdf"
           className="mt-1 block w-full text-sm file:mr-3 file:min-h-10 file:rounded-md file:border file:border-border-input file:bg-bg file:px-3 file:text-sm"
         />
       </div>

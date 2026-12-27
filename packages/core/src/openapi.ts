@@ -241,6 +241,72 @@ export const API_ENDPOINTS: EndpointDoc[] = [
   },
   {
     method: 'POST',
+    path: '/templates',
+    tag: 'Templates',
+    scope: 'templates:write',
+    summary: 'Create a template draft',
+    idempotencyKey: 'optional',
+    description:
+      'A WhatsApp template draft, built like the template editor: header, body with {{1}} variables, footer, buttons and a sample (and optional contact field) for each variable. Saved even with problems; "problems" lists what must be fixed before it can be submitted.',
+    body: obj(
+      {
+        name: str('Lowercase letters, digits and _ (other characters are converted).'),
+        language: str('Language code, e.g. en, hi, en_US (default en).'),
+        category: str('marketing, utility or authentication', {
+          enum: ['marketing', 'utility', 'authentication'],
+        }),
+        header: obj({
+          type: str('none, text, image, video or document'),
+          text: str('Header text (type text), up to 60 characters, one variable at most.'),
+          media_file_id: str('An uploaded file id (image, video or document headers).'),
+        }),
+        body: str('Message text, up to 1,024 characters. Variables are {{1}}, {{2}} …'),
+        footer: str('Small grey text, up to 60 characters.'),
+        buttons: {
+          type: 'array',
+          items: obj({
+            type: str('quick_reply, url, phone or copy_code'),
+            text: str('Button label.'),
+            url: str('url buttons: https:// address; may end with {{1}}.'),
+            phone: str('phone buttons: number in E.164.'),
+            example: str('copy_code buttons: an example code.'),
+          }),
+        },
+        variables: {
+          type: 'object',
+          description:
+            'Per slot ("body.1", "header.1", "button.0.1"): {"sample": "Asha", "binding": "contact.first_name", "fallback": "there"}.',
+        },
+      },
+      ['name', 'category', 'body'],
+    ),
+    example: {
+      name: 'order_update',
+      language: 'en',
+      category: 'utility',
+      body: 'Hi {{1}}, your order is on its way.',
+      variables: { 'body.1': { sample: 'Asha', binding: 'contact.first_name', fallback: 'there' } },
+    },
+    responses: { '201': 'Template (with problems and warnings)', '400': 'Error', '409': 'Error' },
+  },
+  {
+    method: 'POST',
+    path: '/templates/{id}/submit',
+    tag: 'Templates',
+    scope: 'templates:write',
+    summary: 'Submit a template to Meta',
+    idempotencyKey: 'optional',
+    description:
+      'Sends the current version to WhatsApp for approval on a connected number (default: the first one). Needs no problems left. Meta usually decides within minutes to a day; read the status with GET /templates/{id}.',
+    body: obj({
+      channel_account_id: str('The WhatsApp number (channel account) id. Optional.', {
+        format: 'uuid',
+      }),
+    }),
+    responses: { '202': 'Template (submitted)', '404': 'Error', '409': 'Error', '422': 'Error' },
+  },
+  {
+    method: 'POST',
     path: '/events',
     tag: 'Events',
     scope: 'events:write',
@@ -355,6 +421,75 @@ export const API_ENDPOINTS: EndpointDoc[] = [
   },
   {
     method: 'GET',
+    path: '/campaigns/{id}',
+    tag: 'Marketing',
+    scope: 'campaigns:read',
+    summary: 'Get a campaign',
+    description:
+      'One campaign with its message counts across all sends (sent, delivered, read, failed, skipped) and clicks and attributed orders.',
+    responses: { '200': 'Campaign', '404': 'Error' },
+  },
+  {
+    method: 'POST',
+    path: '/campaigns',
+    tag: 'Marketing',
+    scope: 'campaigns:write',
+    summary: 'Create a campaign draft',
+    idempotencyKey: 'optional',
+    description:
+      'A draft to a segment (dynamic, or a static list) with a WhatsApp template or an email. Nothing is sent until you schedule it. The campaign sends from the number its template is approved on.',
+    body: obj(
+      {
+        name: str('Up to 100 characters.'),
+        channel: str('whatsapp (default) or email', { enum: ['whatsapp', 'email'] }),
+        segment_id: str('Segment or list id.', { format: 'uuid' }),
+        template_id: str('WhatsApp template id (whatsapp campaigns).', { format: 'uuid' }),
+        email_template_id: str('Email id (email campaigns).', { format: 'uuid' }),
+        channel_account_id: str('Optional: the WhatsApp number; must be the template’s.', {
+          format: 'uuid',
+        }),
+        link_url: str('https:// page a tracked-link button opens.'),
+        send_at: str('Optional ISO 8601 time to keep with the draft.'),
+      },
+      ['name', 'segment_id'],
+    ),
+    example: {
+      name: 'Diwali sale',
+      segment_id: '0190f0e2-6b7a-7c3e-9a51-2f6d8e1c4b20',
+      template_id: '0190f0e2-6b7a-7c3e-9a51-2f6d8e1c4b21',
+      link_url: 'https://chai.example/diwali',
+    },
+    responses: { '201': 'Campaign', '400': 'Error', '404': 'Error' },
+  },
+  {
+    method: 'POST',
+    path: '/campaigns/{id}/schedule',
+    tag: 'Marketing',
+    scope: 'campaigns:send',
+    summary: 'Send or schedule a campaign',
+    idempotencyKey: 'optional',
+    description:
+      'Runs the review checks (template approved, number connected, segment, plan paid) and sends now or at send_at. Sends to more than 10,000 people need confirm_recipients equal to the number who will get it. When the brand requires approval, the campaign waits for an owner or admin: status "pending_approval" and approval_required true.',
+    body: obj({
+      send_at: str('"now" (default) or an ISO 8601 time within 90 days.'),
+      confirm_recipients: { type: 'integer', description: 'Large sends: the recipient count.' },
+    }),
+    example: { send_at: '2026-11-01T10:00:00+05:30' },
+    responses: { '200': 'Campaign', '409': 'Error', '422': 'Error' },
+  },
+  {
+    method: 'POST',
+    path: '/campaigns/{id}/cancel',
+    tag: 'Marketing',
+    scope: 'campaigns:send',
+    summary: 'Cancel a campaign',
+    idempotencyKey: 'optional',
+    description:
+      'Stops a campaign that is waiting for approval, scheduled, sending or paused. Messages not yet sent are not sent. Cannot be undone.',
+    responses: { '200': 'Campaign', '409': 'Error' },
+  },
+  {
+    method: 'GET',
     path: '/segments',
     tag: 'Marketing',
     scope: 'segments:read',
@@ -362,6 +497,46 @@ export const API_ENDPOINTS: EndpointDoc[] = [
     description: 'Saved audiences and their size.',
     query: listQuery,
     responses: { '200': 'List of Segment' },
+  },
+  {
+    method: 'POST',
+    path: '/segments',
+    tag: 'Marketing',
+    scope: 'segments:write',
+    summary: 'Create a segment',
+    idempotencyKey: 'optional',
+    description:
+      'An audience from rules, the same rules as the segment builder: {"match": "all" | "any", "rules": [{"field": "tag", "op": "has", "value": "vip"}, …]}; groups can nest. Dynamic segments stay up to date; static ones are a snapshot taken now.',
+    body: obj(
+      {
+        name: str('Up to 100 characters, unique.'),
+        description: str('Optional, up to 500 characters.'),
+        kind: str('dynamic (default) or static', { enum: ['dynamic', 'static'] }),
+        definition: { type: 'object', description: 'The rule tree.' },
+      },
+      ['name', 'definition'],
+    ),
+    example: {
+      name: 'VIP in Pune',
+      definition: {
+        match: 'all',
+        rules: [
+          { field: 'tag', op: 'has', value: 'vip' },
+          { field: 'city', op: 'is', value: 'Pune' },
+        ],
+      },
+    },
+    responses: { '201': 'Segment', '400': 'Error', '409': 'Error' },
+  },
+  {
+    method: 'GET',
+    path: '/segments/{id}/count',
+    tag: 'Marketing',
+    scope: 'segments:read',
+    summary: 'Count a segment',
+    description:
+      'How many people are in it now, and how many can be reached on WhatsApp and email (with consent, not opted out).',
+    responses: { '200': 'Segment count', '404': 'Error' },
   },
   {
     method: 'GET',
@@ -372,6 +547,76 @@ export const API_ENDPOINTS: EndpointDoc[] = [
     description: 'Automations and how many people are in each.',
     query: listQuery,
     responses: { '200': 'List of Journey' },
+  },
+  {
+    method: 'POST',
+    path: '/journeys',
+    tag: 'Marketing',
+    scope: 'journeys:write',
+    summary: 'Create a journey',
+    idempotencyKey: 'optional',
+    description:
+      'A journey, switched off. Either from a playbook (playbook key plus a template id for each of its messages) or from a graph in the journey editor’s format ({trigger, nodes, edges, goals}), checked the same way the editor checks it. "problems" lists what must be fixed before it can be turned on.',
+    body: obj({
+      name: str('2 to 80 characters (required with definition).'),
+      playbook: str('A playbook key, e.g. abandoned_cart_3_step, cod_confirmation, api_event.'),
+      templates: { type: 'object', description: 'Playbook message key → template id.' },
+      session_texts: { type: 'object', description: 'Playbook reply key → text (optional).' },
+      event_name: str('api_event playbook: the event name that starts it.'),
+      messages: { type: 'integer', description: 'Welcome series: 1 or 3 messages.' },
+      definition: { type: 'object', description: 'The journey graph.' },
+    }),
+    example: {
+      playbook: 'api_event',
+      event_name: 'loyalty.tier_upgraded',
+      templates: { custom_event_message: '0190f0e2-6b7a-7c3e-9a51-2f6d8e1c4b21' },
+    },
+    responses: { '201': 'Journey', '400': 'Error', '409': 'Error' },
+  },
+  {
+    method: 'POST',
+    path: '/journeys/{id}/activate',
+    tag: 'Marketing',
+    scope: 'journeys:publish',
+    summary: 'Turn a journey on',
+    idempotencyKey: 'optional',
+    description:
+      'Publishes its latest version. It must pass the go-live checks: every template approved and a WhatsApp number connected.',
+    responses: { '200': 'Journey', '404': 'Error', '422': 'Error' },
+  },
+  {
+    method: 'POST',
+    path: '/journeys/{id}/pause',
+    tag: 'Marketing',
+    scope: 'journeys:publish',
+    summary: 'Pause a journey',
+    idempotencyKey: 'optional',
+    description: 'No one new starts it; people already in it wait until it is turned on again.',
+    responses: { '200': 'Journey', '404': 'Error', '409': 'Error' },
+  },
+  {
+    method: 'GET',
+    path: '/analytics/summary',
+    tag: 'Analytics',
+    scope: 'analytics:read',
+    summary: 'Numbers for a date range',
+    description:
+      'Messages sent, delivered, read and failed per channel; orders and revenue attributed to campaigns and journeys (last click); COD confirmations; abandoned and recovered carts. Default: the last 30 days; at most 366 days.',
+    query: [
+      { name: 'from', description: 'YYYY-MM-DD (IST day) or ISO 8601 time.' },
+      { name: 'to', description: 'YYYY-MM-DD (IST day, inclusive) or ISO 8601 time.' },
+    ],
+    responses: { '200': 'Analytics summary', '400': 'Error' },
+  },
+  {
+    method: 'GET',
+    path: '/analytics/campaigns/{id}',
+    tag: 'Analytics',
+    scope: 'analytics:read',
+    summary: 'Campaign results',
+    description:
+      'Delivery and read rates, why messages were not sent, failures by code, clicks and attributed orders for one campaign.',
+    responses: { '200': 'Campaign analytics', '404': 'Error' },
   },
 ];
 

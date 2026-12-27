@@ -201,7 +201,7 @@ export async function purgeExpiredMedia(pool: Pool, workspaceId: string, limit =
 // ---------------------------------------------------------------------------
 
 /**
- * A team member sends a photo or PDF inside the 24-hour window. Checked by its bytes (the
+ * A team member sends a photo, video, sticker or PDF inside the 24-hour window. Checked by its bytes (the
  * browser's type is not trusted), stored, and queued; the worker uploads it to Meta and sends it.
  */
 export async function sendAgentMedia(
@@ -215,6 +215,7 @@ export async function sendAgentMedia(
   const check = checkOutgoingMedia(file);
   if (!check.ok) throw new MediaError('invalid', check.error);
   const caption = (file.caption ?? '').replace(/\r\n/g, '\n').trim();
+  if (caption && check.kind === 'sticker') throw new MediaError('invalid', 'Stickers cannot have a caption. Send the text as its own message.');
   if (caption.length > MEDIA_CAPTION_MAX) throw new MediaError('invalid', `Keep the caption under ${MEDIA_CAPTION_MAX} characters.`);
   return withWorkspace(pool, ctx(actor), async (db) => {
     const w = await windowFor(db, contactId);
@@ -278,6 +279,61 @@ export async function mediaForSend(
     if (!row?.bytes || !row.mime) return null;
     return { bytes: new Uint8Array(row.bytes), mime: row.mime, kind: row.kind, filename: row.filename };
   });
+}
+
+// ---------------------------------------------------------------------------
+// Brand media (files journeys send: photos, videos, PDFs, stickers)
+// ---------------------------------------------------------------------------
+
+/**
+ * One of the brand's own files. Stored like template header files (purpose 'template'): not
+ * customer data, never cleared by retention, uploaded to Meta once per number and reused.
+ */
+export interface BrandMedia {
+  id: string;
+  kind: MediaKind;
+  mime: string | null;
+  filename: string | null;
+  sizeBytes: number | null;
+  createdAt: Date;
+}
+
+/** Store a file for journey steps (checked by its bytes like inbox files). */
+export async function uploadBrandMedia(
+  pool: Pool,
+  actor: Actor,
+  file: { bytes: Uint8Array; name?: string | null },
+): Promise<BrandMedia> {
+  assertCan(actor.role, 'journeys.write');
+  const check = checkOutgoingMedia(file);
+  if (!check.ok) throw new MediaError('invalid', check.error);
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const r = await db.query<{ id: string; created_at: Date }>(
+      `insert into media_files (workspace_id, direction, kind, mime, filename, size_bytes, sha256, bytes, status, stored_at, created_by, purpose)
+       values ($1, 'out', $2, $3, $4, $5, $6, $7, 'stored', now(), $8, 'template') returning id, created_at`,
+      [
+        actor.workspaceId,
+        check.kind,
+        check.mime,
+        check.filename,
+        file.bytes.length,
+        createHash('sha256').update(file.bytes).digest('hex'),
+        Buffer.from(file.bytes),
+        actor.userId,
+      ],
+    );
+    return { id: r.rows[0]!.id, kind: check.kind, mime: check.mime, filename: check.filename, sizeBytes: file.bytes.length, createdAt: r.rows[0]!.created_at };
+  });
+}
+
+/** The brand's stored files, newest first (inside the caller's transaction). */
+export async function listBrandMedia(db: Queryable, limit = 100): Promise<BrandMedia[]> {
+  const r = await db.query<{ id: string; kind: MediaKind; mime: string | null; filename: string | null; size_bytes: number | null; created_at: Date }>(
+    `select id, kind, mime, filename, size_bytes, created_at from media_files
+      where purpose = 'template' and status = 'stored' order by created_at desc limit $1`,
+    [Math.min(Math.max(limit, 1), 500)],
+  );
+  return r.rows.map((x) => ({ id: x.id, kind: x.kind, mime: x.mime, filename: x.filename, sizeBytes: x.size_bytes, createdAt: x.created_at }));
 }
 
 // ---------------------------------------------------------------------------

@@ -69,7 +69,8 @@ const SECTIONS = [
   {
     href: 'payments',
     label: 'Payments',
-    description: 'Pay inside WhatsApp, and Razorpay for COD-to-prepaid links.',
+    description:
+      'Pay inside WhatsApp, and Razorpay, Cashfree or PayU for COD-to-prepaid links and refunds.',
     live: true,
   },
   {

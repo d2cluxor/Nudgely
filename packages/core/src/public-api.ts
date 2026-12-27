@@ -166,7 +166,7 @@ export const SCOPE_GROUPS: Array<{ label: string; scopes: ApiScope[]; help: stri
   {
     label: 'Templates',
     scopes: ['templates:read', 'templates:write'],
-    help: 'List templates and their Meta status. Writing comes later.',
+    help: 'List templates and their Meta status. Write: create drafts and submit them to Meta.',
   },
   { label: 'Events', scopes: ['events:write'], help: 'Send custom events about a customer.' },
   {
@@ -176,15 +176,23 @@ export const SCOPE_GROUPS: Array<{ label: string; scopes: ApiScope[]; help: stri
   },
   {
     label: 'Campaigns',
-    scopes: ['campaigns:read', 'campaigns:write'],
-    help: 'List campaigns and their results. Writing comes later.',
+    scopes: ['campaigns:read', 'campaigns:write', 'campaigns:send'],
+    help: 'Read campaigns and results, create drafts. Send: schedule or cancel (approval rules still apply).',
   },
-  { label: 'Journeys', scopes: ['journeys:read', 'journeys:write'], help: 'List journeys.' },
-  { label: 'Segments', scopes: ['segments:read', 'segments:write'], help: 'List segments.' },
+  {
+    label: 'Journeys',
+    scopes: ['journeys:read', 'journeys:write', 'journeys:publish'],
+    help: 'List journeys and create drafts. Publish: turn them on or pause them.',
+  },
+  {
+    label: 'Segments',
+    scopes: ['segments:read', 'segments:write'],
+    help: 'List segments, count them and create new ones.',
+  },
   {
     label: 'Analytics',
     scopes: ['analytics:read'],
-    help: 'Daily numbers (endpoints coming later).',
+    help: 'Message, revenue, COD and cart numbers for a date range or a campaign.',
   },
   {
     label: 'Webhooks',

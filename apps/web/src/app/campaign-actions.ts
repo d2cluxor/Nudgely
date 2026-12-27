@@ -6,6 +6,7 @@ import {
   CampaignError,
   ChannelError,
   addSandboxWhatsApp,
+  approveCampaign,
   changeCampaignState,
   chooseAbWinner,
   createCampaign,
@@ -13,6 +14,8 @@ import {
   createFollowUpCampaign,
   duplicateCampaign,
   type FollowUpRule,
+  rejectCampaign,
+  saveApprovalSettings,
   scheduleCampaign,
   updateCampaign,
   type CampaignInput,
@@ -204,10 +207,81 @@ export async function scheduleCampaignAction(
   return { ok: true };
 }
 
+/** Owner or admin approves a campaign waiting for approval: it is checked again, then sent. */
+export async function approveCampaignAction(
+  slug: string,
+  id: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const blocked = await verificationBlock(slug);
+  if (blocked) return { error: blocked };
+  const actor = await actorFor(slug);
+  const raw = String(form.get('confirm') ?? '').replace(/[,\s]/g, '');
+  const confirm = raw === '' ? null : Number(raw);
+  try {
+    await approveCampaign(appPool(), actor, id, {
+      confirm: Number.isFinite(confirm) ? confirm : null,
+    });
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/campaigns`);
+  revalidatePath(`/w/${slug}/campaigns/${id}`);
+  return { ok: true };
+}
+
+/** Owner or admin sends a waiting campaign back to draft with a note. */
+export async function rejectCampaignAction(
+  slug: string,
+  id: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const actor = await actorFor(slug);
+  const note = String(form.get('note') ?? '');
+  try {
+    await rejectCampaign(appPool(), actor, id, note);
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg, values: { note } };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/campaigns`);
+  revalidatePath(`/w/${slug}/campaigns/${id}`);
+  return { ok: true };
+}
+
+/** Settings → Sending rules: campaigns need approval (owner/admin only). */
+export async function saveApprovalSettingsAction(
+  slug: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const actor = await actorFor(slug);
+  const required = form.get('required') === 'on';
+  const useMin = form.get('useMin') === 'on';
+  const min = Number(String(form.get('minRecipients') ?? '').replace(/[,\s]/g, ''));
+  try {
+    await saveApprovalSettings(appPool(), actor, {
+      required,
+      minRecipients: required && useMin ? min : null,
+    });
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/settings/sending`);
+  return { ok: true };
+}
+
 export async function campaignStateAction(
   slug: string,
   id: string,
-  action: 'unschedule' | 'pause' | 'resume' | 'cancel',
+  action: 'unschedule' | 'withdraw' | 'pause' | 'resume' | 'cancel',
   _prev: FormState,
 ): Promise<FormState> {
   if (action === 'resume') {

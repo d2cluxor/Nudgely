@@ -298,7 +298,8 @@ export async function updateCampaign(pool: Pool, actor: Actor, id: string, input
     );
     const c = cur.rows[0];
     if (!c) throw new CampaignError('not_found', 'Campaign not found.');
-    if (c.status !== 'draft') throw new CampaignError('locked', 'Only drafts can be edited. Unschedule it first.');
+    // Editing a campaign that waits for approval takes it back to draft (it must be asked again).
+    if (c.status !== 'draft' && c.status !== 'pending_approval') throw new CampaignError('locked', 'Only drafts can be edited. Unschedule it first.');
     if (c.channel === 'email' && (plan.ab || plan.drip.length)) throw new CampaignError('invalid', 'A/B tests and follow-up messages are for WhatsApp campaigns.');
     if (c.parent_campaign_id && (plan.ab || plan.drip.length || plan.recurrence))
       throw new CampaignError('invalid', 'A follow-up message cannot repeat, test or have follow-ups of its own.');
@@ -322,6 +323,7 @@ export async function updateCampaign(pool: Pool, actor: Actor, id: string, input
               kind = $10, recurrence_rule = $11, recur_once_per_contact = $12,
               variant_template_id = (select id from templates where id = $13 and channel = 'whatsapp'),
               ab_test_percent = $14, ab_metric = $15, ab_wait_hours = $16, drip_steps = $17,
+              status = 'draft', approval_requested_by = null, approval_requested_key = null, approval_requested_at = null,
               updated_at = now()
         where id = $1`,
       [
@@ -330,6 +332,7 @@ export async function updateCampaign(pool: Pool, actor: Actor, id: string, input
         plan.ab?.variantTemplateId ?? null, plan.ab?.percent ?? null, plan.ab?.metric ?? null, plan.ab?.waitHours ?? null, JSON.stringify(plan.drip),
       ],
     );
+    if (c.status === 'pending_approval') await audit(db, actor, 'campaign.approval_withdrawn', id, { name, reason: 'edited' });
   });
 }
 
@@ -710,86 +713,345 @@ export async function reviewCampaign(pool: Pool, actor: Actor, id: string): Prom
   });
 }
 
-/** Schedule (or send now). Large sends need the sendable count typed back (FR-CMP-008). */
+/**
+ * Who changes a campaign: a member, or a public API key (no role: approval rules treat a key
+ * like a marketer). Used for scheduling, approvals and state changes.
+ */
+export interface CampaignWho {
+  workspaceId: string;
+  userId: string | null;
+  role: WorkspaceRole | null;
+  apiKeyId?: string | null;
+  /** Shown in the audit log for a key, e.g. "API key pk_live_ab12cd34". */
+  label?: string | null;
+}
+const whoOf = (a: Actor): CampaignWho => ({ workspaceId: a.workspaceId, userId: a.userId, role: a.role });
+const isApprover = (role: WorkspaceRole | null) => role === 'owner' || role === 'admin';
+
+async function auditWho(db: Queryable, who: CampaignWho, action: string, id: string, after: Record<string, unknown>) {
+  await db.query(
+    `insert into audit_logs (workspace_id, actor_type, actor_id, actor_label, action, target_type, target_id, after)
+     values ($1, $2::actor_type, $3, case when $2 = 'user' then (select email::text from users where id = $3) else $4 end, $5, 'campaigns', $6, $7)`,
+    [who.workspaceId, who.userId ? 'user' : 'api_key', who.userId ?? who.apiKeyId ?? null, who.label ?? 'API key', action, id, after],
+  );
+}
+
+export interface ApprovalRule {
+  required: boolean;
+  /** Only campaigns to more than this many people need approval; null = every campaign. */
+  minRecipients: number | null;
+}
+
+export async function campaignApprovalRule(db: Queryable): Promise<ApprovalRule> {
+  const r = await db.query<{ required: boolean; min: number | null }>(
+    `select campaign_approval_required as required, campaign_approval_min_recipients as min from workspace_settings limit 1`,
+  );
+  return { required: r.rows[0]?.required ?? false, minRecipients: r.rows[0]?.min ?? null };
+}
+
+export function needsApproval(rule: ApprovalRule, role: WorkspaceRole | null, recipients: number): boolean {
+  if (!rule.required || isApprover(role)) return false;
+  return rule.minRecipients === null || recipients > rule.minRecipients;
+}
+
+export interface ScheduleResult {
+  /** 'pending_approval' when an owner or admin must approve it first. */
+  status: 'scheduled' | 'pending_approval';
+  scheduledAt: Date;
+  deferred: boolean;
+  sendable: number;
+}
+
+/**
+ * Schedule (or send now) inside the caller's transaction. Runs the review checks; large sends
+ * need the sendable count typed back (FR-CMP-008). When the brand requires approval, the
+ * campaign waits for an owner or admin instead (`approving` is that approval).
+ */
+export async function scheduleCampaignIn(
+  db: Queryable,
+  who: CampaignWho,
+  id: string,
+  opts: { confirm?: number | null; approving?: boolean } = {},
+): Promise<ScheduleResult> {
+  if (!isUuid(id)) throw new CampaignError('not_found', 'Campaign not found.');
+  const r = await db.query<CampaignRow & { confirmed_audience: number | null; approval_requested_by: string | null; approval_requested_key: string | null }>(
+    `select ${CAMPAIGN_COLS}, confirmed_audience, approval_requested_by, approval_requested_key from campaigns where id = $1 for update`,
+    [id],
+  );
+  const c = r.rows[0];
+  if (!c) throw new CampaignError('not_found', 'Campaign not found.');
+  if (opts.approving ? c.status !== 'pending_approval' : c.status !== 'draft')
+    throw new CampaignError('locked', opts.approving ? 'This campaign is not waiting for approval.' : c.status === 'pending_approval' ? 'This campaign is already waiting for approval.' : 'This campaign is already scheduled or sent.');
+  const now = new Date();
+  // Approved after the time it was meant to go: send it now instead of failing.
+  if (opts.approving && c.scheduled_at && c.scheduled_at.getTime() < now.getTime()) c.scheduled_at = null;
+  const requestedAt = c.scheduled_at;
+  if (c.kind === 'recurring') {
+    const rec = ruleToRecurrence(c.recurrence_rule);
+    const next = rec ? nextOccurrence(rec, now, await workspaceZone(db)) : null;
+    if (!next) throw new CampaignError('blocked', 'This schedule has no sends left. Move the end date.');
+    c.scheduled_at = next;
+  }
+  const review = await reviewIn(db, c, now);
+  if (review.problems.length) throw new CampaignError('blocked', review.problems[0]!);
+  const confirmed = opts.confirm === review.sendable || (opts.approving && c.confirmed_audience === review.sendable);
+  if (review.largeSend && !confirmed) {
+    throw new CampaignError('confirm_needed', `This sends to ${review.sendable.toLocaleString('en-IN')} people. Type that number to confirm.`);
+  }
+  if (!opts.approving && needsApproval(await campaignApprovalRule(db), who.role, review.sendable)) {
+    // Keep the requested time (null = now); it is worked out again when approved.
+    await db.query(
+      `update campaigns set status = 'pending_approval', channel_account_id = $2, estimated_audience = $3, estimated_cost = $4,
+              confirmed_audience = $5, approval_requested_by = $6, approval_requested_key = $7, approval_requested_at = now(),
+              status_reason = null, updated_at = now() where id = $1`,
+      [id, review.account!.id, review.sendable, review.estimatedCost, review.largeSend ? review.sendable : null, who.userId, who.userId ? null : (who.apiKeyId ?? null)],
+    );
+    await auditWho(db, who, 'campaign.approval_requested', id, {
+      name: c.name,
+      sendable: review.sendable,
+      send_at: requestedAt ? requestedAt.toISOString() : 'now',
+    });
+    const by = who.userId ? (await db.query<{ e: string | null }>(`select coalesce(name, email::text) as e from users where id = $1`, [who.userId])).rows[0]?.e : who.label;
+    await db.query(
+      `insert into notifications (workspace_id, user_id, type, payload)
+       select workspace_id, user_id, 'campaign_approval_requested', $2 from workspace_members
+        where workspace_id = $1 and role in ('owner', 'admin') and user_id is distinct from $3::uuid`,
+      [who.workspaceId, { campaign_id: id, name: c.name, by: by ?? null, recipients: review.sendable }, who.userId],
+    );
+    return { status: 'pending_approval', scheduledAt: requestedAt ?? review.deferredTo ?? c.scheduled_at ?? now, deferred: !!review.deferredTo, sendable: review.sendable };
+  }
+  const scheduledAt = review.deferredTo ?? c.scheduled_at ?? now;
+  await db.query(
+    `update campaigns set status = 'scheduled', scheduled_at = $2, channel_account_id = $3, estimated_audience = $4,
+            estimated_cost = $5, confirmed_audience = $6, status_reason = null,
+            approval_requested_by = null, approval_requested_key = null, approval_requested_at = null, updated_at = now() where id = $1`,
+    [id, scheduledAt, review.account!.id, review.sendable, review.estimatedCost, review.largeSend ? review.sendable : null],
+  );
+  await auditWho(db, who, 'campaign.scheduled', id, {
+    name: c.name,
+    sendable: review.sendable,
+    scheduled_at: scheduledAt.toISOString(),
+    deferred: !!review.deferredTo,
+    quiet_hours_override: c.quiet_hours_override,
+    ...(opts.approving ? { approved: true } : {}),
+  });
+  return { status: 'scheduled', scheduledAt, deferred: !!review.deferredTo, sendable: review.sendable };
+}
+
+/** Schedule (or send now), or ask for approval when the brand requires it. */
 export async function scheduleCampaign(
   pool: Pool,
   actor: Actor,
   id: string,
   opts: { confirm?: number | null } = {},
-): Promise<{ scheduledAt: Date; deferred: boolean; sendable: number }> {
+): Promise<ScheduleResult> {
+  assertCan(actor.role, 'campaigns.send');
+  if (!isUuid(id)) throw new CampaignError('not_found', 'Campaign not found.');
+  return withWorkspace(pool, ctx(actor), (db) => scheduleCampaignIn(db, whoOf(actor), id, { confirm: opts.confirm ?? null }));
+}
+
+/** Owners and admins who could decide; a requester cannot approve their own campaign unless they are the only one. */
+async function decideCheck(db: Queryable, actor: Actor, requestedBy: string | null) {
+  if (!isApprover(actor.role)) throw new CampaignError('forbidden', 'Only an owner or admin can approve or reject campaigns.');
+  if (requestedBy && requestedBy === actor.userId) {
+    const n = await db.query<{ n: number }>(`select count(*)::int as n from workspace_members where role in ('owner', 'admin')`);
+    if (!(actor.role === 'owner' && n.rows[0]!.n <= 1)) throw new CampaignError('forbidden', 'Someone else must approve a campaign you asked to send.');
+  }
+}
+
+async function notifyRequester(db: Queryable, workspaceId: string, userId: string | null, type: string, payload: Record<string, unknown>) {
+  if (!userId) return;
+  await db.query(
+    `insert into notifications (workspace_id, user_id, type, payload)
+     select workspace_id, user_id, $3, $4 from workspace_members where workspace_id = $1 and user_id = $2`,
+    [workspaceId, userId, type, payload],
+  );
+}
+
+/** Approve a waiting campaign: it is checked again, then scheduled or sent as first asked. */
+export async function approveCampaign(pool: Pool, actor: Actor, id: string, opts: { confirm?: number | null } = {}): Promise<ScheduleResult> {
   assertCan(actor.role, 'campaigns.send');
   if (!isUuid(id)) throw new CampaignError('not_found', 'Campaign not found.');
   return withWorkspace(pool, ctx(actor), async (db) => {
-    const r = await db.query<CampaignRow>(`select ${CAMPAIGN_COLS} from campaigns where id = $1 for update`, [id]);
+    const r = await db.query<{ status: string; name: string; approval_requested_by: string | null }>(
+      `select status, name, approval_requested_by from campaigns where id = $1 for update`,
+      [id],
+    );
     const c = r.rows[0];
     if (!c) throw new CampaignError('not_found', 'Campaign not found.');
-    if (c.status !== 'draft') throw new CampaignError('locked', 'This campaign is already scheduled or sent.');
-    const now = new Date();
-    if (c.kind === 'recurring') {
-      const rec = ruleToRecurrence(c.recurrence_rule);
-      const next = rec ? nextOccurrence(rec, now, await workspaceZone(db)) : null;
-      if (!next) throw new CampaignError('blocked', 'This schedule has no sends left. Move the end date.');
-      c.scheduled_at = next;
-    }
-    const review = await reviewIn(db, c, now);
-    if (review.problems.length) throw new CampaignError('blocked', review.problems[0]!);
-    if (review.largeSend && opts.confirm !== review.sendable) {
-      throw new CampaignError('confirm_needed', `This sends to ${review.sendable.toLocaleString('en-IN')} people. Type that number to confirm.`);
-    }
-    const scheduledAt = review.deferredTo ?? c.scheduled_at ?? now;
-    await db.query(
-      `update campaigns set status = 'scheduled', scheduled_at = $2, channel_account_id = $3, estimated_audience = $4,
-              estimated_cost = $5, confirmed_audience = $6, status_reason = null, updated_at = now() where id = $1`,
-      [id, scheduledAt, review.account!.id, review.sendable, review.estimatedCost, review.largeSend ? review.sendable : null],
-    );
-    await audit(db, actor, 'campaign.scheduled', id, {
-      name: c.name,
-      sendable: review.sendable,
-      scheduled_at: scheduledAt.toISOString(),
-      deferred: !!review.deferredTo,
-      quiet_hours_override: c.quiet_hours_override,
-    });
-    return { scheduledAt, deferred: !!review.deferredTo, sendable: review.sendable };
+    if (c.status !== 'pending_approval') throw new CampaignError('locked', 'This campaign is not waiting for approval.');
+    await decideCheck(db, actor, c.approval_requested_by);
+    const res = await scheduleCampaignIn(db, whoOf(actor), id, { confirm: opts.confirm ?? null, approving: true });
+    await audit(db, actor, 'campaign.approved', id, { name: c.name, requested_by: c.approval_requested_by, sendable: res.sendable });
+    const by = (await db.query<{ e: string | null }>(`select coalesce(name, email::text) as e from users where id = $1`, [actor.userId])).rows[0]?.e ?? null;
+    await notifyRequester(db, actor.workspaceId, c.approval_requested_by, 'campaign_approved', { campaign_id: id, name: c.name, by });
+    return res;
   });
 }
 
-type Transition = 'unschedule' | 'pause' | 'resume' | 'cancel';
-const TRANSITIONS: Record<Transition, { from: CampaignStatus[]; to: CampaignStatus; perm: 'campaigns.write' | 'campaigns.send' }> = {
-  unschedule: { from: ['scheduled'], to: 'draft', perm: 'campaigns.write' },
-  pause: { from: ['running'], to: 'paused', perm: 'campaigns.send' },
-  resume: { from: ['paused'], to: 'running', perm: 'campaigns.send' },
-  cancel: { from: ['scheduled', 'running', 'paused'], to: 'cancelled', perm: 'campaigns.send' },
-};
+/** The approval setting for Settings → Sending rules. */
+export async function getApprovalSettings(pool: Pool, actor: Actor): Promise<ApprovalRule> {
+  assertCan(actor.role, 'workspace.settings.read');
+  return withWorkspace(pool, ctx(actor), (db) => campaignApprovalRule(db));
+}
 
-const PAST: Record<Transition, string> = { unschedule: 'unscheduled', pause: 'paused', resume: 'resumed', cancel: 'cancelled' };
-
-/** Unschedule, pause, resume or cancel (FR-CMP-004). Cancel stops every message not yet sent. */
-export async function changeCampaignState(pool: Pool, actor: Actor, id: string, action: Transition): Promise<CampaignStatus> {
-  const t = TRANSITIONS[action];
-  assertCan(actor.role, t.perm);
-  if (!isUuid(id)) throw new CampaignError('not_found', 'Campaign not found.');
+/** Owners and admins only. The table's audit trigger records the change. */
+export async function saveApprovalSettings(pool: Pool, actor: Actor, input: ApprovalRule): Promise<ApprovalRule> {
+  assertCan(actor.role, 'workspace.settings.edit');
+  const min = input.minRecipients;
+  if (min !== null && (!Number.isInteger(min) || min < 1 || min > 10_000_000))
+    throw new CampaignError('invalid', 'The number of people must be a whole number from 1 to 1,00,00,000.');
   return withWorkspace(pool, ctx(actor), async (db) => {
-    const r = await db.query<{ status: CampaignStatus; name: string }>(`select status, name from campaigns where id = $1 for update`, [id]);
+    await db.query(
+      `insert into workspace_settings (workspace_id, campaign_approval_required, campaign_approval_min_recipients, updated_by)
+       values ($1, $2, $3, $4)
+       on conflict (workspace_id) do update set campaign_approval_required = excluded.campaign_approval_required,
+              campaign_approval_min_recipients = excluded.campaign_approval_min_recipients, updated_by = excluded.updated_by
+        where (workspace_settings.campaign_approval_required, workspace_settings.campaign_approval_min_recipients)
+              is distinct from (excluded.campaign_approval_required, excluded.campaign_approval_min_recipients)`,
+      [actor.workspaceId, !!input.required, input.required ? min : null, actor.userId],
+    );
+    return campaignApprovalRule(db);
+  });
+}
+
+/** Campaigns waiting for approval, oldest first (the list on the campaigns page). */
+export async function pendingApprovals(pool: Pool, actor: Actor): Promise<Array<{ id: string; name: string; requestedBy: string | null; requestedAt: Date; recipients: number | null; mine: boolean }>> {
+  assertCan(actor.role, 'campaigns.read');
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const r = await db.query<{ id: string; name: string; by_user: string | null; by_key: string | null; at: Date; n: number | null; by_id: string | null }>(
+      `select c.id, c.name, coalesce(u.name, u.email::text) as by_user, k.key_prefix as by_key, c.approval_requested_at as at,
+              c.estimated_audience as n, c.approval_requested_by as by_id
+         from campaigns c left join users u on u.id = c.approval_requested_by left join api_keys k on k.id = c.approval_requested_key
+        where c.status = 'pending_approval' order by c.approval_requested_at limit 100`,
+    );
+    return r.rows.map((x) => ({
+      id: x.id,
+      name: x.name,
+      requestedBy: x.by_user ?? (x.by_key ? `API key ${x.by_key}` : null),
+      requestedAt: x.at,
+      recipients: x.n,
+      mine: x.by_id === actor.userId,
+    }));
+  });
+}
+
+export const APPROVAL_NOTE_MAX = 280;
+
+/** Reject a waiting campaign: back to draft, with the note shown on the campaign. */
+export async function rejectCampaign(pool: Pool, actor: Actor, id: string, note: string): Promise<void> {
+  assertCan(actor.role, 'campaigns.send');
+  if (!isUuid(id)) throw new CampaignError('not_found', 'Campaign not found.');
+  const clean = note.trim().replace(/\s+/g, ' ');
+  if (!clean) throw new CampaignError('invalid', 'Write a short note so they know what to change.');
+  if (clean.length > APPROVAL_NOTE_MAX) throw new CampaignError('invalid', `Keep the note under ${APPROVAL_NOTE_MAX} characters.`);
+  await withWorkspace(pool, ctx(actor), async (db) => {
+    const r = await db.query<{ status: string; name: string; approval_requested_by: string | null }>(
+      `select status, name, approval_requested_by from campaigns where id = $1 for update`,
+      [id],
+    );
     const c = r.rows[0];
     if (!c) throw new CampaignError('not_found', 'Campaign not found.');
-    if (!t.from.includes(c.status)) throw new CampaignError('locked', `A ${c.status} campaign cannot be ${PAST[action]}.`);
-    await db.query(`update campaigns set status = $2, status_reason = null, updated_at = now() where id = $1`, [id, t.to]);
-    let cancelled = 0;
-    if (action === 'cancel') {
-      // Messages already claimed by a batch ('sending') finish; nothing new is handed over.
-      const m = await db.query(
-        `update messages set status = 'cancelled', updated_at = now() where campaign_id = $1 and status = 'queued'`,
-        [id],
-      );
-      cancelled = m.rowCount ?? 0;
-      await db.query(
-        `update campaign_runs set status = 'cancelled', finished_at = now() where campaign_id = $1 and status in ('pending', 'snapshotting', 'sending')`,
-        [id],
-      );
-    }
-    await audit(db, actor, `campaign.${PAST[action]}`, id, { name: c.name, ...(action === 'cancel' ? { messages_cancelled: cancelled } : {}) });
-    return t.to;
+    if (c.status !== 'pending_approval') throw new CampaignError('locked', 'This campaign is not waiting for approval.');
+    if (!isApprover(actor.role)) throw new CampaignError('forbidden', 'Only an owner or admin can approve or reject campaigns.');
+    await db.query(
+      `update campaigns set status = 'draft', status_reason = $2, approval_requested_by = null, approval_requested_key = null,
+              approval_requested_at = null, updated_at = now() where id = $1`,
+      [id, `Not approved: ${clean}`],
+    );
+    await audit(db, actor, 'campaign.approval_rejected', id, { name: c.name, note: clean, requested_by: c.approval_requested_by });
+    await notifyRequester(db, actor.workspaceId, c.approval_requested_by, 'campaign_rejected', { campaign_id: id, name: c.name, note: clean });
   });
+}
+
+export interface CampaignApproval {
+  requestedBy: string | null;
+  requestedAt: Date;
+  requestedByMe: boolean;
+  /** This member may approve or reject it now. */
+  canDecide: boolean;
+}
+
+/** Who asked for approval of a waiting campaign, and whether this member may decide. */
+export async function campaignApproval(pool: Pool, actor: Actor, id: string): Promise<CampaignApproval | null> {
+  assertCan(actor.role, 'campaigns.read');
+  if (!isUuid(id)) return null;
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const r = await db.query<{ by_user: string | null; by_label: string | null; at: Date; approval_requested_by: string | null }>(
+      `select coalesce(u.name, u.email::text) as by_user, k.key_prefix as by_label, c.approval_requested_at as at, c.approval_requested_by
+         from campaigns c
+         left join users u on u.id = c.approval_requested_by
+         left join api_keys k on k.id = c.approval_requested_key
+        where c.id = $1 and c.status = 'pending_approval'`,
+      [id],
+    );
+    const x = r.rows[0];
+    if (!x) return null;
+    let canDecide = true;
+    try {
+      await decideCheck(db, actor, x.approval_requested_by);
+    } catch {
+      canDecide = false;
+    }
+    return {
+      requestedBy: x.by_user ?? (x.by_label ? `API key ${x.by_label}` : null),
+      requestedAt: x.at,
+      requestedByMe: x.approval_requested_by === actor.userId,
+      canDecide,
+    };
+  });
+}
+
+export type CampaignTransition = 'unschedule' | 'withdraw' | 'pause' | 'resume' | 'cancel';
+type Transition = CampaignTransition;
+const TRANSITIONS: Record<Transition, { from: CampaignStatus[]; to: CampaignStatus; perm: 'campaigns.write' | 'campaigns.send' }> = {
+  unschedule: { from: ['scheduled'], to: 'draft', perm: 'campaigns.write' },
+  /** Take back a request for approval (back to draft). */
+  withdraw: { from: ['pending_approval'], to: 'draft', perm: 'campaigns.write' },
+  pause: { from: ['running'], to: 'paused', perm: 'campaigns.send' },
+  resume: { from: ['paused'], to: 'running', perm: 'campaigns.send' },
+  cancel: { from: ['pending_approval', 'scheduled', 'running', 'paused'], to: 'cancelled', perm: 'campaigns.send' },
+};
+
+const PAST: Record<Transition, string> = { unschedule: 'unscheduled', withdraw: 'approval_withdrawn', pause: 'paused', resume: 'resumed', cancel: 'cancelled' };
+const STATUS_WORDS: Partial<Record<CampaignStatus, string>> = { pending_approval: 'waiting', draft: 'draft' };
+
+/** Unschedule, withdraw, pause, resume or cancel (FR-CMP-004). Cancel stops every message not yet sent. */
+export async function changeCampaignState(pool: Pool, actor: Actor, id: string, action: Transition): Promise<CampaignStatus> {
+  assertCan(actor.role, TRANSITIONS[action].perm);
+  if (!isUuid(id)) throw new CampaignError('not_found', 'Campaign not found.');
+  return withWorkspace(pool, ctx(actor), (db) => changeCampaignStateIn(db, whoOf(actor), id, action));
+}
+
+/** The state change inside the caller's transaction (permission already checked). */
+export async function changeCampaignStateIn(db: Queryable, who: CampaignWho, id: string, action: Transition): Promise<CampaignStatus> {
+  const t = TRANSITIONS[action];
+  if (!isUuid(id)) throw new CampaignError('not_found', 'Campaign not found.');
+  const r = await db.query<{ status: CampaignStatus; name: string }>(`select status, name from campaigns where id = $1 for update`, [id]);
+  const c = r.rows[0];
+  if (!c) throw new CampaignError('not_found', 'Campaign not found.');
+  if (!t.from.includes(c.status))
+    throw new CampaignError('locked', `A ${STATUS_WORDS[c.status] ?? c.status} campaign cannot be ${PAST[action].replace('approval_withdrawn', 'withdrawn')}.`);
+  await db.query(
+    `update campaigns set status = $2, status_reason = null, approval_requested_by = null, approval_requested_key = null,
+            approval_requested_at = null, updated_at = now() where id = $1`,
+    [id, t.to],
+  );
+  let cancelled = 0;
+  if (action === 'cancel') {
+    // Messages already claimed by a batch ('sending') finish; nothing new is handed over.
+    const m = await db.query(
+      `update messages set status = 'cancelled', updated_at = now() where campaign_id = $1 and status = 'queued'`,
+      [id],
+    );
+    cancelled = m.rowCount ?? 0;
+    await db.query(
+      `update campaign_runs set status = 'cancelled', finished_at = now() where campaign_id = $1 and status in ('pending', 'snapshotting', 'sending')`,
+      [id],
+    );
+  }
+  await auditWho(db, who, `campaign.${PAST[action]}`, id, { name: c.name, ...(action === 'cancel' ? { messages_cancelled: cancelled } : {}) });
+  return t.to;
 }
 
 // ---------------------------------------------------------------------------

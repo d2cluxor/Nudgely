@@ -4,6 +4,7 @@ import {
   CirclePause,
   CircleX,
   Clock,
+  Hourglass,
   Send,
   TriangleAlert,
   type LucideIcon,
@@ -13,6 +14,11 @@ import type { CampaignStatus } from '@nudgely/core/campaigns';
 // Icon + word, never colour alone (doc 09 §6).
 const STYLES: Record<CampaignStatus, { label: string; icon: LucideIcon; className: string }> = {
   draft: { label: 'Draft', icon: CircleDashed, className: 'bg-surface-2 text-fg-muted' },
+  pending_approval: {
+    label: 'Waiting for approval',
+    icon: Hourglass,
+    className: 'bg-warning-bg text-warning',
+  },
   scheduled: { label: 'Scheduled', icon: Clock, className: 'bg-info-bg text-info' },
   running: { label: 'Sending', icon: Send, className: 'bg-info-bg text-info' },
   paused: { label: 'Paused', icon: CirclePause, className: 'bg-warning-bg text-warning' },

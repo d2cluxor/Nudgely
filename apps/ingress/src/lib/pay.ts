@@ -202,9 +202,11 @@ export async function handlePay(
     const info = await deps.lookup(token);
     if (!info) return NOT_FOUND();
     const q = new URL(request.url).searchParams;
-    // Back from Razorpay (its callback adds razorpay_* parameters): ask for an early check. What
-    // the parameters say is never trusted; the worker asks Razorpay's API.
-    const back = q.has('razorpay_payment_link_id') || q.has('razorpay_payment_id');
+    // Back from the gateway (Razorpay's callback adds razorpay_* parameters; Cashfree's return
+    // URL carries our `returned` flag): ask for an early check. What the parameters say is never
+    // trusted; the worker asks the gateway's API.
+    const back =
+      q.has('razorpay_payment_link_id') || q.has('razorpay_payment_id') || q.has('returned');
     if (back && info.status === 'open') await deps.requestCheck?.(token);
     return render(token, info, back || q.get('checking') === '1');
   } catch (err) {

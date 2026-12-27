@@ -147,7 +147,7 @@ export interface SegmentCounts {
   email: ChannelReach;
 }
 
-async function countWhere(db: Queryable, where: string, params: unknown[]): Promise<SegmentCounts> {
+export async function countWhere(db: Queryable, where: string, params: unknown[]): Promise<SegmentCounts> {
   const r = await db.query<Record<string, string>>(
     `with m as (select c.id, c.phone_e164, lower(c.email::text) as email from contacts c where ${BASE} and (${where})),
      sup as (

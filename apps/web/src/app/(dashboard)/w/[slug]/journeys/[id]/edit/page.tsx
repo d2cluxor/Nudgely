@@ -9,6 +9,7 @@ import {
   restoreJourneyVersionAction,
   saveJourneyDraftAction,
 } from '@/app/journey-editor-actions';
+import { uploadJourneyMediaAction } from '@/app/journey-media-actions';
 import { JourneyCanvas } from '@/components/journey-canvas';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
@@ -65,6 +66,14 @@ export default async function JourneyEditPage({
           emailTemplates: e.emailTemplates,
           smsTemplates: e.smsTemplates,
           triggers: e.triggers,
+          media: e.media.map((m) => ({
+            id: m.id,
+            kind: m.kind,
+            mime: m.mime,
+            filename: m.filename,
+          })),
+          mediaBase: `/w/${slug}/media`,
+          ...(e.canEdit ? { uploadMedia: uploadJourneyMediaAction.bind(null, slug) } : {}),
         }}
         canEdit={e.canEdit}
         canPublish={e.canPublish}

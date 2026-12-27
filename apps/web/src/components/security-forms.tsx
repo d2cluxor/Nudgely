@@ -18,6 +18,17 @@ const btnSecondary =
 const btnDanger =
   'inline-flex min-h-10 items-center rounded-md border border-danger px-3 text-sm font-medium text-danger hover:bg-danger-bg disabled:opacity-60';
 
+let saves = 0;
+const keys = new WeakMap<FormState, number>();
+/**
+ * A key that changes with each action result. React resets a form after its action runs, and a
+ * <select> does not pick up a new defaultValue, so forms with selects remount on each result.
+ */
+export function stateKey(state: FormState): number {
+  if (!keys.has(state)) keys.set(state, ++saves);
+  return keys.get(state)!;
+}
+
 export function Alerts({ state, ok }: { state: FormState; ok?: string }) {
   return (
     <>
@@ -321,7 +332,7 @@ export function IncidentForm({
     e ? (e[k] ?? '') : defaults[k];
   const checked = (k: 'personalData' | 'certInReportable') => (e ? e[k] === 'on' : defaults[k]);
   return (
-    <form action={formAction} className="space-y-4" data-testid={testId}>
+    <form key={stateKey(state)} action={formAction} className="space-y-4" data-testid={testId}>
       <Alerts state={state} ok="Saved." />
       <label className="block text-sm font-medium">
         Title

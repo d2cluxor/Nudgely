@@ -1,9 +1,11 @@
 import {
   ProviderError,
   type CreatePaymentLinkInput,
+  type CreateRefundInput,
   type GatewayKeys,
   type GatewayLink,
   type GatewayLinkStatus,
+  type GatewayRefund,
   type PaymentGatewayProvider,
 } from '@nudgely/core/ports';
 
@@ -38,7 +40,30 @@ function toLink(d: Json): GatewayLink {
   const status = STATUSES.find((s) => s === d.status) ?? 'created';
   if (!id || !/^https:\/\//.test(url))
     throw new ProviderError('unknown', true, 'razorpay_bad_response');
-  return { id, url, status, amountPaid: Number(d.amount_paid ?? 0) / 100 };
+  // `payments` lists the attempts on the link; a refund goes against the captured one.
+  const payments = Array.isArray(d.payments) ? (d.payments as Json[]) : [];
+  const captured = payments.find(
+    (p) => p.status === 'captured' && typeof p.payment_id === 'string',
+  );
+  return {
+    id,
+    url,
+    status,
+    amountPaid: Number(d.amount_paid ?? 0) / 100,
+    paymentRef: captured ? String(captured.payment_id) : null,
+  };
+}
+
+function toRefund(d: Json): GatewayRefund {
+  const id = typeof d.id === 'string' ? d.id : '';
+  if (!id) throw new ProviderError('unknown', true, 'razorpay_bad_response');
+  const st = String(d.status ?? '');
+  return {
+    id,
+    status: st === 'processed' ? 'processed' : st === 'failed' ? 'failed' : 'pending',
+    amount: Number(d.amount ?? 0) / 100,
+    providerStatus: st,
+  };
 }
 
 export class RazorpayProvider implements PaymentGatewayProvider {
@@ -53,7 +78,13 @@ export class RazorpayProvider implements PaymentGatewayProvider {
     this.#timeoutMs = opts.timeoutMs ?? 15_000;
   }
 
-  async #call(keys: GatewayKeys, method: 'GET' | 'POST', path: string, body?: Json) {
+  async #call(
+    keys: GatewayKeys,
+    method: 'GET' | 'POST',
+    path: string,
+    body?: Json,
+    extraHeaders: Record<string, string> = {},
+  ) {
     let res: Response;
     try {
       res = await this.#fetch(`${this.#base}/v1${path}`, {
@@ -62,6 +93,7 @@ export class RazorpayProvider implements PaymentGatewayProvider {
           authorization: `Basic ${Buffer.from(`${keys.keyId}:${keys.keySecret}`).toString('base64')}`,
           accept: 'application/json',
           ...(body ? { 'content-type': 'application/json' } : {}),
+          ...extraHeaders,
         },
         body: body ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(this.#timeoutMs),
@@ -142,6 +174,53 @@ export class RazorpayProvider implements PaymentGatewayProvider {
     if (!/^plink_[A-Za-z0-9]+$/.test(id))
       throw new ProviderError('bad_request', false, 'invalid_link_id');
     return toLink(await this.#call(keys, 'GET', `/payment_links/${id}`));
+  }
+
+  async cancelLink(keys: GatewayKeys, id: string): Promise<void> {
+    if (!/^plink_[A-Za-z0-9]+$/.test(id))
+      throw new ProviderError('bad_request', false, 'invalid_link_id');
+    await this.#call(keys, 'POST', `/payment_links/${id}/cancel`, {});
+  }
+
+  /**
+   * Refunds go against the payment. `X-Refund-Idempotency` carries our refund id, so a repeated
+   * request returns the first refund; `receipt` keeps our id on the refund too.
+   */
+  async createRefund(keys: GatewayKeys, input: CreateRefundInput): Promise<GatewayRefund> {
+    if (!/^pay_[A-Za-z0-9]+$/.test(input.paymentRef))
+      throw new ProviderError('bad_request', false, 'invalid_payment_id');
+    return toRefund(
+      await this.#call(
+        keys,
+        'POST',
+        `/payments/${input.paymentRef}/refund`,
+        {
+          amount: toPaise(input.amount),
+          speed: 'normal',
+          receipt: input.refundId.slice(0, 40),
+          notes: { source: 'nudgely', ...(input.note ? { reason: input.note.slice(0, 250) } : {}) },
+        },
+        { 'x-refund-idempotency': input.refundId },
+      ),
+    );
+  }
+
+  async fetchRefund(
+    keys: GatewayKeys,
+    input: { paymentRef: string; refundId: string; providerRefundId: string },
+  ): Promise<GatewayRefund> {
+    if (
+      !/^pay_[A-Za-z0-9]+$/.test(input.paymentRef) ||
+      !/^rfnd_[A-Za-z0-9]+$/.test(input.providerRefundId)
+    )
+      throw new ProviderError('bad_request', false, 'invalid_refund_id');
+    return toRefund(
+      await this.#call(
+        keys,
+        'GET',
+        `/payments/${input.paymentRef}/refunds/${input.providerRefundId}`,
+      ),
+    );
   }
 }
 

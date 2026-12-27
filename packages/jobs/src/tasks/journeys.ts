@@ -6,7 +6,16 @@ import {
   SandboxWhatsAppProvider,
   whatsAppProviderFor,
 } from '@nudgely/adapters';
-import { parseInteractive, toMetaInteractive } from '@nudgely/core';
+import {
+  hasSendMedia,
+  isMediaKind,
+  parseInteractive,
+  resolveSendMedia,
+  sessionMediaBody,
+  toMetaInteractive,
+  type OutgoingKind,
+} from '@nudgely/core';
+import { ProviderError } from '@nudgely/core/ports';
 import {
   advanceDueEnrollments,
   dispatchDomainEvents,
@@ -14,6 +23,7 @@ import {
   mediaForSend,
   mediaRefFrom,
   recordMessageStatus,
+  templateMediaForSend,
   workspacesWithJourneyWork,
   type JourneySender,
 } from '@nudgely/db';
@@ -45,11 +55,39 @@ export function journeySender(workspaceId: string, deps?: SendDeps): JourneySend
           return { ok: true, providerMessageId: r.providerMessageId, pricingCategory: 'service' };
         }
         const p = whatsAppProviderFor(provider);
+        // Brand files (journey steps, header files): uploaded once per number and reused.
+        const brandFile = (fileId: string) => {
+          if (!deps?.pool) throw new ProviderError('bad_request', false, 'media_missing');
+          return templateMediaForSend(
+            deps.pool,
+            workspaceId,
+            ctx.channelAccountId,
+            fileId,
+            async (file) => (await p.uploadMedia(ctx, file)).mediaId,
+          ).catch((err: unknown) => {
+            if (err instanceof ProviderError) throw err;
+            throw new ProviderError('bad_request', false, 'media_missing');
+          });
+        };
+        const step = journeyMedia(req.media);
+        if (step) {
+          // A journey "Send media" step: a brand file by Meta media id, or a public link.
+          const ref = step.id ? { id: await brandFile(step.id) } : { link: step.link! };
+          const r = await p.sendSessionMessage(ctx, {
+            to: req.to,
+            body: sessionMediaBody(step.kind, ref, {
+              caption: req.caption,
+              filename: step.filename,
+            }),
+            clientReference: req.messageId,
+          });
+          return { ok: true, providerMessageId: r.providerMessageId, pricingCategory: 'service' };
+        }
         const ref = mediaRefFrom(req.media);
         if (ref) {
-          // A photo or PDF from the inbox: upload the stored file, then send it by media id.
+          // A photo, video, sticker or PDF from the inbox: upload the stored file, then send it by media id.
           const file = deps?.pool ? await mediaForSend(deps.pool, workspaceId, ref.id) : null;
-          if (!file)
+          if (!file || file.kind === 'audio')
             return {
               ok: false,
               errorKind: 'bad_request',
@@ -57,25 +95,28 @@ export function journeySender(workspaceId: string, deps?: SendDeps): JourneySend
               retryable: false,
             };
           const { mediaId } = await p.uploadMedia(ctx, { bytes: file.bytes, mime: file.mime });
-          const caption = req.caption?.trim() ? { caption: req.caption.trim() } : {};
           const r = await p.sendSessionMessage(ctx, {
             to: req.to,
-            body:
-              file.kind === 'image'
-                ? { type: 'image', payload: { id: mediaId, ...caption } }
-                : {
-                    type: 'document',
-                    payload: { id: mediaId, filename: file.filename ?? 'document.pdf', ...caption },
-                  },
+            body: sessionMediaBody(
+              file.kind,
+              { id: mediaId },
+              { caption: req.caption, filename: file.filename ?? 'document.pdf' },
+            ),
             clientReference: req.messageId,
           });
           return { ok: true, providerMessageId: r.providerMessageId, pricingCategory: 'service' };
         }
         const interactive = parseInteractive(req.interactive);
+        let payload = interactive ? toMetaInteractive(interactive) : null;
+        // Buttons with a photo or video above them: swap the stored file for a Meta media id.
+        if (payload && hasSendMedia([payload]))
+          payload = (
+            (await resolveSendMedia([payload], brandFile)) as Record<string, unknown>[]
+          )[0]!;
         const r = await p.sendSessionMessage(ctx, {
           to: req.to,
-          body: interactive
-            ? { type: 'interactive', payload: toMetaInteractive(interactive) }
+          body: payload
+            ? { type: 'interactive', payload }
             : { type: 'text', payload: { body: req.text } },
           clientReference: req.messageId,
         });
@@ -85,6 +126,20 @@ export function journeySender(workspaceId: string, deps?: SendDeps): JourneySend
       }
     },
   };
+}
+
+/** A journey step's file (`library: true`): a brand file id, or an https link. */
+function journeyMedia(
+  raw: unknown,
+): { kind: OutgoingKind; id?: string; link?: string; filename: string | null } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const m = raw as Record<string, unknown>;
+  if (m.library !== true || !isMediaKind(m.kind) || m.kind === 'audio') return null;
+  const filename = typeof m.filename === 'string' ? m.filename : null;
+  if (typeof m.id === 'string' && m.id) return { kind: m.kind, id: m.id, filename };
+  if (typeof m.link === 'string' && /^https:\/\/\S+$/.test(m.link))
+    return { kind: m.kind, link: m.link, filename };
+  return null;
 }
 
 /**

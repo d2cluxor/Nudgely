@@ -6,6 +6,7 @@ import { verifyShopifyQueryHmac } from '@nudgely/crypto';
 import { listMyWorkspaces } from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { requireUser } from '@/lib/session';
+import { readShopLink } from '@/lib/shopify-embedded';
 
 export const metadata: Metadata = { title: 'Connect Shopify' };
 export const dynamic = 'force-dynamic';
@@ -13,7 +14,8 @@ export const dynamic = 'force-dynamic';
 /**
  * App URL in the Shopify app config: a merchant installing from the Shopify App Store or opening
  * the app from Shopify admin lands here with ?shop=…&hmac=…. We check Shopify's signature, ask
- * them to sign in, then pick the workspace (brand) to connect.
+ * them to sign in, then pick the workspace (brand) to connect. The embedded app (/shopify/app)
+ * links here with its own short-lived signed `link` instead of Shopify's signature.
  */
 export default async function ShopifyEntryPage({
   searchParams,
@@ -26,9 +28,10 @@ export default async function ShopifyEntryPage({
   const shop = params.get('shop') ?? '';
   const signed =
     isShopDomain(shop) &&
-    (verifyShopifyQueryHmac(params, process.env.SHOPIFY_API_SECRET ?? '', {
-      maxAgeSeconds: 3600,
-    }) ||
+    (readShopLink(params.get('link'), shop) ||
+      verifyShopifyQueryHmac(params, process.env.SHOPIFY_API_SECRET ?? '', {
+        maxAgeSeconds: 3600,
+      }) ||
       verifyShopifyQueryHmac(params, process.env.SHOPIFY_API_SECRET_PREVIOUS ?? '', {
         maxAgeSeconds: 3600,
       }));

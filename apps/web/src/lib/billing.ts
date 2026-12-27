@@ -2,7 +2,7 @@ import { platformBillingFromEnv } from '@nudgely/adapters';
 import type { CheckoutDeps } from '@nudgely/db';
 import { appBaseUrl } from './shopify';
 
-/** Nudgely's own payment settings (Razorpay keys or the test page) and the invoice seller. */
+/** Nudgely's own payment settings (Cashfree or Razorpay keys, or the test page) and the invoice seller. */
 export function platformBilling() {
   return platformBillingFromEnv();
 }

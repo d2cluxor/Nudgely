@@ -24,6 +24,7 @@ export const SHOPIFY_TOPICS = [
   'fulfillments/create',
   'fulfillments/update',
   'app/uninstalled',
+  'app_subscriptions/update',
   'customers/data_request',
   'customers/redact',
   'shop/redact',
@@ -38,6 +39,7 @@ export type ShopifyKind =
   | 'product_delete'
   | 'fulfillment'
   | 'app_uninstalled'
+  | 'app_subscription'
   | 'customers_data_request'
   | 'customers_redact'
   | 'shop_redact';
@@ -62,6 +64,8 @@ export function shopifyTopicKind(topic: string): ShopifyKind | null {
       return 'fulfillment';
     case 'app/uninstalled':
       return 'app_uninstalled';
+    case 'app_subscriptions/update':
+      return 'app_subscription';
     case 'customers/data_request':
       return 'customers_data_request';
     case 'customers/redact':

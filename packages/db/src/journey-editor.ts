@@ -29,6 +29,7 @@ import {
 } from './journeys';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 import { smsTemplateOptions } from './sms';
+import { listBrandMedia, type BrandMedia } from './media';
 
 /**
  * The visual journey editor (BUILD-PLAN B11, doc 03 F-10). Edits are kept as a draft on the
@@ -81,6 +82,8 @@ export interface JourneyEditorData {
   templates: TemplateOption[];
   emailTemplates: Array<{ id: string; name: string; purpose: string }>;
   smsTemplates: Array<{ id: string; name: string; purpose: string; ready: boolean }>;
+  /** The brand's files that "Send media", buttons and template headers can use. */
+  media: BrandMedia[];
   triggers: Array<{ value: string; label: string }>;
   canEdit: boolean;
   canPublish: boolean;
@@ -180,6 +183,7 @@ export async function getJourneyEditor(
       templates: await templateOptions(db),
       emailTemplates: emails.rows,
       smsTemplates: await smsTemplateOptions(db),
+      media: await listBrandMedia(db),
       triggers: EDITOR_TRIGGERS.map((value) => ({ value, label: TRIGGER_LABELS[value] ?? value })),
       canEdit: can(actor.role, 'journeys.write'),
       canPublish: can(actor.role, 'journeys.publish'),

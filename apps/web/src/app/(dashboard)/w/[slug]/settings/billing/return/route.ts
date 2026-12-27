@@ -8,8 +8,9 @@ import { requireMembership } from '@/lib/session';
 export const dynamic = 'force-dynamic';
 
 /**
- * Razorpay sends the merchant back here after paying. Nothing in the URL is trusted: we ask
- * Razorpay's API whether the link is paid. The worker checks again every 5 minutes.
+ * The gateway (Cashfree or Razorpay) sends the merchant back here after paying. Nothing in the
+ * URL is trusted: we ask the gateway's API whether the link is paid. The worker checks again
+ * every 5 minutes.
  */
 export async function GET(req: NextRequest, { params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;

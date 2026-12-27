@@ -1,7 +1,20 @@
 import 'server-only';
 import { randomBytes } from 'node:crypto';
 import { ApiError, pageLimit } from '@nudgely/core';
+import { whatsAppProviderFor } from '@nudgely/adapters';
 import {
+  apiAnalyticsSummary,
+  apiCampaignAnalytics,
+  apiCancelCampaign,
+  apiCreateCampaign,
+  apiCreateJourney,
+  apiCreateSegment,
+  apiCreateTemplate,
+  apiGetCampaign,
+  apiScheduleCampaign,
+  apiSegmentCount,
+  apiSetJourneyStatus,
+  apiSubmitTemplate,
   apiContactConsents,
   apiCreateProductAlert,
   apiGetContact,
@@ -32,6 +45,7 @@ import {
 import { clientIp } from '@/lib/client-ip';
 import { appPool } from '@/lib/db';
 import { apiKeyPepper, identityHasher } from '@/lib/keys';
+import { accountContext } from '@/lib/whatsapp';
 
 /** The public REST API v1 (BUILD-PLAN B5, doc 06): auth, rate limit, idempotency, routing. */
 type Ctx = { p: ApiPrincipal; rid: string; q: URLSearchParams; body: unknown };
@@ -134,6 +148,28 @@ const ROUTES: Array<{ method: string; path: string; handler: Handler }> = [
   },
   {
     method: 'POST',
+    path: '/templates',
+    handler: async (c) => apiCreateTemplate(appPool(), c.p, c.rid, c.body),
+  },
+  {
+    method: 'POST',
+    path: '/templates/:id/submit',
+    handler: async (c, [id]) =>
+      apiSubmitTemplate(
+        appPool(),
+        c.p,
+        c.rid,
+        id!,
+        c.body,
+        (account) => async (input) =>
+          whatsAppProviderFor(account.provider).submitTemplate(
+            await accountContext(c.p.workspaceId, account),
+            input,
+          ),
+      ),
+  },
+  {
+    method: 'POST',
     path: '/events',
     handler: async (c) => ({
       status: 202,
@@ -177,6 +213,26 @@ const ROUTES: Array<{ method: string; path: string; handler: Handler }> = [
     ),
   },
   {
+    method: 'POST',
+    path: '/campaigns',
+    handler: async (c) => apiCreateCampaign(appPool(), c.p, c.rid, c.body),
+  },
+  {
+    method: 'GET',
+    path: '/campaigns/:id',
+    handler: async (c, [id]) => ({ body: await apiGetCampaign(appPool(), c.p, c.rid, id!) }),
+  },
+  {
+    method: 'POST',
+    path: '/campaigns/:id/schedule',
+    handler: async (c, [id]) => apiScheduleCampaign(appPool(), c.p, c.rid, id!, c.body),
+  },
+  {
+    method: 'POST',
+    path: '/campaigns/:id/cancel',
+    handler: async (c, [id]) => apiCancelCampaign(appPool(), c.p, c.rid, id!),
+  },
+  {
     method: 'GET',
     path: '/segments',
     handler: list((c, limit) =>
@@ -184,11 +240,51 @@ const ROUTES: Array<{ method: string; path: string; handler: Handler }> = [
     ),
   },
   {
+    method: 'POST',
+    path: '/segments',
+    handler: async (c) => apiCreateSegment(appPool(), c.p, c.rid, c.body),
+  },
+  {
+    method: 'GET',
+    path: '/segments/:id/count',
+    handler: async (c, [id]) => ({ body: await apiSegmentCount(appPool(), c.p, c.rid, id!) }),
+  },
+  {
     method: 'GET',
     path: '/journeys',
     handler: list((c, limit) =>
       apiListJourneys(appPool(), c.p, c.rid, { limit, cursor: c.q.get('cursor') }),
     ),
+  },
+  {
+    method: 'POST',
+    path: '/journeys',
+    handler: async (c) => apiCreateJourney(appPool(), c.p, c.rid, c.body),
+  },
+  {
+    method: 'POST',
+    path: '/journeys/:id/activate',
+    handler: async (c, [id]) => apiSetJourneyStatus(appPool(), c.p, c.rid, id!, 'active'),
+  },
+  {
+    method: 'POST',
+    path: '/journeys/:id/pause',
+    handler: async (c, [id]) => apiSetJourneyStatus(appPool(), c.p, c.rid, id!, 'paused'),
+  },
+  {
+    method: 'GET',
+    path: '/analytics/summary',
+    handler: async (c) => ({
+      body: await apiAnalyticsSummary(appPool(), c.p, c.rid, {
+        from: c.q.get('from'),
+        to: c.q.get('to'),
+      }),
+    }),
+  },
+  {
+    method: 'GET',
+    path: '/analytics/campaigns/:id',
+    handler: async (c, [id]) => ({ body: await apiCampaignAnalytics(appPool(), c.p, c.rid, id!) }),
   },
 ];
 
@@ -279,13 +375,14 @@ export async function handleApi(req: Request, pathParts: string[]): Promise<Resp
     let raw = '';
     let body: unknown = undefined;
     if (req.method === 'POST' || req.method === 'PATCH') {
-      if (!(req.headers.get('content-type') ?? '').includes('application/json'))
+      raw = await req.text();
+      // An empty body (e.g. POST /campaigns/{id}/cancel) needs no Content-Type.
+      if (raw && !(req.headers.get('content-type') ?? '').includes('application/json'))
         throw new ApiError(
           'invalid_request',
           'unsupported_media_type',
           'Send the body as JSON with “Content-Type: application/json”.',
         );
-      raw = await req.text();
       if (raw.length > MAX_BODY)
         throw new ApiError('invalid_request', 'body_too_large', 'The body is larger than 1 MB.');
       try {

@@ -14,14 +14,26 @@ export type MediaKind = (typeof MEDIA_KINDS)[number];
 export const MAX_MEDIA_BYTES = 16 * 1024 * 1024;
 
 /** What a team member may send from the inbox, by MIME type, with WhatsApp's size limits. */
-export const OUTGOING_MEDIA: Record<
-  string,
-  { kind: 'image' | 'document'; maxBytes: number; ext: string }
-> = {
-  'image/jpeg': { kind: 'image', maxBytes: 5 * 1024 * 1024, ext: 'jpg' },
-  'image/png': { kind: 'image', maxBytes: 5 * 1024 * 1024, ext: 'png' },
-  'application/pdf': { kind: 'document', maxBytes: MAX_MEDIA_BYTES, ext: 'pdf' },
-};
+export const OUTGOING_MEDIA: Record<string, { kind: OutgoingKind; maxBytes: number; ext: string }> =
+  {
+    'image/jpeg': { kind: 'image', maxBytes: 5 * 1024 * 1024, ext: 'jpg' },
+    'image/png': { kind: 'image', maxBytes: 5 * 1024 * 1024, ext: 'png' },
+    'application/pdf': { kind: 'document', maxBytes: MAX_MEDIA_BYTES, ext: 'pdf' },
+    'video/mp4': { kind: 'video', maxBytes: MAX_MEDIA_BYTES, ext: 'mp4' },
+    'video/3gpp': { kind: 'video', maxBytes: MAX_MEDIA_BYTES, ext: '3gp' },
+    'image/webp': { kind: 'sticker', maxBytes: 500 * 1024, ext: 'webp' },
+  };
+export type OutgoingKind = 'image' | 'document' | 'video' | 'sticker';
+
+/**
+ * WhatsApp stickers [EXT-VERIFY]: WebP, exactly 512×512, up to 100 KB (static) or 500 KB
+ * (animated).
+ */
+export const STICKER_RULES = {
+  size: 512,
+  staticBytes: 100 * 1024,
+  animatedBytes: 500 * 1024,
+} as const;
 
 /** Types the browser may show inline (everything else downloads as an attachment). */
 const INLINE = new Set([
@@ -82,12 +94,128 @@ export function sniffMime(bytes: Uint8Array): string | null {
     b[4] === 0x2d
   )
     return 'application/pdf';
+  if (isWebp(b)) return 'image/webp';
+  if (isMp4(b)) return is3gp(b) ? 'video/3gpp' : 'video/mp4';
+  return null;
+}
+
+const ascii = (b: Uint8Array, at: number, len: number) =>
+  at + len <= b.length ? String.fromCharCode(...b.subarray(at, at + len)) : '';
+
+/** WebP: "RIFF" <size> "WEBP". */
+function isWebp(b: Uint8Array): boolean {
+  return ascii(b, 0, 4) === 'RIFF' && ascii(b, 8, 4) === 'WEBP';
+}
+
+/** 3GPP/3GPP2 files are ISO media files whose major brand starts "3g". */
+function is3gp(b: Uint8Array): boolean {
+  return ascii(b, 8, 2) === '3g';
+}
+
+/**
+ * Width, height and whether a WebP is animated, from its first chunk (VP8 lossy, VP8L
+ * lossless, or VP8X extended). Null when the file is not a WebP we can read.
+ */
+export function webpInfo(
+  b: Uint8Array,
+): { width: number; height: number; animated: boolean } | null {
+  if (!isWebp(b) || b.length < 30) return null;
+  const chunk = ascii(b, 12, 4);
+  const u16 = (at: number) => b[at]! | (b[at + 1]! << 8);
+  const u24 = (at: number) => b[at]! | (b[at + 1]! << 8) | (b[at + 2]! << 16);
+  if (chunk === 'VP8 ') {
+    // Frame tag (3 bytes), then the start code 9d 01 2a, then 14-bit width and height.
+    if (b[23] !== 0x9d || b[24] !== 0x01 || b[25] !== 0x2a) return null;
+    return { width: u16(26) & 0x3fff, height: u16(28) & 0x3fff, animated: false };
+  }
+  if (chunk === 'VP8L') {
+    if (b[20] !== 0x2f) return null;
+    const bits = (b[21]! | (b[22]! << 8) | (b[23]! << 16) | (b[24]! << 24)) >>> 0;
+    return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1, animated: false };
+  }
+  if (chunk === 'VP8X') {
+    return { width: u24(24) + 1, height: u24(27) + 1, animated: (b[20]! & 0x02) !== 0 };
+  }
+  return null;
+}
+
+/**
+ * The sample entry codes of an MP4/3GP file's tracks ("avc1", "mp4a", ...), read from every
+ * "stsd" box. A rough reading, but enough to refuse HEVC or AV1 video WhatsApp will not play.
+ */
+export function mp4Codecs(b: Uint8Array): string[] {
+  const out = new Set<string>();
+  // "stsd" = 73 74 73 64; the first entry's code sits 16 bytes after the box type.
+  for (let i = 4; i + 20 <= b.length; i++) {
+    if (b[i] !== 0x73 || b[i + 1] !== 0x74 || b[i + 2] !== 0x73 || b[i + 3] !== 0x64) continue;
+    const code = ascii(b, i + 16, 4);
+    if (/^[a-zA-Z0-9 .-]{4}$/.test(code)) out.add(code);
+    if (out.size > 8) break;
+  }
+  return [...out];
+}
+
+const VIDEO_OK = new Set(['avc1', 'avc3']);
+const VIDEO_CODES = new Set([
+  'avc1',
+  'avc3',
+  'hvc1',
+  'hev1',
+  'av01',
+  'vp08',
+  'vp09',
+  'mp4v',
+  's263',
+  'h263',
+]);
+const AUDIO_OK = new Set(['mp4a']);
+const AUDIO_CODES = new Set([
+  'mp4a',
+  'ac-3',
+  'ec-3',
+  'Opus',
+  'fLaC',
+  'samr',
+  'sawb',
+  '.mp3',
+  'alac',
+]);
+
+/** Problems with a video for WhatsApp (H.264 video, AAC audio), or null when it is fine. */
+export function videoProblem(b: Uint8Array): string | null {
+  const codes = mp4Codecs(b);
+  const video = codes.filter((c) => VIDEO_CODES.has(c));
+  const audio = codes.filter((c) => AUDIO_CODES.has(c));
+  if (!video.length)
+    return 'We could not find a video track in that file. Send an MP4 with H.264 video.';
+  if (!video.some((c) => VIDEO_OK.has(c)))
+    return 'WhatsApp plays H.264 video only. Export the video as MP4 (H.264) and try again.';
+  if (audio.length && !audio.some((c) => AUDIO_OK.has(c)))
+    return 'WhatsApp plays AAC sound only. Export the video with AAC audio and try again.';
+  return null;
+}
+
+/** Problems with a sticker (WebP, 512×512, size by static or animated), or null. */
+export function stickerProblem(b: Uint8Array): string | null {
+  const info = webpInfo(b);
+  if (!info) return 'That sticker could not be read. Use a WebP file.';
+  if (info.width !== STICKER_RULES.size || info.height !== STICKER_RULES.size)
+    return `Stickers must be exactly ${STICKER_RULES.size}×${STICKER_RULES.size} pixels (this one is ${info.width}×${info.height}).`;
+  const max = info.animated ? STICKER_RULES.animatedBytes : STICKER_RULES.staticBytes;
+  if (b.length > max)
+    return `That sticker is too big. WhatsApp allows ${max / 1024} KB for ${info.animated ? 'animated' : 'still'} stickers.`;
   return null;
 }
 
 export type OutgoingCheck =
-  | { ok: true; mime: string; kind: 'image' | 'document'; filename: string }
-  | { ok: false; error: string };
+  { ok: true; mime: string; kind: OutgoingKind; filename: string } | { ok: false; error: string };
+
+const KIND_NOUN: Record<OutgoingKind, string> = {
+  image: 'photos',
+  document: 'PDFs',
+  video: 'videos',
+  sticker: 'stickers',
+};
 
 /** Checks a file a team member wants to send: type by its bytes, and WhatsApp's size limit. */
 export function checkOutgoingMedia(file: {
@@ -97,15 +225,43 @@ export function checkOutgoingMedia(file: {
   if (!file.bytes.length) return { ok: false, error: 'Choose a file to send.' };
   const mime = sniffMime(file.bytes);
   const spec = mime ? OUTGOING_MEDIA[mime] : undefined;
-  if (!mime || !spec) return { ok: false, error: 'Send a JPG or PNG photo, or a PDF.' };
-  if (file.bytes.length > spec.maxBytes)
+  if (!mime || !spec)
+    return { ok: false, error: 'Send a JPG or PNG photo, an MP4 video, a WebP sticker or a PDF.' };
+  if (spec.kind === 'sticker') {
+    const problem = stickerProblem(file.bytes);
+    if (problem) return { ok: false, error: problem };
+  } else if (file.bytes.length > spec.maxBytes)
     return {
       ok: false,
-      error: `That file is too big. WhatsApp allows ${Math.round(spec.maxBytes / 1024 / 1024)} MB for ${spec.kind === 'image' ? 'photos' : 'PDFs'}.`,
+      error: `That file is too big. WhatsApp allows ${Math.round(spec.maxBytes / 1024 / 1024)} MB for ${KIND_NOUN[spec.kind]}.`,
     };
-  const base = safeFilename(file.name, `file.${spec.ext}`);
+  if (spec.kind === 'video') {
+    const problem = videoProblem(file.bytes);
+    if (problem) return { ok: false, error: problem };
+  }
+  const stem = spec.kind === 'video' || spec.kind === 'sticker' ? spec.kind : 'file';
+  const base = safeFilename(file.name, `${stem}.${spec.ext}`);
   const filename = base.toLowerCase().endsWith(`.${spec.ext}`) ? base : `${base}.${spec.ext}`;
   return { ok: true, mime, kind: spec.kind, filename };
+}
+
+/**
+ * A Meta session message for a file: `{ type, payload }` for sendSessionMessage. `ref` is a
+ * Meta media id or a public https link. Stickers take no caption; documents keep a file name.
+ */
+export function sessionMediaBody(
+  kind: OutgoingKind,
+  ref: { id: string } | { link: string },
+  opts: { caption?: string | null; filename?: string | null } = {},
+): { type: OutgoingKind; payload: Record<string, unknown> } {
+  const caption = opts.caption?.trim() ? { caption: opts.caption.trim().slice(0, 1024) } : {};
+  if (kind === 'sticker') return { type: 'sticker', payload: { ...ref } };
+  if (kind === 'document')
+    return {
+      type: 'document',
+      payload: { ...ref, filename: opts.filename ?? 'document.pdf', ...caption },
+    };
+  return { type: kind, payload: { ...ref, ...caption } };
 }
 
 /** Header and carousel files for templates, as WhatsApp accepts them [EXT-VERIFY]. */

@@ -68,7 +68,7 @@ export async function saveBillingProfileAction(
   return { ok: true };
 }
 
-/** Plan purchase or wallet top-up: sends the browser to Razorpay (or the test page). */
+/** Plan purchase or wallet top-up: sends the browser to Cashfree or Razorpay (or the test page). */
 export async function checkoutAction(
   slug: string,
   _prev: FormState,
@@ -133,7 +133,7 @@ export async function cancelPlanAction(
   return { ok: true };
 }
 
-/** The test payment page's "Pay" button (servers without Nudgely's Razorpay keys). */
+/** The test payment page's "Pay" button (servers without Nudgely's gateway keys). */
 export async function paySandboxAction(slug: string, paymentId: string): Promise<FormState> {
   if (platformBilling().mode !== 'sandbox')
     return { error: 'Test payments are off on this server.' };

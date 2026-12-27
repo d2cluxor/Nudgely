@@ -2,8 +2,10 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { can } from '@nudgely/core';
-import { getSendingRules } from '@nudgely/db';
+import { getApprovalSettings, getSendingRules } from '@nudgely/db';
+import { saveApprovalSettingsAction } from '@/app/campaign-actions';
 import { saveSendingRulesAction } from '@/app/sending-rules-actions';
+import { ApprovalSettingsForm } from '@/components/campaign-approval';
 import { SendingRulesForm } from '@/components/sending-rules-form';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
@@ -23,11 +25,11 @@ export default async function SendingRulesPage({ params }: { params: Promise<{ s
   const { slug } = await params;
   const { user, membership } = await requireMembership(slug);
   if (!can(membership.role, 'workspace.settings.read')) notFound();
-  const s = await getSendingRules(appPool(), {
-    workspaceId: membership.workspaceId,
-    userId: user.id,
-    role: membership.role,
-  });
+  const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
+  const [s, approval] = await Promise.all([
+    getSendingRules(appPool(), actor),
+    getApprovalSettings(appPool(), actor),
+  ]);
   const canEdit = can(membership.role, 'workspace.settings.edit');
   const held = s.heldBack;
   return (
@@ -54,6 +56,23 @@ export default async function SendingRulesPage({ params }: { params: Promise<{ s
           <SendingRulesForm
             action={saveSendingRulesAction.bind(null, slug)}
             current={{ quiet: s.quiet, dailyCap: s.dailyCap, weeklyCap: s.weeklyCap }}
+            canEdit={canEdit}
+          />
+        </section>
+        <section
+          aria-labelledby="approval-title"
+          className="rounded-lg border border-border bg-surface p-5"
+        >
+          <h2 id="approval-title" className="font-semibold">
+            Campaign approval
+          </h2>
+          <p className="mb-4 text-sm text-fg-muted">
+            Have an owner or admin check campaigns before they go out. Requests, approvals and
+            rejections are in the audit log.
+          </p>
+          <ApprovalSettingsForm
+            action={saveApprovalSettingsAction.bind(null, slug)}
+            current={approval}
             canEdit={canEdit}
           />
         </section>

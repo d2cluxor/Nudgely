@@ -4,12 +4,16 @@ import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { AB_METRIC_LABELS, DRIP_RULE_LABELS, can, failureInfo, skipInfo } from '@nudgely/core';
 import {
+  APPROVAL_NOTE_MAX,
   FOLLOW_UP_LABELS,
   FOLLOW_UP_RULES,
+  campaignApproval,
   campaignOptions,
   campaignResults,
   followUpCounts,
+  getApprovalSettings,
   getCampaign,
+  needsApproval,
   reviewCampaign,
   type CampaignDetail,
   type CampaignResults,
@@ -17,14 +21,17 @@ import {
   type RunProgress,
 } from '@nudgely/db';
 import {
+  approveCampaignAction,
   campaignStateAction,
   chooseAbWinnerAction,
   deleteCampaignAction,
   duplicateCampaignAction,
   followUpCampaignAction,
+  rejectCampaignAction,
   saveCampaignAction,
   scheduleCampaignAction,
 } from '@/app/campaign-actions';
+import { ApprovalDecision } from '@/components/campaign-approval';
 import { AutoRefresh, CampaignEditor, ScheduleForm } from '@/components/campaign-forms';
 import { CampaignStatusBadge } from '@/components/campaign-status';
 import { ActionButton } from '@/components/forms';
@@ -57,17 +64,22 @@ export default async function CampaignPage({
   const canWrite = can(membership.role, 'campaigns.write');
   const canSend = can(membership.role, 'campaigns.send');
   const isDraft = c.status === 'draft';
+  const waiting = c.status === 'pending_approval';
   const sentOnce = c.status === 'running' || c.status === 'completed';
-  const [review, options, results, followUps] = await Promise.all([
-    isDraft || c.status === 'scheduled'
+  const [review, options, results, followUps, approvalRule, approval] = await Promise.all([
+    isDraft || waiting || c.status === 'scheduled'
       ? reviewCampaign(appPool(), actor, id)
       : Promise.resolve(null),
     isDraft && canWrite ? campaignOptions(appPool(), actor) : Promise.resolve(null),
     c.run ? campaignResults(appPool(), actor, id) : Promise.resolve(null),
     sentOnce ? followUpCounts(appPool(), actor, id) : Promise.resolve(null),
+    isDraft ? getApprovalSettings(appPool(), actor) : Promise.resolve(null),
+    waiting ? campaignApproval(appPool(), actor, id) : Promise.resolve(null),
   ]);
+  const asksApproval =
+    !!review && !!approvalRule && needsApproval(approvalRule, membership.role, review.sendable);
   const live = c.status === 'running' || c.status === 'scheduled';
-  const state = (a: 'unschedule' | 'pause' | 'resume' | 'cancel') =>
+  const state = (a: 'unschedule' | 'withdraw' | 'pause' | 'resume' | 'cancel') =>
     campaignStateAction.bind(null, slug, c.id, a);
 
   return (
@@ -93,6 +105,50 @@ export default async function CampaignPage({
           <p role="alert" className="rounded-md bg-warning-bg p-3 text-sm text-warning">
             {c.statusReason}
           </p>
+        ) : null}
+
+        {waiting ? (
+          <section
+            aria-labelledby="approval-title"
+            className="space-y-3 rounded-lg border border-warning bg-surface p-5"
+            data-testid="approval-panel"
+          >
+            <h2 id="approval-title" className="font-semibold">
+              Waiting for approval
+            </h2>
+            <p className="text-sm">
+              {approval?.requestedBy ? `${approval.requestedBy} asked` : 'Asked'}
+              {approval ? ` on ${timeFmt.format(approval.requestedAt)}` : ''} to send this to about{' '}
+              {num(review?.sendable ?? c.estimatedAudience ?? 0)} people
+              {c.scheduledAt ? `, at ${timeFmt.format(c.scheduledAt)}` : ', straight away'}. It is
+              checked again when approved.
+            </p>
+            {review?.problems.length ? (
+              <div role="alert" className="rounded-md bg-danger-bg p-3 text-sm text-danger">
+                <p className="font-medium">It cannot be sent right now:</p>
+                <ul className="mt-1 list-disc pl-5">
+                  {review.problems.map((p) => (
+                    <li key={p}>{p}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {approval?.canDecide && review ? (
+              <ApprovalDecision
+                approve={approveCampaignAction.bind(null, slug, c.id)}
+                reject={rejectCampaignAction.bind(null, slug, c.id)}
+                sendable={review.sendable}
+                largeSend={review.largeSend}
+                noteMax={APPROVAL_NOTE_MAX}
+              />
+            ) : (
+              <p className="text-sm text-fg-muted">
+                {approval?.requestedByMe
+                  ? 'An owner or admin has been asked to approve it. To change it, edit it: that takes it back to draft.'
+                  : 'An owner or admin can approve or reject it.'}
+              </p>
+            )}
+          </section>
         ) : null}
 
         {isDraft && options ? (
@@ -144,14 +200,28 @@ export default async function CampaignPage({
             {review ? (
               <ReviewPanel review={review}>
                 {canSend && review.problems.length === 0 ? (
-                  <ScheduleForm
-                    action={scheduleCampaignAction.bind(null, slug, c.id)}
-                    sendable={review.sendable}
-                    largeSend={review.largeSend}
-                    label={
-                      c.recurrence ? 'Start repeating' : c.scheduledAt ? 'Schedule' : 'Send now'
-                    }
-                  />
+                  <>
+                    {asksApproval ? (
+                      <p className="text-sm text-fg-muted" data-testid="approval-needed">
+                        An owner or admin must approve this campaign before it goes out. They get a
+                        notification.
+                      </p>
+                    ) : null}
+                    <ScheduleForm
+                      action={scheduleCampaignAction.bind(null, slug, c.id)}
+                      sendable={review.sendable}
+                      largeSend={review.largeSend}
+                      label={
+                        asksApproval
+                          ? 'Ask for approval'
+                          : c.recurrence
+                            ? 'Start repeating'
+                            : c.scheduledAt
+                              ? 'Schedule'
+                              : 'Send now'
+                      }
+                    />
+                  </>
                 ) : !canSend ? (
                   <p className="text-sm text-fg-muted">
                     Ask an owner, admin or marketer to send it.
@@ -286,6 +356,9 @@ export default async function CampaignPage({
         <div className="flex flex-wrap gap-2">
           {canSend && c.status === 'scheduled' ? (
             <ActionButton action={state('unschedule')} label="Unschedule (back to draft)" />
+          ) : null}
+          {canWrite && waiting ? (
+            <ActionButton action={state('withdraw')} label="Back to draft to edit" />
           ) : null}
           {canSend && c.status === 'running' ? (
             <ActionButton action={state('pause')} label="Pause" />

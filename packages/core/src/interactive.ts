@@ -4,6 +4,7 @@
  * [EXT-VERIFY limits against Meta's interactive message reference before go-live].
  */
 import { formatPaise } from './billing';
+import { MEDIA_REF_PREFIX } from './templates';
 import {
   orderDetailsInteractive,
   orderStatusInteractive,
@@ -40,8 +41,27 @@ export interface ListSection {
   rows: ListRow[];
 }
 
+/**
+ * A photo, video or PDF above reply buttons. `fileId` is one of the brand's stored files (sent
+ * as a "nudgely-media:" placeholder the worker swaps for a Meta media id); `link` a public https
+ * address; `mediaId` an id Meta already gave us.
+ */
+export interface InteractiveHeaderMedia {
+  kind: 'image' | 'video' | 'document';
+  fileId?: string;
+  link?: string;
+  mediaId?: string;
+}
+
 export type InteractiveMessage =
-  | { kind: 'buttons'; body: string; header?: string; footer?: string; buttons: ReplyButton[] }
+  | {
+      kind: 'buttons';
+      body: string;
+      header?: string;
+      footer?: string;
+      buttons: ReplyButton[];
+      headerMedia?: InteractiveHeaderMedia;
+    }
   | {
       kind: 'list';
       body: string;
@@ -190,6 +210,17 @@ export function validateInteractive(m: InteractiveMessage): string[] {
     ids.add(id);
   };
   if (m.kind === 'buttons') {
+    const hm = m.headerMedia;
+    if (
+      hm &&
+      (!['image', 'video', 'document'].includes(hm.kind) ||
+        !(
+          hm.mediaId ||
+          (hm.fileId && /^[0-9a-f-]{36}$/i.test(hm.fileId)) ||
+          (hm.link && /^https:\/\/\S+$/.test(hm.link))
+        ))
+    )
+      errs.push('The picture or video above the buttons is missing.');
     if (m.buttons.length < 1 || m.buttons.length > L.maxButtons)
       errs.push(`Use 1 to ${L.maxButtons} buttons.`);
     const titles = new Set<string>();
@@ -346,10 +377,19 @@ export function toMetaInteractive(m: InteractiveMessage): Record<string, unknown
         },
       },
     };
-  if (m.kind === 'buttons')
+  if (m.kind === 'buttons') {
+    const hm = m.headerMedia;
+    const ref = hm
+      ? hm.mediaId
+        ? { id: hm.mediaId }
+        : hm.fileId
+          ? { id: `${MEDIA_REF_PREFIX}${hm.fileId}` }
+          : { link: hm.link ?? '' }
+      : null;
     return {
       type: 'button',
       ...common,
+      ...(hm && ref ? { header: { type: hm.kind, [hm.kind]: ref } } : {}),
       action: {
         buttons: m.buttons.map((b) => ({
           type: 'reply',
@@ -357,6 +397,7 @@ export function toMetaInteractive(m: InteractiveMessage): Record<string, unknown
         })),
       },
     };
+  }
   if (m.kind === 'list')
     return {
       type: 'list',
@@ -383,7 +424,7 @@ export function toMetaInteractive(m: InteractiveMessage): Record<string, unknown
 /** Plain-text version for the inbox preview, AI history and search. */
 export function interactivePreview(m: InteractiveMessage): string {
   if (m.kind === 'buttons')
-    return `${m.body.trim()}\n${m.buttons.map((b) => `[${b.title}]`).join(' ')}`;
+    return `${m.headerMedia ? `${m.headerMedia.kind === 'video' ? '🎥' : m.headerMedia.kind === 'image' ? '📷' : '📄'} ` : ''}${m.body.trim()}\n${m.buttons.map((b) => `[${b.title}]`).join(' ')}`;
   if (m.kind === 'list')
     return `${m.body.trim()}\n${m.sections
       .flatMap((s) => s.rows)
@@ -414,12 +455,27 @@ export function parseInteractive(raw: unknown): InteractiveMessage | null {
   const s = (v: unknown) => (typeof v === 'string' ? v : '');
   const opt = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
   const base = { body: s(o.body), header: opt(o.header), footer: opt(o.footer) };
-  if (o.kind === 'buttons' && Array.isArray(o.buttons))
+  if (o.kind === 'buttons' && Array.isArray(o.buttons)) {
+    const hm = o.headerMedia as Record<string, unknown> | undefined;
+    const kind =
+      hm && ['image', 'video', 'document'].includes(String(hm.kind))
+        ? (hm.kind as InteractiveHeaderMedia['kind'])
+        : null;
+    const headerMedia: InteractiveHeaderMedia | null = kind
+      ? {
+          kind,
+          ...(opt(hm!.fileId) ? { fileId: opt(hm!.fileId)! } : {}),
+          ...(opt(hm!.link) ? { link: opt(hm!.link)! } : {}),
+          ...(opt(hm!.mediaId) ? { mediaId: opt(hm!.mediaId)! } : {}),
+        }
+      : null;
     return {
       kind: 'buttons',
       ...base,
       buttons: o.buttons.map((b) => ({ id: s(b?.id), title: s(b?.title) })),
+      ...(headerMedia ? { headerMedia } : {}),
     };
+  }
   if (o.kind === 'list' && Array.isArray(o.sections))
     return {
       kind: 'list',

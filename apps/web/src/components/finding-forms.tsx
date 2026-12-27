@@ -2,7 +2,7 @@
 
 import { useActionState } from 'react';
 import type { FormState } from '@/app/actions';
-import { Alerts, areaCls, btnPrimary, inputCls } from './security-forms';
+import { Alerts, areaCls, btnPrimary, inputCls, stateKey } from './security-forms';
 
 // Forms for the audit findings list (E10) in the console Compliance area.
 
@@ -65,7 +65,13 @@ export function FindingForm({
     </label>
   );
   return (
-    <form action={formAction} className="space-y-4" data-testid="finding-form">
+    <form
+      // Redraw after each save so dropdowns show what was sent (React resets the form after an action).
+      key={stateKey(state)}
+      action={formAction}
+      className="space-y-4"
+      data-testid="finding-form"
+    >
       <Alerts state={state} ok="Saved." />
       <label className="block text-sm font-medium">
         Title

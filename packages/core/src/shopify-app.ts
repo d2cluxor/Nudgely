@@ -44,6 +44,8 @@ export const SHOPIFY_WEBHOOK_TOPICS = [
   'FULFILLMENTS_CREATE',
   'FULFILLMENTS_UPDATE',
   'APP_UNINSTALLED',
+  // Shopify Billing: the merchant approved, declined or cancelled their plan charge.
+  'APP_SUBSCRIPTIONS_UPDATE',
 ] as const;
 
 /** Days of history the first sync reads. */

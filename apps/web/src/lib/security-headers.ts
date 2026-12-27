@@ -12,8 +12,9 @@ const FACEBOOK = 'https://*.facebook.com';
 /**
  * Where a <form> may send the browser. Chrome also checks every redirect after a form is sent,
  * so this lists the places our own form endpoints redirect to: Shopify's app install screen
- * (the "Connect Shopify" form → /api/shopify/install → the shop's admin) and Razorpay's payment
- * page (a billing form before the page has finished loading).
+ * (the "Connect Shopify" form → /api/shopify/install → the shop's admin) and the payment page of
+ * Nudgely's own billing gateway, Razorpay or Cashfree (a billing form before the page has finished
+ * loading).
  */
 const FORM_TARGETS = [
   "'self'",
@@ -21,9 +22,37 @@ const FORM_TARGETS = [
   'https://*.shopify.com',
   'https://*.razorpay.com',
   'https://rzp.io',
+  'https://*.cashfree.com',
 ];
 
-export function webCsp({ nonce, dev }: { nonce: string; dev: boolean }): string {
+/**
+ * The embedded Shopify app (opened inside Shopify admin). It is the only page that may be framed,
+ * and only by Shopify admin and the shop it was opened for; everything else keeps
+ * frame-ancestors 'none' and X-Frame-Options DENY.
+ */
+export const EMBEDDED_PATH = /^\/shopify\/app(?:\/|$)/;
+/** next.config.ts header source: every path except the embedded app gets X-Frame-Options DENY. */
+export const FRAME_DENY_SOURCE = '/((?!shopify/app(?:/|$)).*)';
+/** Shopify App Bridge, loaded from Shopify's CDN as Shopify requires. */
+export const APP_BRIDGE_SRC = 'https://cdn.shopify.com/shopifycloud/app-bridge.js';
+const SHOPIFY_ADMIN = 'https://admin.shopify.com';
+const SHOP_RE = /^[a-z0-9][a-z0-9-]{0,60}\.myshopify\.com$/;
+
+export function webCsp({
+  nonce,
+  dev,
+  embeddedShop,
+}: {
+  nonce: string;
+  dev: boolean;
+  /**
+   * Only for EMBEDDED_PATH: the shop from the request (?shop=). undefined = a normal page.
+   * null or an invalid shop: Shopify admin alone may frame it.
+   */
+  embeddedShop?: string | null;
+}): string {
+  const embedded = embeddedShop !== undefined;
+  const shop = embeddedShop && SHOP_RE.test(embeddedShop) ? `https://${embeddedShop}` : null;
   const directives: Record<string, string[]> = {
     'default-src': ["'self'"],
     // Next's scripts carry the nonce; 'strict-dynamic' lets them load their own chunks and Meta's
@@ -34,6 +63,7 @@ export function webCsp({ nonce, dev }: { nonce: string; dev: boolean }): string 
       `'nonce-${nonce}'`,
       "'strict-dynamic'",
       META_SDK,
+      ...(embedded ? ['https://cdn.shopify.com'] : []),
       ...(dev ? ["'unsafe-eval'"] : []),
     ],
     // Server-rendered style="" attributes cannot carry a nonce.
@@ -47,7 +77,13 @@ export function webCsp({ nonce, dev }: { nonce: string; dev: boolean }): string 
     'font-src': ["'self'", 'data:'],
     // Our own API and server actions; Meta's SDK calls facebook.com during Embedded Signup.
     // WebRTC calling (lib/webrtc.ts) and web push are not covered by connect-src.
-    'connect-src': ["'self'", FACEBOOK, META_SDK, ...(dev ? ['ws:', 'wss:'] : [])],
+    'connect-src': [
+      "'self'",
+      FACEBOOK,
+      META_SDK,
+      ...(embedded ? ['https://cdn.shopify.com', SHOPIFY_ADMIN] : []),
+      ...(dev ? ['ws:', 'wss:'] : []),
+    ],
     // Meta's SDK may open hidden helper frames on facebook.com.
     'frame-src': ["'self'", FACEBOOK],
     'worker-src': ["'self'"],
@@ -55,7 +91,7 @@ export function webCsp({ nonce, dev }: { nonce: string; dev: boolean }): string 
     'object-src': ["'none'"],
     'base-uri': ["'self'"],
     'form-action': FORM_TARGETS,
-    'frame-ancestors': ["'none'"],
+    'frame-ancestors': embedded ? [...(shop ? [shop] : []), SHOPIFY_ADMIN] : ["'none'"],
   };
   return Object.entries(directives)
     .map(([k, v]) => `${k} ${v.join(' ')}`)
@@ -70,11 +106,16 @@ export interface HeaderRule {
 export function webStaticHeaders(prod: boolean): HeaderRule[] {
   return [
     {
+      // Not on the embedded Shopify app: Shopify admin frames it (its CSP frame-ancestors says
+      // exactly who may).
+      source: FRAME_DENY_SOURCE,
+      headers: [{ key: 'X-Frame-Options', value: 'DENY' }],
+    },
+    {
       source: '/:path*',
       headers: [
         { key: 'X-Content-Type-Options', value: 'nosniff' },
         { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
-        { key: 'X-Frame-Options', value: 'DENY' },
         { key: 'Permissions-Policy', value: 'camera=(), microphone=(self), geolocation=()' },
         // Meta's Embedded Signup pop-up answers through window.opener.postMessage, so pop-ups
         // we open keep their link back to us; nothing else may share our window.
@@ -105,4 +146,4 @@ export function webStaticHeaders(prod: boolean): HeaderRule[] {
  * that every route.ts under app/ matches.
  */
 export const ROUTE_HANDLER_PATH =
-  /^\/(?:v1\/|join\/[^/]+\/start$|admin\/compliance\/evidence\/download$|w\/[^/]+\/(?:search$|api\/|media\/|notifications\/feed$|health$|settings\/billing\/return$|grow\/[^/]+\/qr$|audience\/[^/]+\/(?:export|data)$|audience\/import\/[^/]+\/report$|templates\/forms\/[^/]+\/responses\/csv$))/;
+  /^\/(?:v1\/|join\/[^/]+\/start$|admin\/compliance\/evidence\/download$|w\/[^/]+\/(?:search$|api\/|media\/|notifications\/feed$|health$|settings\/billing\/(?:shopify-)?return$|grow\/[^/]+\/qr$|audience\/[^/]+\/(?:export|data)$|audience\/import\/[^/]+\/report$|templates\/forms\/[^/]+\/responses\/csv$))/;
