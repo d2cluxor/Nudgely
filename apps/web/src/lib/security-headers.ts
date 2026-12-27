@@ -146,4 +146,4 @@ export function webStaticHeaders(prod: boolean): HeaderRule[] {
  * that every route.ts under app/ matches.
  */
 export const ROUTE_HANDLER_PATH =
-  /^\/(?:v1\/|join\/[^/]+\/start$|admin\/compliance\/evidence\/download$|w\/[^/]+\/(?:search$|api\/|media\/|notifications\/feed$|health$|settings\/billing\/(?:shopify-)?return$|grow\/[^/]+\/qr$|audience\/[^/]+\/(?:export|data)$|audience\/import\/[^/]+\/report$|templates\/forms\/[^/]+\/responses\/csv$))/;
+  /^\/(?:v1\/|join\/[^/]+\/start$|admin\/compliance\/evidence\/download$|w\/[^/]+\/(?:search$|api\/|media\/|notifications\/feed$|health$|settings\/billing\/(?:shopify-)?return$|grow\/[^/]+\/qr$|links\/(?:logo|[^/]+\/poster)$|audience\/[^/]+\/(?:export|data)$|audience\/import\/[^/]+\/report$|audience\/exports\/[^/]+$|audience\/move-in\/[^/]+\/report$|templates\/forms\/[^/]+\/responses\/csv$))/;

@@ -3,7 +3,7 @@
 import clsx from 'clsx';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { ChevronsUpDown, MessageCircleHeart, ShieldCheck } from 'lucide-react';
+import { ChevronsUpDown, MessageCircleHeart, ShieldCheck, Sparkles } from 'lucide-react';
 import { SignOutButton } from './sign-out-button';
 import { NAV_AREAS } from '@/lib/nav';
 
@@ -13,6 +13,7 @@ export function Sidebar({
   userEmail,
   role,
   agency,
+  whatsNewUnread = 0,
 }: {
   workspaceSlug: string;
   workspaceName: string;
@@ -20,6 +21,8 @@ export function Sidebar({
   role: string;
   /** White label: the agency that runs this brand, shown in place of the Nudgely mark. */
   agency?: { name: string; color: string | null } | null;
+  /** Release notes this person has not read yet (E9). */
+  whatsNewUnread?: number;
 }) {
   const pathname = usePathname();
   const base = `/w/${workspaceSlug}`;
@@ -99,6 +102,20 @@ export function Sidebar({
             <span className="block text-xs capitalize text-fg-subtle">{role}</span>
           </span>
         </div>
+        <Link
+          href={`${base}/whats-new`}
+          aria-current={pathname.startsWith(`${base}/whats-new`) ? 'page' : undefined}
+          className="flex min-h-10 w-full items-center gap-2 rounded-md px-3 text-sm text-fg-muted hover:bg-surface-2 hover:text-fg"
+        >
+          <Sparkles aria-hidden className="size-4" />
+          What&rsquo;s new
+          {whatsNewUnread ? (
+            <span className="ml-auto rounded-full bg-primary px-1.5 text-xs font-semibold text-primary-fg">
+              {whatsNewUnread > 9 ? '9+' : whatsNewUnread}
+              <span className="sr-only"> unread</span>
+            </span>
+          ) : null}
+        </Link>
         <Link
           href="/account/security"
           className="flex min-h-10 w-full items-center gap-2 rounded-md px-3 text-sm text-fg-muted hover:bg-surface-2 hover:text-fg"

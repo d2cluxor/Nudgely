@@ -8,6 +8,7 @@ export function AgencyNav({ owner }: { owner: boolean }) {
   const pathname = usePathname();
   const items = [
     { href: '/agency', label: 'Client brands' },
+    { href: '/agency/pricing', label: 'Pricing' },
     { href: '/agency/earnings', label: 'Earnings' },
     { href: '/agency/settings', label: owner ? 'Team & settings' : 'Team' },
   ];

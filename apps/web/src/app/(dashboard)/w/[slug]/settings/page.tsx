@@ -61,6 +61,12 @@ const SECTIONS = [
     live: true,
   },
   {
+    href: 'grow/links',
+    label: 'Short links and QR posters',
+    description: 'Your own short links with click counts, and printable QR posters with your logo.',
+    live: true,
+  },
+  {
     href: 'chat-menu',
     label: 'Chat menu',
     description: 'Tap-to-choose WhatsApp menu: track order, returns, talk to a person.',

@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useActionState, useState } from 'react';
 import type { FormState } from '@/app/actions';
 
@@ -292,9 +293,9 @@ export function PlaybookSetupForm({
           <p id="j-event-help" className="mt-1 text-xs text-fg-muted">
             The name your system sends to POST /v1/events: lowercase letters, digits, _ and dots.
             Each event starts this journey for that contact. See the{' '}
-            <a href="/developers#post-events" className="text-primary hover:underline">
+            <Link href="/developers#post-events" className="text-primary hover:underline">
               API docs
-            </a>
+            </Link>
             .
           </p>
         </div>

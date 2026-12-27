@@ -11,6 +11,10 @@ import {
   formatInvoiceNumber,
   gstSplit,
   GST_STATES,
+  hasMarkup,
+  markedUpPlanMinor,
+  messagesCostMinor,
+  NO_MARKUP,
   parseGstin,
   planPriceMinor,
   prorate,
@@ -18,11 +22,13 @@ import {
   type BillingHold,
   type BillingInterval,
   type GstSplit,
+  type MarkupTerms,
   type Supplier,
   type WorkspaceRole,
 } from '@nudgely/core';
 import type { GatewayKeys, PaymentGatewayProvider } from '@nudgely/core/ports';
 export type { Supplier } from '@nudgely/core';
+import { brandMarkupTerms, quoteAgencyMarkup } from './agency-markup';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -143,6 +149,8 @@ export interface BillingOverview {
     nudgelyGstMinor: number;
     metaEstimateMinor: number;
     metaMessages: Record<'marketing' | 'utility' | 'authentication', number>;
+    /** The estimate includes the agency's messaging service (billed by the agency, not Meta). */
+    messagingIncludesAgency: boolean;
   };
 }
 
@@ -195,13 +203,20 @@ function toPlan(r: { code: string; name: string; price_inr_monthly: string | nul
   };
 }
 
-async function plansFor(db: Queryable): Promise<PlanOption[]> {
+/** A brand managed by an agency pays the agency's marked-up price (E6, migration 085). */
+function withMarkup(p: PlanOption, t: MarkupTerms): PlanOption {
+  if (!hasMarkup(t)) return p;
+  return { ...p, monthlyMinor: markedUpPlanMinor(p.monthlyMinor, 'month', t), annualMinor: markedUpPlanMinor(p.annualMinor, 'year', t) };
+}
+
+/** Plans at the prices this brand pays: Nudgely's, or with its agency's markup when `terms` is given. */
+async function plansFor(db: Queryable, terms: MarkupTerms = NO_MARKUP): Promise<PlanOption[]> {
   const r = await db.query<Parameters<typeof toPlan>[0]>(
     `select code, name, price_inr_monthly::text, price_inr_annual::text, limits from plans
       where code = any($1::text[]) order by sort_order`,
     [[...PAID_PLANS]],
   );
-  return r.rows.map(toPlan);
+  return r.rows.map((row) => withMarkup(toPlan(row), terms));
 }
 
 async function profileFor(db: Queryable): Promise<BillingProfile | null> {
@@ -232,7 +247,8 @@ export async function billingOverview(pool: Pool, actor: Actor, now = new Date()
   assertCan(actor.role, 'subscription.read');
   return withWorkspace(pool, ctx(actor), async (db) => {
     const s = await liveSub(db);
-    const [plans, profile] = [await plansFor(db), await profileFor(db)];
+    const terms = await brandMarkupTerms(db, actor.workspaceId);
+    const [plans, profile] = [await plansFor(db, terms), await profileFor(db)];
     const usage = await db.query<{ contacts: number; mmh: number; seats: number; ws_status: string }>(
       `select (select count(*)::int from contacts) as contacts,
               (select count(*)::int from messages where sent_at >= $1 and status in ('sent', 'delivered', 'read') and idempotency_key not like 'app:%') as mmh,
@@ -272,7 +288,7 @@ export async function billingOverview(pool: Pool, actor: Actor, now = new Date()
     const metaMessages = { marketing: 0, utility: 0, authentication: 0 };
     for (const m of meta.rows) metaMessages[m.category as keyof typeof metaMessages] = m.n;
     const metaEstimateMinor = (Object.keys(metaMessages) as Array<keyof typeof metaMessages>).reduce(
-      (sum, k) => sum + Math.round(META_PLANNING_RATE_INR[k] * metaMessages[k] * 100),
+      (sum, k) => sum + messagesCostMinor(META_PLANNING_RATE_INR[k], metaMessages[k], terms.messagePercent),
       0,
     );
     const o = open.rows[0];
@@ -310,6 +326,7 @@ export async function billingOverview(pool: Pool, actor: Actor, now = new Date()
         nudgelyGstMinor: toMinor(Number(billed.rows[0]?.gst ?? 0)),
         metaEstimateMinor,
         metaMessages,
+        messagingIncludesAgency: terms.messagePercent > 0,
       },
     };
   });
@@ -446,7 +463,9 @@ function quoteFor(s: SubRow, plans: PlanOption[], code: string, interval: Billin
 
 export async function quotePlan(pool: Pool, actor: Actor, code: string, interval: BillingInterval, supplier: Supplier, now = new Date()): Promise<PlanQuote> {
   assertCan(actor.role, 'subscription.read');
-  return withWorkspace(pool, ctx(actor), async (db) => quoteFor(await liveSub(db), await plansFor(db), code, interval, await profileFor(db), supplier, now));
+  return withWorkspace(pool, ctx(actor), async (db) =>
+    quoteFor(await liveSub(db), await plansFor(db, await brandMarkupTerms(db, actor.workspaceId)), code, interval, await profileFor(db), supplier, now),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -484,8 +503,16 @@ export async function startCheckout(pool: Pool, actor: Actor, input: CheckoutInp
     if (input.kind === 'plan' && s.billing_channel === 'shopify' && !s.cancel_at_period_end)
       throw new BillingError('conflict', 'Your plan is paid through Shopify. Change it from the Shopify section, or cancel it there first.');
     let intent: Intent;
+    // The agency's markup inside a plan payment (taxable paise), recorded for its payout.
+    let markup: { baseMinor: number; markupMinor: number } | null = null;
     if (input.kind === 'plan') {
-      const q = quoteFor(s, await plansFor(db), input.plan, input.interval, profile, deps.supplier, now);
+      const terms = await brandMarkupTerms(db, actor.workspaceId);
+      const basePlans = await plansFor(db);
+      const q = quoteFor(s, basePlans.map((p) => withMarkup(p, terms)), input.plan, input.interval, profile, deps.supplier, now);
+      if (hasMarkup(terms) && q.kind !== 'downgrade') {
+        const base = quoteFor(s, basePlans, input.plan, input.interval, profile, deps.supplier, now);
+        markup = { baseMinor: base.tax.taxableMinor, markupMinor: q.tax.taxableMinor - base.tax.taxableMinor };
+      }
       if (q.kind === 'downgrade') {
         const plan = await db.query<{ id: string }>(`select id from plans where code = $1`, [q.plan.code]);
         await db.query(`update subscriptions set scheduled_plan_id = $2, scheduled_interval = $3, cancel_at_period_end = false where id = $1`, [s.id, plan.rows[0]!.id, input.interval]);
@@ -519,6 +546,7 @@ export async function startCheckout(pool: Pool, actor: Actor, input: CheckoutInp
       [actor.workspaceId, deps.gateway ? deps.gateway.provider.provider : 'sandbox', intent.kind === 'plan' ? 'subscription' : 'wallet_topup',
        (intent.totalMinor / 100).toFixed(2), ((intent.cgstMinor + intent.sgstMinor + intent.igstMinor) / 100).toFixed(2), intent, actor.userId],
     );
+    if (markup) await quoteAgencyMarkup(db, 'invoice', r.rows[0]!.id, markup.baseMinor, markup.markupMinor);
     // Prefills the gateway's page (Cashfree needs a customer on every link).
     const customer = { name: profile.legalName, email: profile.emails[0] ?? null };
     return { id: r.rows[0]!.id, intent, customer } as const;

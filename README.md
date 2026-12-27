@@ -980,6 +980,55 @@ close, notes, a Home summary for today, the "taking chats" switch and notificati
 - **Building:** see `apps/mobile/README.md` (Expo Go for testing, EAS Build for store apps).
   Publishing to Play Store and App Store needs the brand's developer accounts and an EAS project.
 
+## Agency pricing (markup)
+
+- In the agency dashboard → **Pricing**, the agency owner sets a default for all its brands and can give any brand its own price: a percentage on Nudgely's plan price (0–300%), a percentage on WhatsApp message charges (0–300%), and a fixed fee per brand per month (₹0–50,000; twelve months on a yearly plan). A preview shows what each brand pays, e.g. "Pays ₹4,123.75 for Starter (monthly), ₹1.04 per marketing message". Amounts are before GST.
+- Brands only ever see final prices: billing page, plan quotes, Shopify Billing and campaign cost estimates. They never see Nudgely's price or the markup, and cannot read markup data.
+- A brand pays Nudgely the marked-up plan price as usual and gets Nudgely's GST invoice for what it paid. Nudgely records the agency's part of each payment; it shows on the agency's **Earnings** page per brand per month as waiting or paid. Staff see each agency's prices, what was collected and what is owed on the console Agencies page, and mark it paid with the bank reference after paying. No automatic payouts.
+- Meta bills WhatsApp message fees to the brand directly, so the message markup only changes the estimates the brand sees; Earnings shows an estimate for the agency to bill the brand itself.
+- Partner commission is worked out on Nudgely's own price, not the markup. (Fixed along the way: plan invoices now count towards commission.) Every price change is logged. Migration 085.
+- Open: GST treatment of resold plans needs a CA; brands can still compare with the public pricing page.
+
+## Short links and QR posters
+
+- **Where:** Settings → Get subscribers → Short links and QR posters (also listed in Settings).
+- **Short links:** make your own short link on the link domain, like go.nudgely.app/diwali. It can open a web page (https only), a WhatsApp chat with one of your connected numbers with a message ready to send, or one of your opt-in links (so opt-ins and tags still work). Choose your own ending (3–40 lowercase letters, digits and hyphens) or leave it empty for a random one. Words like pay, api, admin, login, support and whatsapp are reserved. The ending can't be changed later, because it may already be printed.
+- **UTM tracking:** add utm_source, utm_medium, utm_campaign, utm_term and utm_content and they are added to the web address for you; UTMs already in the address are kept.
+- **Expiry, pause, edit, delete:** a link can stop working after a date you pick (at most 5 years away). Pause, resume, or change its name, destination, UTMs or expiry. Deleting stops it at once, and its ending is never given to another brand, so a printed poster can't open someone else's page.
+- **Clicks:** total, unique visitors (once per visitor per day), clicks per day for 30 days and clicks by source. Link previews, scanners and bots are recorded but not counted. No IP address or browser details are stored, only a daily code that can't be traced back to a person.
+- **Safety:** a short link only ever opens the address saved with it; nothing in the visited URL can change where it goes, it can't point at another short link, and WhatsApp links only open your own numbers.
+- **QR posters:** for any short link, download a printable A4 poster, A5 flyer, A6 table card or 80 mm sticker with your headline, a short line ("Scan to chat with us on WhatsApp"), brand colour, the QR code with your logo in the middle and the short address under it. Print-ready PDF (vector QR), PNG, or the QR code alone as PNG or SVG. Scans open the link with ?src=poster (or your own label such as counter or packaging), so they show as their own line in the stats.
+- **Poster look:** brand colour, default headline and text, and a logo (PNG, JPG or WebP up to 5 MB, type checked from the file, saved as a small PNG). Poster text is English letters and common punctuation for now.
+- **Who:** owners, admins and marketers create and change links and the poster look; analysts and others can view. Changes are in the audit log.
+- **Setup:** set `LINK_VISITOR_SECRET` (16+ random characters) on ingress so unique-visitor counts match across servers. Migration 086.
+- **Not built yet:** short links on your own domain (go.yourbrand.com), posters in Hindi or other Indian languages.
+
+## Exporting a segment
+
+- Open a segment and use **Export** to download its members as a CSV. Choose the columns: name, mobile (+91 format), email, city, tags, consent per channel and purpose (marketing, order updates), orders, total spent, first and last order date, RFM group, churn risk, birthday and more.
+- Owners and admins get full mobile numbers and emails. Marketers, analysts and developers get the same file with numbers and emails masked, as on screen. Support cannot export.
+- Up to 5,000 people download straight away; bigger lists are prepared in the background and appear under **Exports** on the segment page. Only the person who asked can download it, for 24 hours; the file is deleted after 7 days. Every export and download is in the audit log with the row count (never the data). Limits: 10 exports per person per hour, 50 per workspace per day. Cells a spreadsheet would run as a formula are made safe. Migration 087.
+
+## Moving from another WhatsApp provider
+
+**Audience → Move in** is a checklist for brands coming from WATI, Interakt, AiSensy, Gallabox, Gupshup or the WhatsApp Business app.
+
+- **Contacts:** upload the old provider's contact CSV. Nudgely recognises the usual columns (name, phone, country code, email, tags, opted in, created date), shows its guess and lets you change it; other columns can be kept as contact details. Matched by mobile number (no duplicates); skipped rows are in a downloadable report. Big files run in the background with progress.
+- **Consent:** imported contacts get marketing consent only if you tick "we asked these customers and they agreed" and say how, when, what they were told and where the proof is. Even then only rows marked yes in an opted-in column get consent; rows marked no are saved as opted out. Everyone else arrives without marketing consent (order updates yes, offers no). Nudgely never invents consent.
+- **Approved templates:** once the number is connected, **Import approved templates** brings in approved templates you don't have yet, with no new review. Templates with an image, video or document header must be re-created.
+- **Moving the number:** Nudgely explains the steps and links to Meta's guide; Meta and the old provider do the move.
+- **Old chats:** in the WhatsApp app, open a chat → More → Export chat, and upload the .txt or .zip (up to 20 at a time). Choose which name is the business and enter the customer's number. Messages appear on the customer's page under "Imported chat history": history only, never sent, not billed, not in reports; re-importing adds nothing. Group chats are not imported. Numbers that keep the WhatsApp Business app bring up to 6 months of chats automatically.
+- Not verified: the providers' exact column names (mapping is always editable). Not built: the API export endpoint.
+
+## Release notes and "What's new"
+
+- Nudgely staff write release notes in Console → Release notes: title, date, category (New, Improved, Fixed, Action needed), short summary, optional details with simple formatting (headings, lists, bold, links; rendered safely) and an optional docs link. A note goes to all brands or only brands on chosen plans; notes for all brands can also appear on the public changelog at `/changelog` (only if ticked).
+- Owners and developers write and publish; sales and support can read. Draft → preview → publish now or at a set time (India time). Published notes can still be edited (every version is kept) or taken down. Every action is in the console audit log.
+- Brands see published notes on a "What's new" page, newest first, with an unread count in the sidebar; opening the page marks them read. "Action needed" notes also show a banner at the top of the dashboard until that person clicks "Got it".
+- On publish, staff choose how to tell brands: in-app only (default), plus an email to owners and admins (one per note per person, never twice, opted-out people skipped, unsubscribe link in every email), plus a push to owners and admins who turned on notifications. The worker sends these in the background, paced for the email provider. The console shows sent, waiting, skipped, failed and read counts.
+- The worker needs `RESEND_API_KEY`, `MAIL_FROM` and `APP_BASE_URL` (or `BETTER_AUTH_URL`) for the emails, and VAPID keys for push. Migration 088.
+- Not built yet: audience by feature or channel; the What's new link on the phone layout (phones reach it through the banner, email or push).
+
 ## Security programme (ISO 27001 / SOC 2 — console → Compliance)
 
 There is **no certificate yet**. This builds the evidence an auditor asks for, so it piles up as

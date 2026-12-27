@@ -92,6 +92,8 @@ export interface WhatsAppProvider {
       language: string;
       status: string;
       category: string;
+      /** Meta-format components (used to import approved templates). */
+      components?: unknown[];
     }>;
     next?: string;
   }>;

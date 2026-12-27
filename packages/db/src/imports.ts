@@ -10,6 +10,9 @@ import {
   parseBirthday,
   parseCsv,
   splitFullName,
+  combinePhone,
+  importedMarketingConsent,
+  parseOptIn,
   type ConsentMethod,
   type ImportMapping,
   type RowProblem,
@@ -50,6 +53,8 @@ export interface ConsentDeclaration {
   /** YYYY-MM-DD; when the list was collected (latest date if spread out). */
   collectedOn: string;
   attested: boolean;
+  /** Where the proof of consent is kept (move-in from another provider), stored with each grant. */
+  proofNote?: string;
 }
 
 export interface ImportRequest {
@@ -61,6 +66,23 @@ export interface ImportRequest {
   tag?: string;
   /** Also save the file's contacts as a list (a static segment) with this name, e.g. to send a campaign to. */
   listName?: string;
+  /**
+   * Moving in from another provider (move-in.ts): a yes/no "opted in" column. Declarations then
+   * apply only to rows that say yes, and a clear no is kept as an opt-out (importedMarketingConsent).
+   */
+  optInColumn?: number;
+  /** A separate country code column joined onto the mobile number. */
+  countryCodeColumn?: number;
+  /** Other columns kept as contact details (attributes). */
+  attributeColumns?: Array<{ column: number; key: string }>;
+  /** Saved on every contact's details, e.g. { moved_from: 'wati' }. */
+  extraAttributes?: Record<string, string>;
+  /** Contact source for new contacts (default 'import'). */
+  source?: string;
+  /** Row limit (default IMPORT_MAX_ROWS; background jobs allow more). */
+  maxRows?: number;
+  /** Called after each batch (background jobs record progress). */
+  onProgress?: (processed: number, total: number) => Promise<void>;
 }
 
 export interface RowIssue {
@@ -94,12 +116,14 @@ interface MappedRow {
   row: number;
   input: ContactInput;
   issues: RowIssue[];
+  /** The row's opted-in cell when an opt-in column is mapped (null = unclear or none). */
+  optIn: boolean | null;
 }
 
 function parseAndMap(req: ImportRequest): { headers: string[]; rows: MappedRow[] } {
   let parsed;
   try {
-    parsed = parseCsv(req.csvText, { maxRows: IMPORT_MAX_ROWS });
+    parsed = parseCsv(req.csvText, { maxRows: req.maxRows ?? IMPORT_MAX_ROWS });
   } catch (err) {
     const tooMany = err instanceof Error && /more than/.test(err.message);
     throw new ImportError(tooMany ? 'too_large' : 'bad_file', err instanceof Error ? err.message : 'Could not read the file.');
@@ -113,13 +137,18 @@ function parseAndMap(req: ImportRequest): { headers: string[]; rows: MappedRow[]
   if (m.phone === undefined && m.email === undefined && m.shopify_customer_id === undefined) {
     throw new ImportError('bad_mapping', 'Choose the column with mobile numbers or emails.');
   }
+  const okCol = (i: number | undefined) => i === undefined || (Number.isInteger(i) && i >= 0 && i < parsed.headers.length);
+  if (!okCol(req.optInColumn) || !okCol(req.countryCodeColumn) || (req.attributeColumns ?? []).some((a) => !okCol(a.column) || !/^[a-z0-9_]{1,40}$/.test(a.key))) {
+    throw new ImportError('bad_mapping', 'The column choices do not match this file. Choose them again.');
+  }
+  const raw = (r: string[], i: number | undefined) => (i === undefined ? '' : (r[i] ?? '').trim());
   const extraTag = req.tag?.trim().toLowerCase().slice(0, 50);
   const cell = (r: string[], f: keyof ImportMapping) => (m[f] === undefined ? '' : (r[m[f]!] ?? '').trim());
 
   const rows = parsed.rows.map((r, i): MappedRow => {
     const issues: RowIssue[] = [];
     const row = i + 2;
-    const phoneRaw = cell(r, 'phone');
+    const phoneRaw = req.countryCodeColumn === undefined ? cell(r, 'phone') : combinePhone(raw(r, req.countryCodeColumn), cell(r, 'phone'));
     const emailRaw = cell(r, 'email');
     if (phoneRaw) {
       const p = normalizePhone(phoneRaw);
@@ -137,9 +166,17 @@ function parseAndMap(req: ImportRequest): { headers: string[]; rows: MappedRow[]
       .filter(Boolean)
       .slice(0, 20);
     if (extraTag) tags.push(extraTag);
+    const attributes: Record<string, unknown> = { ...(req.extraAttributes ?? {}) };
+    for (const a of req.attributeColumns ?? []) {
+      const v = raw(r, a.column).slice(0, 500);
+      if (v) attributes[a.key] = v;
+    }
+    if (birthday) attributes.birthday = formatBirthday(birthday);
+    const optIn = req.optInColumn === undefined ? null : parseOptIn(raw(r, req.optInColumn));
     return {
       row,
       issues,
+      optIn,
       input: {
         phone: phoneRaw || null,
         email: emailRaw && normalizeEmail(emailRaw) ? emailRaw : null,
@@ -147,8 +184,8 @@ function parseAndMap(req: ImportRequest): { headers: string[]; rows: MappedRow[]
         firstName: firstName?.slice(0, 100) ?? null,
         lastName: lastName?.slice(0, 100) ?? null,
         tags,
-        source: 'import',
-        ...(birthday ? { attributes: { birthday: formatBirthday(birthday) } } : {}),
+        source: req.source ?? 'import',
+        ...(Object.keys(attributes).length ? { attributes } : {}),
       },
     };
   });
@@ -276,6 +313,8 @@ export interface ImportResult {
   skipped: number;
   consentGranted: number;
   consentKeptWithdrawn: number;
+  /** Rows whose opted-in column said no, kept as WhatsApp opt-outs. */
+  optedOut: number;
   issueCounts: Partial<Record<RowProblem, number>>;
   /** The list made from the file, when one was asked for. */
   segmentId?: string;
@@ -315,7 +354,8 @@ export async function runImport(pool: Pool, hasher: IdentityHasher, actor: Actor
       noticeVersion[d.channel] = n && n.text.trim() === d.noticeText.trim() ? String(n.version) : 'import';
     }
   });
-  const counts = { created: 0, updated: 0, skipped: 0, consentGranted: 0, consentKeptWithdrawn: 0 };
+  const counts = { created: 0, updated: 0, skipped: 0, consentGranted: 0, consentKeptWithdrawn: 0, optedOut: 0 };
+  const hasOptInColumn = req.optInColumn !== undefined;
   const issues: RowIssue[] = [];
   const touched = new Set<string>();
   try {
@@ -343,8 +383,26 @@ export async function runImport(pool: Pool, hasher: IdentityHasher, actor: Actor
           // A contact created by this row has no consent yet: skip the lookup.
           const fresh = res.created && !repeat;
 
+          // A clear "no" in the old provider's opted-in column: keep it as a WhatsApp opt-out,
+          // unless this contact already has a consent record here (ours is newer or as good).
+          if (hasOptInColumn && p.phone && importedMarketingConsent({ brandConfirmed: false, hasOptInColumn, rowOptIn: r.optIn }) === 'withdraw') {
+            const has = fresh
+              ? false
+              : ((await db.query(`select 1 from consents where contact_id = $1 and channel = 'whatsapp' and purpose = 'marketing'`, [res.contactId])).rowCount ?? 0) > 0;
+            if (!has) {
+              await db.query(
+                `insert into consent_events (workspace_id, contact_id, channel, purpose, action, notice_version, source,
+                                             actor_type, actor_id, evidence)
+                 values ($1, $2, 'whatsapp', 'marketing', 'withdraw', 'import', 'csv_import_opt_out', 'user', $3,
+                         jsonb_build_object('import_id', $4::uuid, 'row', $5::int, 'actor_email', (select email::text from users where id = $3)))`,
+                [actor.workspaceId, res.contactId, actor.userId, job, r.row],
+              );
+              counts.optedOut++;
+            }
+          }
           for (const d of req.declarations) {
             if ((d.channel === 'whatsapp' && !p.phone) || (d.channel === 'email' && !p.email)) continue;
+            if (importedMarketingConsent({ brandConfirmed: true, hasOptInColumn, rowOptIn: r.optIn }) !== 'grant') continue;
             const status = fresh
               ? undefined
               : (
@@ -363,13 +421,15 @@ export async function runImport(pool: Pool, hasher: IdentityHasher, actor: Actor
                                            actor_type, actor_id, occurred_at, evidence)
                values ($1, $2, $3, 'marketing', 'grant', $10, 'csv_import_declared', 'user', $4, ($5::date)::timestamp at time zone 'Asia/Kolkata',
                        jsonb_build_object('import_id', $6::uuid, 'row', $7::int, 'method', $8::text,
-                                          'notice_text', $9::text, 'actor_email', (select email::text from users where id = $4)))`,
-              [actor.workspaceId, res.contactId, d.channel, actor.userId, d.collectedOn, job, r.row, d.method, d.noticeText.trim(), noticeVersion[d.channel] ?? 'import'],
+                                          'notice_text', $9::text, 'actor_email', (select email::text from users where id = $4))
+                       || case when $11::text is null then '{}'::jsonb else jsonb_build_object('proof_note', $11::text) end)`,
+              [actor.workspaceId, res.contactId, d.channel, actor.userId, d.collectedOn, job, r.row, d.method, d.noticeText.trim(), noticeVersion[d.channel] ?? 'import', d.proofNote?.trim().slice(0, 500) || null],
             );
             counts.consentGranted++;
           }
         }
       });
+      await req.onProgress?.(Math.min(start + BATCH, rows.length), rows.length);
     }
   } catch (err) {
     await withWorkspace(pool, ctx, (db) =>
@@ -395,8 +455,8 @@ export async function runImport(pool: Pool, hasher: IdentityHasher, actor: Actor
       `insert into audit_logs (workspace_id, actor_type, actor_id, actor_label, action, target_type, target_id, after)
        values ($1, 'user', $2, (select email::text from users where id = $2), 'contacts.import', 'import_jobs', $3,
                jsonb_build_object('file_name', $4::text, 'rows', $5::int, 'created', $6::int, 'updated', $7::int,
-                                  'skipped', $8::int, 'consent_granted', $9::int, 'channels', $10::text[]))`,
-      [actor.workspaceId, actor.userId, job, fileName, rows.length, counts.created, counts.updated, counts.skipped, counts.consentGranted, req.declarations.map((d) => d.channel)],
+                                  'skipped', $8::int, 'consent_granted', $9::int, 'channels', $10::text[], 'opted_out', $11::int))`,
+      [actor.workspaceId, actor.userId, job, fileName, rows.length, counts.created, counts.updated, counts.skipped, counts.consentGranted, req.declarations.map((d) => d.channel), counts.optedOut],
     );
   });
   let segmentId: string | undefined;

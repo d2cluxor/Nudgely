@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { PARTNER_TIER_INFO } from '@nudgely/core';
-import { listPartners, refreshPartnerCommissions } from '@nudgely/db';
+import { listPartnerMarkups, listPartners, refreshPartnerCommissions } from '@nudgely/db';
+import { markMarkupPaidAction } from '@/app/agency-markup-actions';
 import { markPartnerPaidAction, setPartnerAction } from '@/app/partner-actions';
 import { Card, PageHead, fmtDate } from '@/components/admin-ui';
 import { PartnerForm } from '@/components/partner-forms';
@@ -16,6 +17,9 @@ export default async function PartnersPage() {
   // Brings commission up to date before showing it (the worker also runs this nightly).
   await refreshPartnerCommissions(appPool());
   const partners = await listPartners(appPool(), user.id);
+  const markups = new Map(
+    (await listPartnerMarkups(appPool(), user.id)).map((m) => [m.partnerId, m]),
+  );
   const owner = can.manageStaff(staff.level);
   const pending = partners.reduce((s, p) => s + p.pending, 0);
   return (
@@ -72,6 +76,7 @@ export default async function PartnersPage() {
                 ))}
               </dl>
             </div>
+            <MarkupBlock m={markups.get(p.id)} owner={owner} code={p.code} />
             {owner ? (
               <div className="grid gap-4 border-t border-border pt-4 lg:grid-cols-2">
                 <div>
@@ -139,5 +144,96 @@ export default async function PartnersPage() {
         ))}
       </div>
     </>
+  );
+}
+
+const pct = (t: { planPercent: number; messagePercent: number; monthlyFeeInr: number }) =>
+  `${t.planPercent}% plans · ${t.messagePercent}% messages · ${inr.format(t.monthlyFeeInr)}/month`;
+
+/** E6: the agency's markup on Nudgely's prices, and the markup Nudgely collected and owes it. */
+function MarkupBlock({
+  m,
+  owner,
+  code,
+}: {
+  m: Awaited<ReturnType<typeof listPartnerMarkups>>[number] | undefined;
+  owner: boolean;
+  code: string;
+}) {
+  if (!m) return null;
+  return (
+    <div className="space-y-3 border-t border-border pt-4" data-testid={`markup-${code}`}>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-sm font-semibold">Markup on Nudgely prices</h3>
+        <p className="text-sm text-fg-muted">
+          Markup to pay: <span className="font-semibold text-fg">{inr.format(m.pending)}</span> ·
+          paid {inr.format(m.paid)}
+        </p>
+      </div>
+      <p className="text-sm text-fg-muted">
+        Default: {pct(m.defaults)}
+        {m.overrides.length
+          ? ` · own prices for ${m.overrides.map((o) => `${o.brand} (${pct(o)})`).join(', ')}`
+          : ''}
+      </p>
+      {m.rows.length ? (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[640px] text-left text-sm">
+            <thead className="border-b border-border text-fg-muted">
+              <tr>
+                {[
+                  'Brand',
+                  'Invoice / period',
+                  'Nudgely price',
+                  'Markup',
+                  'Brand paid',
+                  'Status',
+                ].map((h) => (
+                  <th key={h} scope="col" className="px-3 py-2 font-medium">
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {m.rows.map((r, i) => (
+                <tr key={`${r.invoice ?? r.periodStart}-${i}`}>
+                  <td className="px-3 py-2">{r.brand}</td>
+                  <td className="px-3 py-2">
+                    {r.invoice ?? `Shopify, from ${fmtDate(r.periodStart)}`}
+                    <span className="block text-xs text-fg-subtle">{fmtDate(r.earnedAt)}</span>
+                  </td>
+                  <td className="px-3 py-2 tabular-nums">{inr.format(r.base)}</td>
+                  <td className="px-3 py-2 tabular-nums">{inr.format(r.amount)}</td>
+                  <td className="px-3 py-2 tabular-nums">{inr.format(r.total)}</td>
+                  <td className="px-3 py-2">
+                    {r.status === 'paid'
+                      ? `Paid${r.reference ? ` · ${r.reference}` : ''}`
+                      : 'Waiting'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+      {owner && m.pending > 0 ? (
+        <PartnerForm
+          action={markMarkupPaidAction.bind(null, m.partnerId)}
+          testId={`markup-payout-${code}`}
+          submit="Mark markup as paid"
+          ok="Marked as paid."
+          fields={[
+            {
+              name: 'reference',
+              label: 'Payment reference (UTR)',
+              required: true,
+              maxLength: 120,
+              wide: true,
+            },
+          ]}
+        />
+      ) : null}
+    </div>
   );
 }

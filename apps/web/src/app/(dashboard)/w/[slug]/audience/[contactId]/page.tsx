@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation';
 import { ArrowLeft, Download, TriangleAlert } from 'lucide-react';
 import { CHURN_RISK_INFO, can, formatPoints } from '@nudgely/core';
 import {
+  importedChatHistory,
   contactLoyalty,
   contactPrediction,
   contactFormResponses,
@@ -16,6 +17,7 @@ import { changeConsentAction, setBirthdayAction } from '@/app/contact-actions';
 import { requestErasureAction } from '@/app/erasure-actions';
 import { BirthdayField, ConsentChangeForm } from '@/components/contact-forms';
 import { ContactTimeline } from '@/components/contact-timeline';
+import { ImportedHistory } from '@/components/imported-history';
 import { WaConversation, WaHeader, WaNote } from '@/components/wa-chat';
 import { RequestErasureForm } from '@/components/erasure-forms';
 import { ConsentBadge } from '@/components/status-badge';
@@ -81,6 +83,7 @@ const PURPOSE_HINT: Record<string, string> = {
 const SOURCE_LABEL: Record<string, string> = {
   manual_by_member: 'Recorded by a team member',
   csv_import_declared: 'CSV import (declared)',
+  csv_import_opt_out: 'Opted out at the previous provider (import)',
   checkout_checkbox: 'Checkout checkbox',
   inbound_stop: 'Customer replied STOP',
   unsubscribe_link: 'Unsubscribe link',
@@ -128,6 +131,9 @@ export default async function ContactPage({
   const loyalty = await contactLoyalty(appPool(), actor, contactId);
   const prediction = await contactPrediction(appPool(), actor, contactId);
   const timeline = await contactTimeline(appPool(), actor, contactId, { before, limit: 40 });
+  const imported = can(membership.role, 'timeline.read')
+    ? await importedChatHistory(appPool(), actor, contactId)
+    : { total: 0, messages: [] };
   const formAnswers = can(membership.role, 'contacts.read_pii')
     ? await contactFormResponses(appPool(), actor, contactId)
     : [];
@@ -514,6 +520,8 @@ export default async function ContactPage({
             </div>
           )}
         </section>
+
+        <ImportedHistory slug={slug} total={imported.total} messages={imported.messages} />
 
         <section aria-labelledby="history-title">
           <h2 id="history-title" className="text-h3 font-semibold">

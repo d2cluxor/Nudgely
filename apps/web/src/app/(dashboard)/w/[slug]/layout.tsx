@@ -7,7 +7,8 @@ import { MobileNav } from '@/components/mobile-nav';
 import { ServiceWorkerRegister } from '@/components/pwa';
 import { Sidebar } from '@/components/sidebar';
 import { VerifyBanner } from '@/components/verify-banner';
-import { staffMe, workspaceAgencyBadge, workspaceSendStanding } from '@nudgely/db';
+import { ReleaseBanners } from '@/components/release-banner';
+import { staffMe, whatsNewSummary, workspaceAgencyBadge, workspaceSendStanding } from '@nudgely/db';
 import { callIceServers } from '@/lib/call-ice';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
@@ -24,10 +25,14 @@ export default async function WorkspaceLayout({
   const { slug } = await params;
   const { user, membership } = await requireMembership(slug);
   const daysLeft = trialDaysLeft(membership.trialEndsAt);
-  const [staff, standing, agency] = await Promise.all([
+  const [staff, standing, agency, whatsNew] = await Promise.all([
     staffMe(appPool(), user.id),
     workspaceSendStanding(appPool(), membership.workspaceId),
     workspaceAgencyBadge(appPool(), { userId: user.id, workspaceId: membership.workspaceId }),
+    // Release notes (E9): never let them break the dashboard.
+    whatsNewSummary(appPool(), { workspaceId: membership.workspaceId, userId: user.id }).catch(
+      () => ({ unread: 0, banners: [] }),
+    ),
   ]);
 
   return (
@@ -38,6 +43,7 @@ export default async function WorkspaceLayout({
         userEmail={user.email}
         role={membership.role}
         agency={agency}
+        whatsNewUnread={whatsNew.unread}
       />
       <div className="flex min-w-0 flex-1 flex-col">
         {staff ? (
@@ -60,6 +66,7 @@ export default async function WorkspaceLayout({
             it.
           </div>
         ) : null}
+        <ReleaseBanners slug={slug} banners={whatsNew.banners} />
         {needsVerification(user) ? (
           <VerifyBanner email={user.email} action={resendVerificationAction} />
         ) : null}

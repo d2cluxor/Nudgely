@@ -33,7 +33,11 @@
     "./flows": "./src/flows.ts",
     "./calling": "./src/calling.ts",
     "./marketing-plan": "./src/marketing-plan.ts",
-    "./mobile": "./src/mobile.ts"
+    "./mobile": "./src/mobile.ts",
+    "./short-links": "./src/short-links.ts",
+    "./segment-export": "./src/segment-export.ts",
+    "./move-in": "./src/move-in.ts",
+    "./chat-export": "./src/chat-export.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

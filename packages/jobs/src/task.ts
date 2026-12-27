@@ -53,6 +53,8 @@ export interface TaskServices {
     mediaId: string,
     opts: { maxBytes: number },
   ) => Promise<{ bytes: Uint8Array; mime: string | null }>;
+  /** Tests swap in a fake system mailer (release-note emails); the worker uses Resend from its environment. */
+  systemMail?: (mail: { to: string; subject: string; text: string; html: string }) => Promise<void>;
 }
 
 export interface TaskContext {

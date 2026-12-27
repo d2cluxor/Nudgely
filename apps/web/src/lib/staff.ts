@@ -54,6 +54,8 @@ export const can = {
   compliance: (l: StaffLevel) => l === 'owner' || l === 'developer',
   /** Start and decide staff access reviews, export evidence. */
   complianceOwner: (l: StaffLevel) => l === 'owner',
+  /** Release notes (E9): owner and developer write and publish; sales and support read. */
+  writeReleaseNotes: (l: StaffLevel) => l === 'owner' || l === 'developer',
 };
 
 /**

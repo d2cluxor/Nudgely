@@ -7,7 +7,7 @@ export function AudienceTabs({
   canImport,
 }: {
   slug: string;
-  current: 'contacts' | 'segments' | 'rfm' | 'predictions' | 'import';
+  current: 'contacts' | 'segments' | 'rfm' | 'predictions' | 'import' | 'move-in';
   canImport: boolean;
 }) {
   const base = `/w/${slug}/audience`;
@@ -17,6 +17,7 @@ export function AudienceTabs({
     { key: 'rfm', label: 'RFM', href: `${base}/rfm` },
     { key: 'predictions', label: 'Predictions', href: `${base}/predictions` },
     ...(canImport ? [{ key: 'import', label: 'Import CSV', href: `${base}/import` }] : []),
+    ...(canImport ? [{ key: 'move-in', label: 'Move in', href: `${base}/move-in` }] : []),
   ];
   return (
     <nav aria-label="Audience" className="flex gap-1 border-b border-border">

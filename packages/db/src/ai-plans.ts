@@ -1,4 +1,5 @@
-import { assertCan, type WorkspaceRole } from '@nudgely/core';
+import { assertCan, withMessageMarkup, type WorkspaceRole } from '@nudgely/core';
+import { currentBrandMarkupTerms } from './agency-markup';
 import { AB_METRICS, AB_TEST_PERCENTS, AB_WAIT_HOURS } from '@nudgely/core/campaign-plans';
 import {
   PlanError,
@@ -700,7 +701,8 @@ function ruleLines(plan: MarketingPlan): string[] {
   return out;
 }
 
-function toView(row: PlanRow): AiPlanView {
+/** `messagePercent`: the brand's agency markup on message charges (E6), 0 without an agency. */
+function toView(row: PlanRow, messagePercent = 0): AiPlanView {
   return {
     id: row.id,
     kind: row.kind,
@@ -710,7 +712,7 @@ function toView(row: PlanRow): AiPlanView {
     plan: row.plan,
     issues: row.issues,
     audienceCount: row.audience_count,
-    estimatedCostInr: row.kind === 'campaign' && row.audience_count != null ? estimatePlanCostInr(row.plan, row.audience_count) : null,
+    estimatedCostInr: row.kind === 'campaign' && row.audience_count != null ? withMessageMarkup(estimatePlanCostInr(row.plan, row.audience_count), messagePercent) : null,
     turns: row.turns,
     model: row.model,
     createdAt: row.created_at.toISOString(),
@@ -724,7 +726,7 @@ export async function getAiPlan(pool: Pool, actor: Actor, id: string): Promise<A
   assertCan(actor.role, 'campaigns.read');
   return withWorkspace(pool, userCtx(actor), async (db) => {
     const row = await loadRow(db, id);
-    return row ? toView(row) : null;
+    return row ? toView(row, (await currentBrandMarkupTerms(db)).messagePercent) : null;
   });
 }
 

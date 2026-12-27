@@ -94,18 +94,18 @@ so nothing waits on paperwork.
 
 ### Phase E: owner-approved additions (27 Dec 2026)
 
-| #   | Item                                                                                                                | Status      |
-| --- | ------------------------------------------------------------------------------------------------------------------- | ----------- |
-| E1  | More payment gateways (Cashfree, PayU) for brands' links; Cashfree for Nudgely billing; refunds through the gateway | ✅ Done     |
-| E2  | Shopify app embedded in the Shopify admin (App Bridge, session tokens) + Shopify Billing                            | ✅ Done     |
-| E3  | Approval step before a campaign is sent                                                                             | ✅ Done     |
-| E4  | More API endpoints: create templates, campaigns, segments, journeys; analytics                                      | ✅ Done     |
-| E5  | Inbox: send videos and stickers. Journeys: send media and buttons                                                   | ✅ Done     |
-| E6  | Agencies set their own markup on prices                                                                             | In progress |
-| E7  | Custom short links and printable QR posters with the brand logo                                                     | In progress |
-| E8  | Segment export; import of an existing WhatsApp account's contacts and history                                       | In progress |
-| E9  | Release notes in the console, with a notice to brands                                                               | In progress |
-| E10 | Findings list for audits in the console                                                                             | ✅ Done     |
+| #   | Item                                                                                                                | Status  |
+| --- | ------------------------------------------------------------------------------------------------------------------- | ------- |
+| E1  | More payment gateways (Cashfree, PayU) for brands' links; Cashfree for Nudgely billing; refunds through the gateway | ✅ Done |
+| E2  | Shopify app embedded in the Shopify admin (App Bridge, session tokens) + Shopify Billing                            | ✅ Done |
+| E3  | Approval step before a campaign is sent                                                                             | ✅ Done |
+| E4  | More API endpoints: create templates, campaigns, segments, journeys; analytics                                      | ✅ Done |
+| E5  | Inbox: send videos and stickers. Journeys: send media and buttons                                                   | ✅ Done |
+| E6  | Agencies set their own markup on prices                                                                             | ✅ Done |
+| E7  | Custom short links and printable QR posters with the brand logo                                                     | ✅ Done |
+| E8  | Segment export; import of an existing WhatsApp account's contacts and history                                       | ✅ Done |
+| E9  | Release notes in the console, with a notice to brands                                                               | ✅ Done |
+| E10 | Findings list for audits in the console                                                                             | ✅ Done |
 
 Decisions (27 Dec 2026): 6 brand roles (no separate billing role); email stays on Resend (SES later
 at volume); brands' money always goes to their own gateway account, never through Nudgely; ad

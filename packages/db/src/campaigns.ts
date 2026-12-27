@@ -41,7 +41,9 @@ import {
   type TemplateDraft,
   type VariableSpec,
   type WorkspaceRole,
+  withMessageMarkup,
 } from '@nudgely/core';
+import { currentBrandMarkupTerms } from './agency-markup';
 import {
   activeEmailSender,
   campaignTemplateProblems,
@@ -382,6 +384,8 @@ export interface CampaignReview {
   sendable: number;
   excluded: { noPhone: number; noConsent: number; suppressed: number; frequencyCap: number };
   estimatedCost: number | null;
+  /** The estimate includes the agency's messaging service (billed by the agency, not Meta). */
+  costIncludesAgency?: boolean;
   category: TemplateCategory | null;
   sendAt: Date | null;
   deferredTo: Date | null;
@@ -579,7 +583,12 @@ async function reviewChannelIn(db: Queryable, c: CampaignRow, now: Date): Promis
       }
     }
   }
-  if (out.category) out.estimatedCost = estimateWhatsAppCost(out.category, out.sendable);
+  if (out.category) {
+    // A brand managed by an agency sees the agency's per-message price (E6).
+    const pct = (await currentBrandMarkupTerms(db)).messagePercent;
+    out.estimatedCost = withMessageMarkup(estimateWhatsAppCost(out.category, out.sendable), pct);
+    if (pct > 0) out.costIncludesAgency = true;
+  }
   // Meta caps how many people a number can start conversations with per 24 hours.
   const limit = messagingTierLimit(accounts.rows.find((a) => a.id === out.account?.id)?.messaging_limit_tier);
   if (limit != null && out.sendable > limit)

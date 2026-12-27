@@ -370,7 +370,7 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
 
   async listTemplates(ctx: AdapterContext, cursor?: string) {
     const q = new URLSearchParams({
-      fields: 'id,name,language,status,category,rejected_reason',
+      fields: 'id,name,language,status,category,rejected_reason,components',
       limit: '100',
     });
     if (cursor) q.set('after', cursor);
@@ -384,6 +384,7 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
       ...(typeof x.rejected_reason === 'string' && x.rejected_reason !== 'NONE'
         ? { reason: x.rejected_reason }
         : {}),
+      ...(Array.isArray(x.components) ? { components: x.components as unknown[] } : {}),
     }));
     const paging = r.paging as { next?: string; cursors?: { after?: string } } | undefined;
     return {

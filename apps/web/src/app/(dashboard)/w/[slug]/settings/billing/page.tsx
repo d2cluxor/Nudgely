@@ -321,11 +321,16 @@ export default async function BillingPage({
             </div>
             <div className="flex justify-between gap-3 py-2">
               <dt>
-                Meta WhatsApp fees (estimate)
+                {s.messagingIncludesAgency
+                  ? 'WhatsApp message fees (estimate)'
+                  : 'Meta WhatsApp fees (estimate)'}
                 <span className="block text-fg-muted">
                   {num(metaCount)} paid messages ({num(s.metaMessages.marketing)} marketing,{' '}
                   {num(s.metaMessages.utility)} utility, {num(s.metaMessages.authentication)}{' '}
-                  authentication). Meta bills you directly; your Meta invoice is the final figure.
+                  authentication).{' '}
+                  {s.messagingIncludesAgency
+                    ? 'At your agency’s message prices: Meta bills its fees to you directly and your agency bills the rest.'
+                    : 'Meta bills you directly; your Meta invoice is the final figure.'}
                 </span>
               </dt>
               <dd className="tabular-nums">≈ {formatPaise(s.metaEstimateMinor)}</dd>

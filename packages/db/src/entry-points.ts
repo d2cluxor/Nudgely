@@ -14,6 +14,7 @@ import {
   type WorkspaceRole,
 } from '@nudgely/core';
 import { prepareContact, upsertPrepared, type PreparedContact } from './contacts';
+import { refreshOptinShortLinks } from './short-links';
 import type { IdentityHasher } from './identity-hasher';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 
@@ -183,6 +184,8 @@ export async function updateEntryPoint(
     );
     if (form.archived === true && !cur.archived)
       await db.query(`update website_widgets set enabled = false, updated_at = now() where entry_point_id = $1`, [id]);
+    // Short links that open this opt-in link follow the new message (migration 086).
+    await refreshOptinShortLinks(db, id);
     await audit(db, actor, form.archived && !cur.archived ? 'entry_point.archived' : 'entry_point.updated', id, {
       code: cur.code, subscribes: v.subscribes,
     });

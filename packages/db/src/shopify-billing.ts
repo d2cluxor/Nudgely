@@ -2,12 +2,15 @@ import {
   PAID_PLANS,
   assertCan,
   chargeStatus,
+  markedUpPlanMinor,
+  toMinor,
   shopifyAmount,
   shopifyChargeName,
   type ShopifyAppSubscription,
   type ShopifyChargeStatus,
   type WorkspaceRole,
 } from '@nudgely/core';
+import { brandMarkupTerms, noteShopifyMarkupPeriod, quoteAgencyMarkup } from './agency-markup';
 import { BillingError } from './billing';
 import type { CredentialVault } from './credentials';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
@@ -145,12 +148,16 @@ export async function shopifyBillingState(pool: Pool, actor: Actor): Promise<Sho
       `select code, price_inr_monthly::text as price from plans where code = any($1::text[])`,
       [[...PAID_PLANS]],
     );
+    // A brand managed by an agency sees and pays the agency's marked-up price (E6).
+    const terms = await brandMarkupTerms(db, actor.workspaceId);
     return {
       shop: store?.shop_domain ?? null,
       channel: ch.rows[0]?.billing_channel === 'shopify' ? 'shopify' : 'direct',
       active: active.rows[0] ? toView(active.rows[0]) : null,
       pending: pending.rows[0] ? toView(pending.rows[0]) : null,
-      prices: Object.fromEntries(plans.rows.filter((p) => p.price !== null).map((p) => [p.code, Number(p.price)])),
+      prices: Object.fromEntries(
+        plans.rows.filter((p) => p.price !== null).map((p) => [p.code, markedUpPlanMinor(toMinor(Number(p.price)), 'month', terms)! / 100]),
+      ),
     };
   });
 }
@@ -184,14 +191,17 @@ export async function startShopifyBilling(
     const current = await db.query<{ plan_id: string }>(`select plan_id from shopify_billing_charges where status = 'active' limit 1`);
     if (current.rows[0]?.plan_id === p.id) throw new BillingError('conflict', `You already pay for ${p.name} through Shopify.`);
     const token = await storeToken(db, vault, actor.workspaceId, store);
+    const baseMinor = toMinor(Number(p.price));
+    const amountMinor = markedUpPlanMinor(baseMinor, 'month', await brandMarkupTerms(db, actor.workspaceId))!;
     // One open approval at a time: an earlier unapproved one is dropped.
     await db.query(`update shopify_billing_charges set status = 'expired', ended_at = now(), next_check_at = null where status = 'pending'`);
     const r = await db.query<{ id: string }>(
       `insert into shopify_billing_charges (workspace_id, store_id, shop_domain, plan_id, amount, currency, test, status, created_by)
        values ($1, $2, $3, $4, $5, 'INR', $6, 'pending', $7) returning id`,
-      [actor.workspaceId, store.id, store.shop_domain, p.id, p.price, deps.test, actor.userId],
+      [actor.workspaceId, store.id, store.shop_domain, p.id, (amountMinor / 100).toFixed(2), deps.test, actor.userId],
     );
-    return { id: r.rows[0]!.id, shop: store.shop_domain, token, planName: p.name, amount: Number(p.price) };
+    await quoteAgencyMarkup(db, 'shopify', r.rows[0]!.id, baseMinor, amountMinor - baseMinor);
+    return { id: r.rows[0]!.id, shop: store.shop_domain, token, planName: p.name, amount: amountMinor / 100 };
   });
 
   let created: { id: string; confirmationUrl: string };
@@ -306,6 +316,8 @@ async function activate(db: Queryable, workspaceId: string, c: ChargeRow, period
       where id = $1`,
     [c.id, now, periodEnd],
   );
+  // Each paid 30-day period earns the agency its markup on this charge, if any (once per period).
+  await noteShopifyMarkupPeriod(db, c.id, periodEnd);
   // Shopify replaces an earlier plan charge when a new one is approved.
   await db.query(
     `update shopify_billing_charges set status = 'cancelled', ended_at = $2, next_check_at = null

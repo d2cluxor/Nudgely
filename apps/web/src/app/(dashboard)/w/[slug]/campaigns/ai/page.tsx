@@ -386,7 +386,7 @@ function PlanCard({
                         maximumFractionDigits: 0,
                       })}
                     </span>{' '}
-                    in Meta marketing message fees
+                    in WhatsApp marketing message fees
                     {view.audienceCount !== null ? ` for ${n(view.audienceCount)} people` : ''}.
                   </p>
                 )}

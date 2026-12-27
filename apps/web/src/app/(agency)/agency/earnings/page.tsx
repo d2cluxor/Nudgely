@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
-import { COMMISSION_MONTHS, PARTNER_TIER_INFO, PARTNER_TIERS } from '@nudgely/core';
-import { agencyEarnings, myAgency } from '@nudgely/db';
+import { COMMISSION_MONTHS, PARTNER_TIER_INFO, PARTNER_TIERS, formatPaise } from '@nudgely/core';
+import { agencyEarnings, agencyMarkupEarnings, myAgency } from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { requireUser } from '@/lib/session';
 
@@ -15,9 +15,10 @@ const dateFmt = new Intl.DateTimeFormat('en-IN', {
 
 export default async function EarningsPage() {
   const user = await requireUser('/agency/earnings');
-  const [agency, earnings] = await Promise.all([
+  const [agency, earnings, markup] = await Promise.all([
     myAgency(appPool(), user.id),
     agencyEarnings(appPool(), user.id),
+    agencyMarkupEarnings(appPool(), user.id),
   ]);
   if (!agency) return null;
   return (
@@ -40,6 +41,71 @@ export default async function EarningsPage() {
           <Box label="Paid to you" value={inr.format(earnings.paid)} testId="earn-paid" />
           <Box label="Your share now" value={`${agency.ratePercent}%`} />
         </div>
+      </section>
+
+      <section aria-labelledby="markup-title">
+        <h2 id="markup-title" className="text-h4 font-semibold">
+          Your earnings from markup
+        </h2>
+        <p className="mt-1 max-w-3xl text-sm text-fg-muted">
+          The plan markup and monthly fees your brands paid with their Nudgely plan (before GST),
+          per brand and month. Nudgely pays these to you with the commission. The message markup
+          column is an estimate from WhatsApp messages sent at your current message markup: Meta
+          bills message fees to the brand, so you bill that part to the brand yourself.
+        </p>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <Box
+            label="Markup waiting to be paid"
+            value={formatPaise(markup.pendingMinor)}
+            testId="markup-pending"
+          />
+          <Box label="Markup paid to you" value={formatPaise(markup.paidMinor)} />
+        </div>
+        {markup.months.length === 0 ? (
+          <p className="mt-3 rounded-lg border border-dashed border-border-input bg-bg p-6 text-center text-sm text-fg-muted">
+            Nothing yet. Set your prices under Pricing; markup appears the day after a brand pays.
+          </p>
+        ) : (
+          <div className="mt-3 overflow-x-auto rounded-lg border border-border bg-bg">
+            <table className="w-full min-w-[640px] text-left text-sm" data-testid="markup-months">
+              <thead className="border-b border-border text-fg-muted">
+                <tr>
+                  {[
+                    'Month',
+                    'Brand',
+                    'Collected by Nudgely',
+                    'Waiting',
+                    'Paid',
+                    'Message markup (you bill)',
+                  ].map((h) => (
+                    <th key={h} scope="col" className="px-4 py-2.5 font-medium">
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {markup.months.map((m) => (
+                  <tr key={`${m.brandId}-${m.month}`}>
+                    <td className="px-4 py-3">{m.month}</td>
+                    <td className="px-4 py-3 font-medium">{m.brand}</td>
+                    <td className="px-4 py-3 tabular-nums">{formatPaise(m.collectedMinor)}</td>
+                    <td className="px-4 py-3 tabular-nums text-warning">
+                      {formatPaise(m.pendingMinor)}
+                    </td>
+                    <td className="px-4 py-3 tabular-nums text-success">
+                      {formatPaise(m.paidMinor)}
+                    </td>
+                    <td className="px-4 py-3 tabular-nums">
+                      ≈ {formatPaise(m.messageMarkupMinor)}
+                      <span className="block text-xs text-fg-subtle">{m.messages} messages</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       <section aria-labelledby="tiers-title" className="rounded-lg border border-border bg-bg p-5">

@@ -31,6 +31,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     ...(can.compliance(staff.level)
       ? [{ key: 'compliance' as const, href: '/admin/compliance', label: 'Compliance' }]
       : []),
+    { key: 'releases' as const, href: '/admin/release-notes', label: 'Release notes' },
   ];
   return (
     <div className="flex min-h-dvh flex-col lg:flex-row">

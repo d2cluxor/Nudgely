@@ -428,7 +428,11 @@ function ReviewPanel({ review, children }: { review: CampaignReview; children: R
         <p className="text-sm">
           About <strong>{inr.format(review.estimatedCost)}</strong> in WhatsApp charges
           {review.category ? ` (${review.category})` : ''}.{' '}
-          <span className="text-fg-muted">Estimate. Meta bills you directly.</span>
+          <span className="text-fg-muted">
+            {review.costIncludesAgency
+              ? 'Estimate at your agency’s message prices. Meta bills its fees to you directly; your agency bills the rest.'
+              : 'Estimate. Meta bills you directly.'}
+          </span>
           {review.account?.sandbox ? (
             <span className="text-fg-muted"> Test number: nothing is actually sent or billed.</span>
           ) : null}

@@ -49,6 +49,11 @@ export default async function GrowPage({ params }: { params: Promise<{ slug: str
             are added to your audience, tagged by where they came from, and (if you choose)
             subscribed to offers, with their own message as proof of consent.
           </p>
+          <p className="text-sm">
+            <Link href={`/w/${slug}/settings/grow/links`} className="text-primary hover:underline">
+              Short links and printable QR posters with your logo →
+            </Link>
+          </p>
           <dl className="flex flex-wrap gap-3 text-sm" data-testid="grow-totals">
             {[
               ['Chats started', totals.chats],

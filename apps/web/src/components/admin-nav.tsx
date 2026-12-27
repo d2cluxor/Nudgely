@@ -9,6 +9,7 @@ import {
   ClipboardCheck,
   Handshake,
   LayoutDashboard,
+  Megaphone,
   ScrollText,
   ShieldCheck,
   Users,
@@ -22,6 +23,7 @@ const ICONS = {
   health: Activity,
   audit: ScrollText,
   compliance: ClipboardCheck,
+  releases: Megaphone,
 };
 
 export function AdminNav({

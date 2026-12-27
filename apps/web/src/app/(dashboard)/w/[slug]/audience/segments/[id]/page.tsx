@@ -3,16 +3,18 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { can, describeRule, isGroup, type SegmentGroup } from '@nudgely/core';
-import { getSegment } from '@nudgely/db';
+import { exportAccess, getSegment, listSegmentExports } from '@nudgely/db';
 import {
   archiveSegmentAction,
   previewSegmentAction,
   refreshSegmentAction,
   saveSegmentAction,
 } from '@/app/segment-actions';
+import { exportSegmentAction } from '@/app/export-import-actions';
 import { ActionButton } from '@/components/forms';
 import { ReachPanel } from '@/components/reach-panel';
 import { SegmentBuilder } from '@/components/segment-builder';
+import { SegmentExportPanel } from '@/components/segment-export-panel';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
@@ -67,6 +69,14 @@ export default async function SegmentPage({
   );
   if (!s) notFound();
   const canWrite = can(membership.role, 'segments.write');
+  const access = exportAccess(membership.role);
+  const exports = access.allowed
+    ? await listSegmentExports(
+        appPool(),
+        { workspaceId: membership.workspaceId, userId: user.id, role: membership.role },
+        { segmentId: s.id, limit: 10 },
+      )
+    : [];
   const base = `/w/${slug}/audience/segments/${s.id}`;
 
   if (sp.edit === '1' && canWrite) {
@@ -217,6 +227,55 @@ export default async function SegmentPage({
 
           <aside className="space-y-4">
             <ReachPanel counts={s.counts} />
+            {access.allowed ? (
+              <SegmentExportPanel
+                memberCount={s.counts.total}
+                masked={access.masked}
+                run={exportSegmentAction.bind(null, slug, s.id)}
+              />
+            ) : null}
+            {exports.length ? (
+              <section
+                aria-labelledby="exports-title"
+                className="rounded-lg border border-border bg-surface p-4"
+              >
+                <h2 id="exports-title" className="text-sm font-medium text-fg-muted">
+                  Exports
+                </h2>
+                <ul className="mt-1 space-y-2 text-sm">
+                  {exports.map((e) => (
+                    <li key={e.id}>
+                      <div>
+                        {timeFmt.format(e.createdAt)} · {e.rows?.toLocaleString('en-IN') ?? '—'}{' '}
+                        rows{e.masked ? ' · masked' : ''}
+                      </div>
+                      <div className="text-xs text-fg-muted">
+                        {e.by ?? '—'} ·{' '}
+                        {e.status === 'done' && e.delivery === 'direct'
+                          ? 'downloaded'
+                          : e.status === 'done'
+                            ? e.downloadable
+                              ? 'ready'
+                              : 'link expired'
+                            : e.status === 'failed'
+                              ? `failed: ${e.error ?? 'unknown'}`
+                              : e.status === 'deleted'
+                                ? 'file deleted'
+                                : 'preparing…'}
+                      </div>
+                      {e.downloadable ? (
+                        <a
+                          href={`/w/${slug}/audience/exports/${e.id}`}
+                          className="text-xs text-primary hover:underline"
+                        >
+                          Download {e.fileName}
+                        </a>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
             <section
               aria-labelledby="used-title"
               className="rounded-lg border border-border bg-surface p-4"
