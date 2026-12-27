@@ -36,9 +36,11 @@ export function AuthForm({
     setPending(false);
     if (error) {
       setError(
-        error.status === 401 && /cookie|expired/i.test(error.message ?? '')
-          ? 'This sign-in timed out. Enter your email and password again.'
-          : 'That code did not work. Try the newest code in your app.',
+        error.status === 429 && error.message
+          ? error.message
+          : error.status === 401 && /cookie|expired/i.test(error.message ?? '')
+            ? 'This sign-in timed out. Enter your email and password again.'
+            : 'That code did not work. Try the newest code in your app.',
       );
       if (/cookie|expired|too many/i.test(error.message ?? '')) setCodeStep(false);
       return;

@@ -1,0 +1,287 @@
+# Nudgely's own Semgrep rules (see docs/SECURITY-SCANNING.md).
+#
+# Severity ERROR fails CI. WARNING is reported in the job log and the SARIF upload but does not
+# fail the build: use it for "look at this in review" patterns that have known, reviewed uses.
+# Each rule was run against the whole repository when it was written; keep it at zero ERROR
+# findings. If a rule fires on safe code, prefer making the rule more precise over ignoring it.
+rules:
+  # ---------------------------------------------------------------------------------------------
+  # SQL
+  # The codebase builds SQL from fixed fragments (UPPER_CASE constants such as ROW_SQL, helper
+  # functions such as capSql() or p(n), or local `where`/`base` strings made from literals) and
+  # always passes values as $1, $2 ... parameters. What must never happen is a value that came
+  # from a request, a form or a function argument being pasted into the SQL text.
+  # ---------------------------------------------------------------------------------------------
+  - id: nudgely.sql.user-value-in-query-text
+    languages: [typescript]
+    severity: ERROR
+    message: >-
+      A value that looks like user input ($X) is pasted into SQL text passed to .query(). Pass
+      it as a parameter instead: add it to the values array and write $1, $2 ... in the SQL.
+      Only fixed SQL fragments may be interpolated.
+    metadata:
+      category: security
+      cwe: 'CWE-89: SQL Injection'
+      owasp: 'A03:2021 - Injection'
+    paths:
+      exclude:
+        - '**/*.test.ts'
+    patterns:
+      # Semgrep reads `await db.query<Row>(...)` as a call on `await db.query`, so match the
+      # callee by text instead of with a `$DB.query(...)` pattern (which misses generic calls).
+      - pattern: $F(`...${$X}...`, ...)
+      - metavariable-regex:
+          metavariable: $F
+          regex: (.*\W)?query$
+      - metavariable-regex:
+          metavariable: $X
+          # Request, form and input objects, and identifiers that normally hold a user-supplied
+          # value, outside quotes. Skipped: `$${params.length}` placeholders and expressions that
+          # start with an UPPER_CASE constant (ROW_SQL.replace(...), KEY[group]).
+          regex: ^(?!.*\.length$)(?![A-Z][A-Z0-9_]*\b)(?:[^'"`]|'[^']*'|"[^"]*")*?\b(req|request|body|input|form|formData|params|searchParams|query|payload|args|values|slug|name|email|phone|search|term|sortBy|orderBy|column|field|userId|workspaceId|contactId|id|ids)\b
+
+  - id: nudgely.sql.string-argument-in-query-text
+    languages: [typescript]
+    severity: WARNING
+    message: >-
+      The string parameter $X is pasted into SQL text. That is safe only if every caller passes a
+      fixed fragment built from literals (never a request value). Check the callers in review.
+    metadata:
+      category: security
+      cwe: 'CWE-89: SQL Injection'
+    paths:
+      exclude:
+        - '**/*.test.ts'
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              function $FN(..., $X: string, ...) { ... }
+          - pattern-inside: |
+              async function $FN(..., $X: string, ...) { ... }
+          - pattern-inside: |
+              async function $FN(..., $X = '...', ...) { ... }
+      - pattern: $F(`...${$X}...`, ...)
+      - metavariable-regex:
+          metavariable: $F
+          regex: (.*\W)?query$
+
+  # ---------------------------------------------------------------------------------------------
+  # Next.js server actions
+  # Every export of a 'use server' file becomes a public HTTP endpoint that any browser can call
+  # with any arguments. Server-only helpers that take a userId (or any actor identity) must never
+  # be exported from such a file: the caller could pass someone else's id. Actions must work out
+  # the user themselves (actorFor / requireMembership / requireUser / requireStaff).
+  # ---------------------------------------------------------------------------------------------
+  - id: nudgely.server-action.exported-helper-takes-user-id
+    languages: [typescript]
+    severity: ERROR
+    message: >-
+      $FN is exported from a 'use server' file and takes a user id ($P) but never checks the
+      session. Anyone can call it with any id. Keep it unexported (or move it to a server-only
+      module) and have the exported action get the user from actorFor / requireMembership /
+      requireUser / requireStaff.
+    metadata:
+      category: security
+      cwe: 'CWE-639: Authorization Bypass Through User-Controlled Key'
+    paths:
+      include:
+        - 'apps/web/src/**/*.ts'
+        - 'apps/web/src/**/*.tsx'
+    patterns:
+      - pattern-inside: |
+          'use server';
+          ...
+      - pattern-either:
+          - pattern: |
+              export async function $FN(..., $P, ...) { ... }
+          - pattern: |
+              export function $FN(..., $P, ...) { ... }
+          - pattern: |
+              export const $FN = async (..., $P, ...) => { ... };
+      - metavariable-regex:
+          metavariable: $P
+          regex: ^(userId|actorId|actorUserId|user_id|uid|ownerId|staffUserId)\b
+      # An action that resolves the signed-in user itself may take a target user id (for example
+      # setAvailabilityAction lets a manager change a teammate; the db layer checks the role).
+      - pattern-not: |
+          export async function $FN(...) { ... await actorFor(...); ... }
+      - pattern-not: |
+          export async function $FN(...) { ... await requireMembership(...); ... }
+      - pattern-not: |
+          export async function $FN(...) { ... await requireUser(...); ... }
+      - pattern-not: |
+          export async function $FN(...) { ... await requireStaff(...); ... }
+
+  - id: nudgely.server-action.non-async-export
+    languages: [typescript]
+    severity: ERROR
+    message: >-
+      A 'use server' file may only export async functions (server actions) and types. Move $X to
+      a separate module; a non-function export here is either a build error or an accidental
+      public endpoint.
+    paths:
+      include:
+        - 'apps/web/src/**/*.ts'
+        - 'apps/web/src/**/*.tsx'
+    patterns:
+      - pattern-inside: |
+          'use server';
+          ...
+      - pattern-either:
+          - pattern: export function $X(...) { ... }
+          - pattern: export const $X = $V;
+          - pattern: export let $X = $V;
+          - pattern: export class $X { ... }
+      - pattern-not: export async function $X(...) { ... }
+      - pattern-not: export const $X = async (...) => { ... };
+      - pattern-not: export const $X = async function (...) { ... };
+
+  # ---------------------------------------------------------------------------------------------
+  # React: raw HTML
+  # ---------------------------------------------------------------------------------------------
+  - id: nudgely.react.dangerously-set-inner-html-without-sanitiser
+    languages: [typescript]
+    severity: ERROR
+    message: >-
+      dangerouslySetInnerHTML puts raw HTML into the page (cross-site scripting risk). Sanitise the
+      HTML first (for example DOMPurify.sanitize) and put a comment starting with "sanitised:" on
+      the line above explaining where the HTML comes from and how it is cleaned.
+    metadata:
+      category: security
+      cwe: "CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"
+    paths:
+      include:
+        - '**/*.tsx'
+        - '**/*.jsx'
+    patterns:
+      - pattern: |
+          <$EL dangerouslySetInnerHTML={$V} />
+      # Safe forms: the value is visibly passed through a sanitiser call.
+      - pattern-not: |
+          <$EL dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(...) }} />
+      - pattern-not: |
+          <$EL dangerouslySetInnerHTML={{ __html: sanitize(...) }} />
+      - pattern-not: |
+          <$EL dangerouslySetInnerHTML={{ __html: sanitizeHtml(...) }} />
+      - pattern-not: |
+          <$EL dangerouslySetInnerHTML={{ __html: sanitiseHtml(...) }} />
+      # Or a reviewed `sanitised:` comment on the line above the element.
+      - pattern-not-regex: (?m)//\s*sanitised:.*\n\s*<\w[^>]*?dangerouslySetInnerHTML=\{[\s\S]*?\}\}[^>]*>
+      - pattern-not-regex: (?m)\{/\*\s*sanitised:.*\*/\}\s*\n\s*<\w[^>]*?dangerouslySetInnerHTML=\{[\s\S]*?\}\}[^>]*>
+
+  # ---------------------------------------------------------------------------------------------
+  # Ingress logging
+  # Webhook bodies carry customer personal data (names, phone numbers, messages) and request
+  # headers carry signatures and tokens. The ingress logs structured events with chosen fields
+  # only: log('event', { hasSignature: Boolean(header) }).
+  # ---------------------------------------------------------------------------------------------
+  - id: nudgely.ingress.console-logs-body-or-secret
+    languages: [typescript]
+    severity: ERROR
+    message: >-
+      Do not log request bodies, headers, tokens or secrets in the ingress: they contain personal
+      data and credentials. Log an event name and a few safe fields instead (counts, booleans,
+      ids).
+    metadata:
+      category: security
+      cwe: 'CWE-532: Insertion of Sensitive Information into Log File'
+    paths:
+      include:
+        - 'apps/ingress/src/**'
+      exclude:
+        - '**/*.test.ts'
+    patterns:
+      - pattern-either:
+          - pattern: console.$M(..., $ARG, ...)
+          - pattern: console.$M(..., JSON.stringify($ARG, ...), ...)
+          - pattern: |
+              console.$M(..., JSON.stringify({..., $K: $ARG, ...}), ...)
+          - pattern: |
+              console.$M(..., {..., $K: $ARG, ...}, ...)
+          - pattern: console.$M(..., `...${$ARG}...`, ...)
+      - metavariable-regex:
+          metavariable: $M
+          regex: ^(log|info|debug|warn|error|trace|dir)$
+      - metavariable-regex:
+          metavariable: $ARG
+          regex: (?i)^(await\s+)?(\w+\.)*(raw|rawBody|body|payload|text|json|headers|token|accessToken|secret|appSecret|signature|password|authorization|cookie|apiKey)(\(\))?$
+      - focus-metavariable: $ARG
+
+  # ---------------------------------------------------------------------------------------------
+  # Signature and secret comparison
+  # Comparing an HMAC or a secret with === leaks how many leading characters matched (timing
+  # attack). The codebase uses timingSafeEqual after a length check (see verifyHmacSha256 in
+  # packages/crypto/src/webhook-signing.ts and sameText in apps/ingress/src/lib/whatsapp.ts).
+  # ---------------------------------------------------------------------------------------------
+  - id: nudgely.crypto.hmac-compared-without-timing-safe-equal
+    languages: [typescript]
+    severity: ERROR
+    message: >-
+      An HMAC or signature is compared with ==, ===, != or !== (or Buffer.equals). Use
+      crypto.timingSafeEqual on equal-length Buffers (or verifyHmacSha256 from @nudgely/crypto) so
+      the comparison takes the same time whether or not it matches.
+    metadata:
+      category: security
+      cwe: 'CWE-208: Observable Timing Discrepancy'
+    paths:
+      exclude:
+        - '**/*.test.ts'
+    pattern-either:
+      # Directly comparing a freshly computed HMAC.
+      - patterns:
+          - pattern-either:
+              - pattern: createHmac(...). ... .digest(...) === $B
+              - pattern: createHmac(...). ... .digest(...) !== $B
+              - pattern: createHmac(...). ... .digest(...) == $B
+              - pattern: createHmac(...). ... .digest(...) != $B
+              - pattern: $B === createHmac(...). ... .digest(...)
+              - pattern: $B !== createHmac(...). ... .digest(...)
+              - pattern: $B == createHmac(...). ... .digest(...)
+              - pattern: $B != createHmac(...). ... .digest(...)
+              - pattern: createHmac(...). ... .digest(...).equals($B)
+              - pattern: $B.equals(createHmac(...). ... .digest(...))
+      # Comparing a variable that holds an HMAC.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $D = createHmac(...). ... .digest(...);
+                  ...
+              - pattern-inside: |
+                  const $D = createHmac(...). ... .digest(...);
+                  ...
+              - pattern-inside: |
+                  const $D = Buffer.from(createHmac(...). ... .digest(...), ...);
+                  ...
+          - pattern-either:
+              - pattern: $D === $B
+              - pattern: $D !== $B
+              - pattern: $D == $B
+              - pattern: $D != $B
+              - pattern: $B === $D
+              - pattern: $B !== $D
+              - pattern: $B == $D
+              - pattern: $B != $D
+              - pattern: $D.equals($B)
+              - pattern: $B.equals($D)
+          # Comparing lengths before timingSafeEqual is the correct pattern, not a finding.
+          - pattern-not: $D.length === $B.length
+          - pattern-not: $D.length !== $B.length
+          - pattern-not: $B.length === $D.length
+          - pattern-not: $B.length !== $D.length
+      # Comparing a signature or verify-token header/query value with a non-empty value.
+      - patterns:
+          - pattern-either:
+              - pattern: $H.get($NAME) === $B
+              - pattern: $H.get($NAME) !== $B
+              - pattern: $H.get($NAME) == $B
+              - pattern: $H.get($NAME) != $B
+              - pattern: $B === $H.get($NAME)
+              - pattern: $B !== $H.get($NAME)
+              - pattern: $B == $H.get($NAME)
+              - pattern: $B != $H.get($NAME)
+          - metavariable-regex:
+              metavariable: $NAME
+              regex: (?i)^['"`].*(signature|hmac|verify[-_.]token|webhook[-_]secret).*['"`]$
+          - metavariable-regex:
+              metavariable: $B
+              regex: ^(?!null$|undefined$|''$|""$)

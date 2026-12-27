@@ -74,7 +74,7 @@ export function cleanEvent(raw: unknown): CleanEvent | Skip {
   };
 }
 
-const CORS = {
+export const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'POST, OPTIONS',
   'access-control-allow-headers': 'content-type',

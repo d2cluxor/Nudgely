@@ -221,9 +221,19 @@ export const campaignSend = defineTask<{ workspaceId: string; runId: string }>({
     const send = providerSend(p.workspaceId, { pool, vault: services.vault });
     const totals = { sent: 0, failed: 0, skipped: 0 };
     let last = '';
+    let concurrency = 4; // raised to the number's speed once the first batch names the provider
+    let batch = BATCH;
     while (Date.now() - started < SEND_SLICE_MS) {
       const batchStart = Date.now();
-      const b = await sendRunBatch(pool, p.workspaceId, p.runId, send, { limit: BATCH });
+      const b = await sendRunBatch(pool, p.workspaceId, p.runId, send, {
+        limit: batch,
+        concurrency,
+      });
+      if (b.provider) {
+        const mps = safeThroughput(b.provider);
+        concurrency = sendConcurrency(mps);
+        batch = Math.min(500, Math.max(BATCH, mps)); // about one second of sending per batch
+      }
       totals.sent += b.sent;
       totals.failed += b.failed;
       totals.skipped += b.skipped;
@@ -248,6 +258,15 @@ export const campaignSend = defineTask<{ workspaceId: string; runId: string }>({
     });
   },
 });
+
+/**
+ * Provider calls in flight at once for a number allowed `mps` messages a second: enough that a
+ * ~200 ms round trip still reaches the allowed speed, capped at 32. The pacing above still keeps
+ * the average at or under `mps`.
+ */
+export function sendConcurrency(mps: number): number {
+  return Math.min(32, Math.max(1, Math.ceil(mps / 4)));
+}
 
 function safeThroughput(provider: string): number {
   try {

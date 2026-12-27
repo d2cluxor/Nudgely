@@ -1,0 +1,193 @@
+name: Security
+
+# What each job does, how to read a failure and how to add an exception:
+# docs/SECURITY-SCANNING.md. Every action is pinned to a full commit SHA (version in the comment);
+# every downloaded binary or image is pinned by version and checked against its SHA-256.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Mondays 03:17 UTC (08:47 IST): picks up advisories published since the last change.
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GITLEAKS_VERSION: 8.30.1
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+  OSV_SCANNER_VERSION: 2.8.1
+  OSV_SCANNER_SHA256: 57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f
+
+jobs:
+  gitleaks:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0 # whole history: a secret deleted in a later commit is still leaked
+          persist-credentials: false
+      - name: Install gitleaks (pinned, checksum verified)
+        run: |
+          curl -sSfL -o gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  gitleaks.tar.gz" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf gitleaks.tar.gz -C "$RUNNER_TEMP/bin" gitleaks
+          rm gitleaks.tar.gz
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Scan full git history
+        run: |
+          gitleaks git --config .gitleaks.toml --redact --no-banner --verbose \
+            --report-format sarif --report-path "$RUNNER_TEMP/gitleaks.sarif" .
+      - name: Keep the (redacted) report
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gitleaks-report
+          path: ${{ runner.temp }}/gitleaks.sarif
+          retention-days: 14
+
+  semgrep:
+    name: Static analysis (Semgrep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    container:
+      # semgrep/semgrep:1.190.0, pinned by digest (multi-arch index).
+      image: semgrep/semgrep:1.190.0@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402
+    env:
+      SEMGREP_SEND_METRICS: 'off'
+      SEMGREP_ENABLE_VERSION_CHECK: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # Registry packs plus our own rules in .semgrep/. Findings of every severity are printed;
+      # only ERROR-severity findings fail the job (next step).
+      # Excluded registry rules (reasons in docs/SECURITY-SCANNING.md, "Semgrep exclusions"):
+      #  - detected-google-gcm-service-account: matches the placeholder text in
+      #    apps/web/src/components/rcs-forms.tsx; real key files are caught by gitleaks.
+      - name: Scan
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          semgrep scan --metrics=off --disable-version-check \
+            --config p/typescript --config p/javascript --config p/nodejs --config p/react \
+            --config p/nextjs --config p/secrets --config p/sql-injection --config .semgrep \
+            --exclude-rule generic.secrets.security.detected-google-gcm-service-account.detected-google-gcm-service-account \
+            --json-output=semgrep.json --sarif-output=semgrep.sarif
+      - name: Fail on ERROR-severity findings
+        run: |
+          python3 - <<'EOF'
+          import json, sys
+          results = json.load(open('semgrep.json'))['results']
+          errors = [r for r in results if r['extra']['severity'] == 'ERROR']
+          for r in errors:
+              print(f"::error file={r['path']},line={r['start']['line']},title={r['check_id']}::{r['extra']['message']}")
+          print(f"{len(results)} finding(s), {len(errors)} at ERROR severity")
+          sys.exit(1 if errors else 0)
+          EOF
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: semgrep-report
+          path: |
+            semgrep.json
+            semgrep.sarif
+          retention-days: 14
+
+  osv-scanner:
+    name: Vulnerable dependencies (OSV-Scanner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install osv-scanner (pinned, checksum verified)
+        run: |
+          curl -sSfL -o osv-scanner \
+            "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_amd64"
+          echo "${OSV_SCANNER_SHA256}  osv-scanner" | sha256sum --check --strict
+          chmod +x osv-scanner
+          mkdir -p "$RUNNER_TEMP/bin"
+          mv osv-scanner "$RUNNER_TEMP/bin/"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # Blocking: every known vulnerability must be fixed or accepted, with a reason and an
+      # expiry date, in osv-scanner.toml.
+      - name: Scan pnpm-lock.yaml
+        run: osv-scanner scan source --config osv-scanner.toml --lockfile pnpm-lock.yaml
+
+  pnpm-audit:
+    name: Vulnerable dependencies (pnpm audit, production, high+)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      # Second opinion from the npm advisory database. Reads the lockfile only (no install).
+      # Blocking for high and critical advisories in production dependencies.
+      - run: pnpm audit --prod --audit-level=high
+
+  dependency-review:
+    name: Dependency review
+    # Needs the dependency graph. Public repositories have it; private repositories need GitHub
+    # Code Security, so set the repository variable CODE_SECURITY_ENABLED=true once it is on.
+    if: >-
+      github.event_name == 'pull_request' &&
+      (github.event.repository.private == false || vars.CODE_SECURITY_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4.9.0
+        with:
+          fail-on-severity: high
+          # Strong copyleft licences would force us to publish our source code.
+          deny-licenses: GPL-3.0-only, GPL-3.0-or-later, AGPL-3.0-only, AGPL-3.0-or-later
+          comment-summary-in-pr: never
+
+  codeql:
+    name: CodeQL (javascript-typescript)
+    # Same requirement as dependency review for private repositories.
+    if: github.event.repository.private == false || vars.CODE_SECURITY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write # upload results to the Security tab
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:javascript-typescript

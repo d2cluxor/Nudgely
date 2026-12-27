@@ -1,0 +1,42 @@
+# Dependabot version updates (security updates are switched on in the repository settings; see
+# docs/SECURITY-SCANNING.md). pnpm workspaces are handled by the npm ecosystem from the root:
+# Dependabot reads pnpm-workspace.yaml and updates pnpm-lock.yaml.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '04:30'
+      timezone: Asia/Kolkata
+    # Wait a week before proposing a newly published version: most malicious releases are
+    # caught and pulled within days. Security updates are not delayed by this.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 10
+    labels: [dependencies]
+    commit-message:
+      prefix: deps
+    groups:
+      # One pull request a week for all minor and patch updates; majors arrive one by one.
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '04:30'
+      timezone: Asia/Kolkata
+    cooldown:
+      default-days: 7
+    labels: [dependencies]
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ['*']
+# No Dockerfiles in the repository, so no docker ecosystem entry. shopify/ is outside the pnpm
+# workspace and has no lockfile; its dependencies are managed by the Shopify CLI.

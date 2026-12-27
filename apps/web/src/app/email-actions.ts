@@ -18,6 +18,7 @@ import {
   sendTestEmail,
   updateEmailSender,
 } from '@nudgely/db';
+import { checkActionLimit } from '@/lib/action-limits';
 import { appPool } from '@/lib/db';
 import { sandboxChannelEnabled } from '@/lib/flags';
 import { requireMembership, verificationBlock } from '@/lib/session';
@@ -214,6 +215,8 @@ export async function sendTestEmailAction(
   if (blocked) return { error: blocked };
   const actor = await actorFor(slug);
   const to = String(form.get('to') ?? '').trim();
+  const over = await checkActionLimit('testEmail', actor.workspaceId);
+  if (over) return { error: over.message };
   const r = await guard(
     () =>
       sendTestEmail(appPool(), actor, id, to, async (provider, req) => {

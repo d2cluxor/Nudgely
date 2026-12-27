@@ -31,7 +31,9 @@ export function sealField(dek: Buffer, plaintext: string | Buffer, binding: Fiel
 
 export function openField(dek: Buffer, sealed: Buffer, binding: FieldBinding): Buffer {
   if (sealed.length < 29 || sealed[0] !== FORMAT_V1) throw new Error('openField: unknown format');
-  const decipher = createDecipheriv('aes-256-gcm', dek, sealed.subarray(1, 13));
+  const decipher = createDecipheriv('aes-256-gcm', dek, sealed.subarray(1, 13), {
+    authTagLength: 16,
+  });
   decipher.setAAD(aad(binding));
   decipher.setAuthTag(sealed.subarray(13, 29));
   return Buffer.concat([decipher.update(sealed.subarray(29)), decipher.final()]);

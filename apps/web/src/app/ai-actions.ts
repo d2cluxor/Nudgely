@@ -15,6 +15,7 @@ import {
   saveKnowledge,
   setChatAiPaused,
 } from '@nudgely/db';
+import { checkActionLimit } from '@/lib/action-limits';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
 import type { FormState } from './actions';
@@ -138,13 +139,11 @@ export async function previewAiAction(
   form: FormData,
 ): Promise<FormState> {
   const values = { question: str(form, 'question') };
+  const actor = await actorFor(slug);
+  const over = await checkActionLimit('aiPreview', actor.userId);
+  if (over) return { error: over.message, values };
   try {
-    const out = await previewAiReply(
-      appPool(),
-      await actorFor(slug),
-      aiResponder(),
-      values.question,
-    );
+    const out = await previewAiReply(appPool(), actor, aiResponder(), values.question);
     return {
       ok: true,
       values: {

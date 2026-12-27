@@ -1499,7 +1499,7 @@ export async function sendRunBatch(
   workspaceId: string,
   runId: string,
   send: (provider: string, req: SendRequest) => Promise<SendOutcome>,
-  opts: { limit?: number } = {},
+  opts: { limit?: number; concurrency?: number } = {},
 ): Promise<BatchResult> {
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), 500);
   const empty = { sent: 0, failed: 0, skipped: 0, remaining: 0 };
@@ -1635,8 +1635,11 @@ export async function sendRunBatch(
   if ('stop' in claim) return { state: 'stopped', ...empty };
   if ('defer' in claim) return { state: 'deferred', ...empty, deferUntil: claim.defer, campaignId: claim.campaignId };
 
-  const outcomes: Array<{ id: string; out: SendOutcome }> = [];
-  for (const m of claim.todo) {
+  // Provider calls run in parallel (up to opts.concurrency at once): one at a time, a 200 ms
+  // round trip to Meta would cap a campaign at 5 messages a second. Outcomes keep claim order.
+  const outcomes: Array<{ id: string; out: SendOutcome }> = new Array(claim.todo.length);
+  const sendOne = async (i: number) => {
+    const m = claim.todo[i]!;
     const t = claim.tpls.get(m.template_id)!;
     const { components, missing } = buildSendComponents(t.draft, {
       firstName: m.first_name,
@@ -1645,18 +1648,25 @@ export async function sendRunBatch(
       linkCode: claim.links.get(m.id) ?? null,
     });
     if (missing.length) {
-      outcomes.push({ id: m.id, out: { ok: false, errorKind: 'bad_request', errorCode: 'missing_variable' } });
-      continue;
+      outcomes[i] = { id: m.id, out: { ok: false, errorKind: 'bad_request', errorCode: 'missing_variable' } };
+      return;
     }
     try {
-      outcomes.push({
+      outcomes[i] = {
         id: m.id,
         out: await send(claim.provider, { messageId: m.id, to: m.to_address, templateName: t.name, language: t.language, components, category: t.category }),
-      });
+      };
     } catch (err) {
-      outcomes.push({ id: m.id, out: { ok: false, errorKind: 'unknown', errorCode: String((err as Error)?.message ?? err).slice(0, 60) } });
+      outcomes[i] = { id: m.id, out: { ok: false, errorKind: 'unknown', errorCode: String((err as Error)?.message ?? err).slice(0, 60) } };
     }
-  }
+  };
+  const lanes = Math.min(Math.max(opts.concurrency ?? 1, 1), 32, claim.todo.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: lanes }, async () => {
+      while (next < claim.todo.length) await sendOne(next++);
+    }),
+  );
 
   return recordBatch(pool, workspaceId, runId, outcomes, { skipped: claim.skipped, provider: claim.provider, campaignId: claim.campaignId });
 }

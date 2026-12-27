@@ -17,6 +17,7 @@ import {
   savePushPrefs,
   savePushSubscription,
 } from '@nudgely/db';
+import { checkActionLimit } from '@/lib/action-limits';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
 import type { FormState } from './actions';
@@ -42,6 +43,8 @@ export async function savePushSubscriptionAction(
   sub: { endpoint: string; p256dh: string; auth: string },
 ): Promise<Result> {
   const actor = await actorFor(slug);
+  const over = await checkActionLimit('testPush', actor.userId);
+  if (over) return { error: over.message };
   const cfg = webPushConfigFromEnv();
   if (!cfg) return { error: 'Notifications are not set up on this server yet.' };
   try {

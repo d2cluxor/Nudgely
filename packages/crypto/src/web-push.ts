@@ -208,6 +208,7 @@ export function decryptPushPayload(body: Buffer, uaPrivateKey: Buffer, auth: Buf
   const idlen = body[20]!;
   const asPublic = body.subarray(21, 21 + idlen);
   const ct = body.subarray(21 + idlen);
+  if (ct.length < 17) throw new Error('push payload too short');
   const ecdh = createECDH('prime256v1');
   ecdh.setPrivateKey(uaPrivateKey);
   const { cek, nonce } = derive(
@@ -217,7 +218,7 @@ export function decryptPushPayload(body: Buffer, uaPrivateKey: Buffer, auth: Buf
     asPublic,
     salt,
   );
-  const d = createDecipheriv('aes-128-gcm', cek, nonce);
+  const d = createDecipheriv('aes-128-gcm', cek, nonce, { authTagLength: 16 });
   d.setAuthTag(ct.subarray(ct.length - 16));
   const out = Buffer.concat([d.update(ct.subarray(0, ct.length - 16)), d.final()]);
   let end = out.length - 1;

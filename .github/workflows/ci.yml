@@ -12,17 +12,20 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# TODO(P0-1): pin third-party actions by commit SHA (doc 12 §5.2 supply-chain rule) and add
-# gitleaks, Semgrep and OSV scanning.
+# Supply-chain rule (doc 12 §5.2): every action is pinned to a full commit SHA, with the version
+# it corresponds to as a comment. Dependabot (.github/dependabot.yml) proposes updates. Security
+# scanning (gitleaks, Semgrep, OSV, dependency review, CodeQL) lives in security.yml.
 jobs:
   checks:
     name: Lint, typecheck, unit tests, build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -54,12 +57,14 @@ jobs:
       PGUSER: postgres
       PGPASSWORD: postgres
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # Applies every migration + seed twice (idempotency), runs rls_isolation_test.sql and
       # asserts app.tenant_hygiene_report() is empty — the gate from doc 04 §17.
       - run: bash db/tests/run_validation.sh
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
           cache: pnpm

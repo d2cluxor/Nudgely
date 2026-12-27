@@ -29,6 +29,7 @@ import {
   type ApiPrincipal,
   type RateState,
 } from '@nudgely/db';
+import { clientIp } from '@/lib/client-ip';
 import { appPool } from '@/lib/db';
 import { apiKeyPepper, identityHasher } from '@/lib/keys';
 
@@ -256,7 +257,7 @@ export async function handleApi(req: Request, pathParts: string[]): Promise<Resp
         'method_not_allowed',
         `${req.method} is not allowed on /v1${path}.`,
       );
-    const ip = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? null;
+    const ip = clientIp(req.headers);
     const p = await authenticateApiKey(
       appPool(),
       apiKeyPepper(),

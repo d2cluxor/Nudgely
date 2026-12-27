@@ -91,6 +91,17 @@ Now open each file and fill in the empty settings. At least:
 - `PLATFORM_OWNER_EMAILS` (web): your own email. Keep an authenticator app on your phone ready: the console asks you to set up two-step sign-in first. After sign-up, open `https://app.example.com/admin`
   and you become the platform owner (only the first time; later owners are added in the console).
 - `ALERT_WEBHOOK_URL` (all three): a Slack or Discord incoming-webhook URL for error alerts.
+- `SENTRY_DSN` (all three, optional): error tracking with stack traces (see section 7).
+- Rate limits read the visitor's address from `X-Real-IP`, which the nginx config in this repo
+  sets. Behind another proxy (Cloudflare, a load balancer), set `CLIENT_IP_HEADER` (web and ingress)
+  to the header it puts the real address in, for example `CF-Connecting-IP`. Then the server must
+  accept connections only from that proxy's address ranges (firewall or nginx `allow`/`deny`), or
+  anyone could send that header themselves. Requests with no usable address share one strict
+  limit in production rather than going unlimited. IPv6 visitors are limited per /64 network.
+  `AUTH_RATE_LIMIT=off` is ignored in production (APP_ENV unset or `production`); it exists
+  for test runs only.
+- `HEALTH_TOKEN` (web): a long random value (`openssl rand -hex 24`) for the status check in
+  section 7. Without it `/api/health/status` does not exist.
 - Meta and Shopify keys when you have the apps (see `.env.example` for each one).
 
 ```bash
@@ -190,20 +201,63 @@ Once a month, prove a backup restores (it restores into a throwaway database and
 
 ## 7. Know when something breaks
 
-- **Error alerts**: with `ALERT_WEBHOOK_URL` set, server errors in the dashboard and the link
-  server, and jobs that fail for good in the worker, post one line to your Slack or Discord
-  channel. The same alert is sent at most once per 10 minutes.
-- **Uptime**: add two HTTPS monitors in a free uptime service (for example UptimeRobot or Better
-  Stack): `https://app.example.com/api/health` and `https://go.example.com/healthz`.
-- **Worker heartbeat**: the worker's health endpoint is on localhost only. Create a check in
-  healthchecks.io (free) and ping it from cron every 5 minutes only while the worker is healthy:
+Four layers. Set up all four before the first real store.
+
+**1. Error alerts (chat).** With `ALERT_WEBHOOK_URL` set, server errors in the dashboard and the
+link server, and jobs that fail for good in the worker, post one line to your Slack or Discord
+channel. The same alert is sent at most once per 10 minutes, and at most 30 an hour.
+
+**2. Error tracking (stack traces, counts, which release).** Set `SENTRY_DSN` in all three
+`.env.local` files. Either:
+
+- **GlitchTip on your own server in India** (recommended: free, open source, and error data stays
+  in the country). Run it on a small separate server, or on this one if it has 2 GB RAM to spare,
+  following glitchtip.com/documentation/install. Create an organisation and a project, and copy its
+  DSN (`https://<key>@errors.example.in/<id>`).
+- **Sentry** (sentry.io, free tier). Data is stored outside India, so list Sentry in
+  `docs/compliance/subprocessors.md` before you use it.
+
+Nudgely sends errors without an SDK. Every value is scrubbed of email addresses, phone numbers,
+tokens and long secrets, and no request bodies, headers or cookies are ever sent. Each error carries
+the running commit (`APP_RELEASE`, set by `deploy/ecosystem.config.cjs`), so you can see which update
+broke something. At most 60 errors a minute per process are sent.
+
+**3. Outside uptime monitors** (they notice when the whole server is down). In a free uptime
+service (UptimeRobot, Better Stack, or healthchecks.io for the worker), add:
+
+| Monitor            | URL                                                                                            | Alert when                        |
+| ------------------ | ---------------------------------------------------------------------------------------------- | --------------------------------- |
+| Dashboard          | `https://app.example.com/api/health/ready`                                                     | not 200 (checks the database too) |
+| Links and webhooks | `https://go.example.com/healthz?ready=1`                                                       | not 200                           |
+| Whole service      | `https://app.example.com/api/health/status` with header `Authorization: Bearer <HEALTH_TOKEN>` | not 200                           |
+
+The status check says `ok`, or `degraded` with the problems in plain words: the worker has not run
+for 5 minutes, webhooks are waiting over 10 minutes, messages are stuck in the queue, data clean-up
+failed. It returns counts only, never customer data. Check every 1 to 5 minutes, and send alerts to
+two people's phones.
+
+**4. The local watchdog** (catches what an outside monitor cannot see: a stalled worker, a full disk,
+a certificate about to expire, a missed backup). It posts to the same Slack or Discord channel, once
+every 6 hours while a problem lasts, and says when it has recovered:
 
 ```bash
-(crontab -l 2>/dev/null; echo "*/5 * * * * curl -fsS localhost:3002/health >/dev/null && curl -fsS https://hc-ping.com/YOUR-CHECK-ID >/dev/null") | crontab -
+cat > ~/.nudgely-uptime.env <<'ENV'
+ALERT_WEBHOOK_URL='https://hooks.slack.com/services/...'
+HEALTH_TOKEN='same value as in apps/web/.env.local'
+APP_DOMAIN='app.example.com'
+ENV
+chmod 600 ~/.nudgely-uptime.env
 ```
 
-- **Logs**: `pm2 logs nudgely-worker` (or `nudgely-web`, `nudgely-ingress`). Install log rotation:
-  `pm2 install pm2-logrotate`.
+```bash
+(crontab -l 2>/dev/null; echo "*/5 * * * * $HOME/Nudgely/deploy/uptime-check.sh >> $HOME/uptime.log 2>&1") | crontab -
+```
+
+It needs the worker's health port: put `WORKER_HEALTH_PORT=3002` in `apps/worker/.env.local` (only
+localhost can reach it).
+
+**Logs:** `pm2 logs nudgely-worker` (or `nudgely-web`, `nudgely-ingress`). Install log rotation:
+`pm2 install pm2-logrotate`.
 
 ## 8. Updating
 

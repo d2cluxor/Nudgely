@@ -32,6 +32,7 @@ import {
   type MobilePrincipal,
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
+import { clientIp, ipBucket } from '@/lib/client-ip';
 import { apiKeyPepper } from '@/lib/keys';
 import { VERIFY_FIRST, needsVerification } from '@/lib/verification';
 
@@ -211,21 +212,6 @@ const BRAND_ROUTES: Array<{
   },
 ];
 
-/**
- * The caller's address for pairing limits. Behind our nginx (deploy/nginx) the last
- * X-Forwarded-For entry is the one nginx added; MOBILE_CLIENT_IP_HEADER names a header set by
- * another trusted proxy (for example cf-connecting-ip). Limits are also kept for all callers together.
- */
-function clientIp(req: Request): string {
-  const named = process.env.MOBILE_CLIENT_IP_HEADER;
-  if (named) return (req.headers.get(named) ?? '').trim().slice(0, 64) || 'unknown';
-  const xff = (req.headers.get('x-forwarded-for') ?? '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return (xff[xff.length - 1] ?? req.headers.get('x-real-ip') ?? 'unknown').slice(0, 64);
-}
-
 async function readBody(req: Request): Promise<Record<string, unknown>> {
   if (req.method === 'GET' || req.method === 'DELETE') return {};
   const declared = Number(req.headers.get('content-length') ?? '0');
@@ -266,7 +252,10 @@ function errorResponse(err: unknown): Response {
       forbidden: 403,
       rate_limited: 429,
     }[err.code];
-    return fail(status, err.code, err.message);
+    const res = fail(status, err.code, err.message);
+    // Wrong pairing codes are counted for 10 minutes (app.redeem_mobile_pairing).
+    if (err.code === 'rate_limited') res.headers.set('retry-after', '600');
+    return res;
   }
   if (err instanceof InboxError || err instanceof TeamInboxError) {
     if (err.code === 'not_found') return fail(404, 'not_found', err.message);
@@ -289,7 +278,7 @@ export async function handleMobile(req: Request, parts: string[]): Promise<Respo
         appPool(),
         apiKeyPepper(),
         body,
-        clientIp(req),
+        ipBucket(clientIp(req.headers) ?? 'unknown'),
       );
       return json(200, { token, ...(await me(principal)) });
     }

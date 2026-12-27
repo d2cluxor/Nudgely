@@ -1,0 +1,42 @@
+# gitleaks configuration for Nudgely (see docs/SECURITY-SCANNING.md).
+#
+# We start from gitleaks' built-in rules and only add narrow allowlist entries.
+# Every entry must say WHY it is safe. Prefer matching the exact fake value over
+# skipping a whole file or folder, so a real secret pasted next to it is still caught.
+# A new entry needs approval from the security owner in the pull request review.
+
+title = "Nudgely gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fake credentials used as fixtures in unit tests (not real keys)"
+regexTarget = "match"
+regexes = [
+  # packages/db/src/helpdesk.test.ts: made-up Freshdesk key for the connect test.
+  '''fd_key_12345678''',
+  # packages/db/src/helpdesk.test.ts: deliberately wrong key for the "rejected" case.
+  '''invalid_key_123''',
+  # packages/db/src/rcs.test.ts: made-up RCS client token.
+  '''tok-12345678''',
+  # packages/crypto/src/web-push.test.ts: public test vector from RFC 8291 Appendix A.
+  '''BTBZMqHH6r4Tts7J_aSIgg''',
+]
+
+[[allowlists]]
+description = "Ordinary code that the generic-api-key rule mistakes for a secret"
+regexTarget = "line"
+regexes = [
+  # packages/db/src/journeys.ts: the alphabet used to generate short link tokens, not a token.
+  '''const TOKEN_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';''',
+  # packages/db/src/channels.ts: a field name ("viaApi30d") copied from a database column.
+  '''viaApi30d: r\.mkt_api_30d''',
+]
+
+[[allowlists]]
+description = "Paths that never hold real secrets"
+paths = [
+  # Lockfile integrity hashes look like high-entropy secrets.
+  '''(^|/)pnpm-lock\.yaml$''',
+]

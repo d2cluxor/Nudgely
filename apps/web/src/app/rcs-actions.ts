@@ -13,6 +13,7 @@ import {
   saveRcsCard,
   testRcsCard,
 } from '@nudgely/db';
+import { checkActionLimit } from '@/lib/action-limits';
 import { appPool } from '@/lib/db';
 import { credentialVault } from '@/lib/keys';
 import { requireMembership } from '@/lib/session';
@@ -155,8 +156,11 @@ export async function testRcsCardAction(
   _prev: FormState,
   form: FormData,
 ): Promise<FormState> {
+  const actor = await actorFor(slug);
+  const over = await checkActionLimit('testRcs', actor.workspaceId);
+  if (over) return { error: over.message };
   try {
-    await testRcsCard(appPool(), await actorFor(slug), templateId, str(form, 'phone'));
+    await testRcsCard(appPool(), actor, templateId, str(form, 'phone'));
   } catch (err) {
     const m = known(err);
     if (m) return { error: m };

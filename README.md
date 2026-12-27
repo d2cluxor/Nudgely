@@ -930,9 +930,9 @@ close, notes, a Home summary for today, the "taking chats" switch and notificati
   90 days, and at most 10 phones per person. "Sign out this phone" on the same page, or in the
   app, ends it at once and removes its notifications. Resetting or changing the password and
   "sign out everywhere" sign out every phone too. Wrong codes are limited to 10 per address per
-  10 minutes and 300 per minute in all (kept in the database). The address is the last
-  `X-Forwarded-For` entry (the one our nginx adds); behind another proxy set
-  `MOBILE_CLIENT_IP_HEADER` (for example `cf-connecting-ip`).
+  10 minutes and 300 per minute in all (kept in the database). The address is `X-Real-IP` (set
+  by our nginx), else the last `X-Forwarded-For` entry; behind another proxy set
+  `CLIENT_IP_HEADER` (for example `cf-connecting-ip`; `MOBILE_CLIENT_IP_HEADER` still works).
 - **Linking safely:** after scanning, the app shows the server it is about to link to and warns
   when it is not the one used before. If someone else signs in on the same phone, the earlier
   person's notifications stop.
@@ -971,6 +971,36 @@ the team works. The written programme (policies, risk register, Statement of App
   staff list, console audit log); every download is logged.
 - **Public page:** `/security` lists the controls we really have, and `/.well-known/security.txt`
   gives the address for reporting a security problem.
+
+## Hardening (launch readiness)
+
+- **CI security scans** (`.github/workflows/security.yml`, details in `docs/SECURITY-SCANNING.md`):
+  gitleaks over the full history, Semgrep (registry packs plus our own rules in `.semgrep/`),
+  OSV-Scanner and `pnpm audit`, dependency review and CodeQL once GitHub Code Security is on.
+  Weekly as well as on every pull request. Every GitHub Action is pinned by commit, and Dependabot
+  proposes updates. The owner still has to switch on secret scanning, push protection and branch
+  protection in GitHub (listed in that doc).
+- **Rate limits:** one shared counter in Postgres (`app.rate_limit_hit`, migration 079), so all
+  processes agree. It covers sign-in, sign-up, password reset and verification emails, two-step
+  codes. Sign-in tries are counted before the password is checked: 5 per email from one network in
+  15 minutes, and 30 per email from anywhere in an hour, so a stranger cannot lock the real owner
+  out for long. It also covers the pay page,
+  unsubscribe page (mail apps' one-click requests get a much larger allowance) and storefront pixel per
+  address (IPv6 per /64), test sends, AI previews and personal-data
+  downloads. Signed provider webhooks are never limited by address. A limiter error lets the
+  request through. Every 429 says when to try again (`Retry-After`).
+- **Headers:** a nonce-based Content-Security-Policy on every dashboard page (no inline scripts
+  without the nonce, no `eval`), HSTS, frame blocking (the website chat button script stays
+  embeddable), and COOP that still lets Meta's signup popup answer.
+- **Error pages** show a reference code (the digest) and never the error text or stack.
+- **Error tracking:** `SENTRY_DSN` sends scrubbed errors with stack traces to Sentry or a
+  self-hosted GlitchTip. There is no SDK, and no request bodies, headers or cookies are sent.
+- **Health:** `/api/health` (alive), `/api/health/ready` (database reachable),
+  `/api/health/status` (needs `HEALTH_TOKEN`: worker ticking, webhook and message backlogs, data
+  clean-up; counts only), and ingress `/healthz?ready=1`. `deploy/uptime-check.sh` is a local
+  watchdog for cron that also checks disk, certificate expiry and backups. Setup: `docs/DEPLOY.md` §7.
+- **Load test:** `node scripts/load-test.mjs webhook|links|api|health|page`; results and targets in
+  `docs/LOAD-TEST.md`.
 
 ## App integrations (Settings → Integrations)
 

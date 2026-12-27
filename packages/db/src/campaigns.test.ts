@@ -52,6 +52,8 @@ describe.skipIf(!url)('campaigns against Postgres', () => {
   const sent: SendRequest[] = [];
   const fakeSend = async (_provider: string, req: SendRequest): Promise<SendOutcome> => {
     sent.push(req);
+    // The rejected number answers last, so parallel sends finish out of order.
+    if (req.to.endsWith('0000')) await new Promise((r) => setTimeout(r, 15));
     if (req.to.endsWith('0000')) return { ok: false, errorKind: 'invalid_recipient', errorCode: '131026' };
     return { ok: true, providerMessageId: `test.${req.messageId}`, pricingCategory: 'marketing', route: 'mm_api' };
   };
@@ -133,7 +135,7 @@ describe.skipIf(!url)('campaigns against Postgres', () => {
     const states: string[] = [];
     let skippedAtSend = 0;
     for (let i = 0; i < 5; i++) {
-      const b = await sendRunBatch(pool, ws.workspaceId, runId!, fakeSend, { limit: 3 });
+      const b = await sendRunBatch(pool, ws.workspaceId, runId!, fakeSend, { limit: 3, concurrency: 3 });
       states.push(b.state);
       skippedAtSend += b.skipped;
       if (b.state === 'done') break;

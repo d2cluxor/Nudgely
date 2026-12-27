@@ -70,7 +70,9 @@ export function openFlowPrivateKey(secret: Buffer, accountId: string, sealed: Bu
   if (sealed.length < 30 || sealed[0] !== SEAL_VERSION)
     throw new FlowDecryptError('bad_sealed_key');
   try {
-    const d = createDecipheriv('aes-256-gcm', secret, sealed.subarray(1, 13));
+    const d = createDecipheriv('aes-256-gcm', secret, sealed.subarray(1, 13), {
+      authTagLength: 16,
+    });
     d.setAAD(Buffer.from(`flow-key|${accountId}`));
     d.setAuthTag(sealed.subarray(13, 29));
     const pem = Buffer.concat([d.update(sealed.subarray(29)), d.final()]);
@@ -120,7 +122,7 @@ export function decryptFlowRequest(
   const data = Buffer.from(req.encrypted_flow_data, 'base64');
   if (iv.length !== 16 || data.length < 17) throw new FlowDecryptError('bad_payload');
   try {
-    const d = createDecipheriv('aes-128-gcm', aesKey, iv);
+    const d = createDecipheriv('aes-128-gcm', aesKey, iv, { authTagLength: 16 });
     d.setAuthTag(data.subarray(data.length - 16));
     const plain = Buffer.concat([d.update(data.subarray(0, data.length - 16)), d.final()]);
     const body = JSON.parse(plain.toString('utf8')) as unknown;

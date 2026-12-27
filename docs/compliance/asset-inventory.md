@@ -51,12 +51,12 @@ ISO 27001:2022 Annex A 5.9. SOC 2 CC6.1, C1.1. Classes: Secret / Confidential / 
 
 ## 3. Code and build
 
-| ID   | Asset             | Location                                  | Class    | Owner | Notes                                          |
-| ---- | ----------------- | ----------------------------------------- | -------- | ----- | ---------------------------------------------- |
-| C-01 | Source repository | GitHub `d2cluxor/Nudgely`                 | Internal | EL    | Org two-factor required: `<yes/no>` (gap G-08) |
-| C-02 | CI pipeline       | GitHub Actions `.github/workflows/ci.yml` | Internal | EL    | No production secrets in CI                    |
-| C-03 | Dependencies      | npm registry via `pnpm-lock.yaml`         | Internal | EL    | Scanning planned (gap G-07)                    |
-| C-04 | These documents   | `docs/compliance/`                        | Internal | SL    | Versioned in Git                               |
+| ID   | Asset             | Location                                  | Class    | Owner | Notes                                              |
+| ---- | ----------------- | ----------------------------------------- | -------- | ----- | -------------------------------------------------- |
+| C-01 | Source repository | GitHub `d2cluxor/Nudgely`                 | Internal | EL    | Org two-factor required: `<yes/no>` (gap G-08)     |
+| C-02 | CI pipeline       | GitHub Actions `.github/workflows/ci.yml` | Internal | EL    | No production secrets in CI                        |
+| C-03 | Dependencies      | npm registry via `pnpm-lock.yaml`         | Internal | EL    | OSV-Scanner, `pnpm audit`, Dependabot in CI (G-07) |
+| C-04 | These documents   | `docs/compliance/`                        | Internal | SL    | Versioned in Git                                   |
 
 ## 4. Vendor and admin accounts
 

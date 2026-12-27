@@ -83,6 +83,15 @@ so nothing waits on paperwork.
 | C10 | Native phone app (Expo, iPhone + Android): pairing, home, inbox, chat, push — ✅ Done                       | L      |
 | C11 | ISO 27001 / SOC 2 programme: policies, SoA, console evidence — ✅ Done (audit: owner)                       | L      |
 
+### Phase D: launch readiness
+
+| #   | Gap                                                                                                            | Effort |
+| --- | -------------------------------------------------------------------------------------------------------------- | ------ |
+| D1  | Hardening: CI security scans, rate limits, CSP and headers, error tracking, health checks, load test — ✅ Done | M      |
+| D2  | Required two-step sign-in for brand owners/admins, re-auth before risky actions, security alerts — **Next**    | M      |
+| D3  | Data deletion: whole-brand deletion and `shop/redact`, brand data retention, erasure replay after restore      | M      |
+| D4  | Backups to minutes (WAL archiving), master key in AWS KMS India, staging server, status page                   | M      |
+
 The older tables below stay for history: steps 6–10 and 13–18 are now inside phases A and B, and
 step 11 (admin console) is mostly done as the platform console at `/admin`.
 

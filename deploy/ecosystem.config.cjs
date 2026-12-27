@@ -5,8 +5,22 @@
 const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 
+// The running commit tags every error sent to error tracking (SENTRY_DSN), so a bug can be
+// matched to the release that introduced it. `pm2 reload` after update.sh picks up the new one.
+function release() {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- PM2 reads CommonJS
+    return require('node:child_process')
+      .execSync('git rev-parse --short=12 HEAD', { cwd: root })
+      .toString()
+      .trim();
+  } catch {
+    return '';
+  }
+}
+
 const common = {
-  env: { NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1' },
+  env: { NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1', APP_RELEASE: release() },
   max_memory_restart: '1G',
   kill_timeout: 30_000, // lets the worker finish running jobs on restart
   time: true,

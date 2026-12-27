@@ -1,0 +1,17 @@
+# OSV-Scanner exceptions (see docs/SECURITY-SCANNING.md, "Accepting a vulnerable dependency").
+#
+# Every entry is a time-limited risk acceptance, not a permanent ignore:
+#   - id:          the advisory (GHSA-... or CVE-...)
+#   - ignoreUntil: at most 90 days ahead; the scan fails again after this date
+#   - reason:      which package, how it reaches us, why it is not exploitable here, and what will
+#                  fix it. Approved by the security owner in the pull request review.
+
+[[IgnoredVulns]]
+id = "GHSA-g3hv-75wg-m249"
+ignoreUntil = 2027-03-27T00:00:00Z
+reason = "minimatch 10.2.6 (ReDoS-style slowdown from crafted glob patterns), pulled in only by apps/mobile > expo > @expo/fingerprint, a build-time tool that hashes the mobile project's own files. It never sees user input and does not run in the web, ingress or worker servers. Fixed in minimatch 11.0.1; clears when expo ships a release that depends on it (Dependabot will propose it)."
+
+[[IgnoredVulns]]
+id = "GHSA-c859-jr93-m5j4"
+ignoreUntil = 2027-03-27T00:00:00Z
+reason = "minimatch 10.2.6 minimatch.escape() output mismatch, same path as above (apps/mobile > expo > @expo/fingerprint, build time only, no user-supplied patterns, escape() not called by our code). Fixed in minimatch 11.0.8; clears with the next expo update."

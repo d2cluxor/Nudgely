@@ -67,3 +67,4 @@ export * from './partners';
 export * from './loyalty';
 export * from './integrations';
 export * from './helpdesk';
+export * from './rate-limit';

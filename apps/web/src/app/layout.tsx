@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import { Inter, JetBrains_Mono } from 'next/font/google';
+import { connection } from 'next/server';
 import './globals.css';
 
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter', display: 'swap' });
@@ -35,7 +36,9 @@ export const viewport: Viewport = {
   viewportFit: 'cover',
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  // Every page is rendered per request so its scripts carry that request's CSP nonce (proxy.ts).
+  await connection();
   return (
     <html lang="en-IN" className={`${inter.variable} ${mono.variable}`}>
       <body className="min-h-dvh font-sans antialiased">{children}</body>

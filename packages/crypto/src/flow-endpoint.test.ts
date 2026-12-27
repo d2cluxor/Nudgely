@@ -53,7 +53,7 @@ describe('flow endpoint encryption', () => {
       'base64',
     );
     const flipped = Buffer.from(iv.map((b) => ~b & 0xff));
-    const dec = createDecipheriv('aes-128-gcm', aesKey, flipped);
+    const dec = createDecipheriv('aes-128-gcm', aesKey, flipped, { authTagLength: 16 });
     dec.setAuthTag(out.subarray(out.length - 16));
     const plain = Buffer.concat([dec.update(out.subarray(0, out.length - 16)), dec.final()]);
     expect(JSON.parse(plain.toString())).toEqual({ data: { status: 'active' } });

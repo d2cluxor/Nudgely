@@ -1,4 +1,5 @@
 import { exportContactData, membershipBySlug } from '@nudgely/db';
+import { actionLimitResponse } from '@/lib/action-limits';
 import { appPool } from '@/lib/db';
 import { dataExportHtml } from '@/lib/data-export-html';
 import { getSession } from '@/lib/session';
@@ -17,6 +18,8 @@ export async function GET(
   if (!session) return new Response('Unauthorized', { status: 401 });
   const membership = await membershipBySlug(appPool(), session.user.id, slug);
   if (!membership) return new Response('Not found', { status: 404 });
+  const limited = await actionLimitResponse('dataExport', session.user.id);
+  if (limited) return limited;
   try {
     const data = await exportContactData(
       appPool(),

@@ -69,7 +69,9 @@ export class LocalKeyProvider implements KeyProvider {
 
   async decryptDataKey(wrapped: Buffer, ctx: KeyContext): Promise<Buffer> {
     if (wrapped.length !== 60) throw new Error('LocalKeyProvider: bad wrapped key length');
-    const decipher = createDecipheriv('aes-256-gcm', this.#kek, wrapped.subarray(0, 12));
+    const decipher = createDecipheriv('aes-256-gcm', this.#kek, wrapped.subarray(0, 12), {
+      authTagLength: 16,
+    });
     decipher.setAAD(Buffer.from(contextString(ctx)));
     decipher.setAuthTag(wrapped.subarray(12, 28));
     return Buffer.concat([decipher.update(wrapped.subarray(28)), decipher.final()]);

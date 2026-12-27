@@ -49,6 +49,8 @@ ISO 27001:2022 Annex A 5.8, 8.4, 8.8, 8.9, 8.19, 8.25–8.34. SOC 2 CC7.1, CC8.1
    - database job: applies every migration and the seed twice (idempotency), runs the RLS
      isolation test (`db/tests/rls_isolation_test.sql`), checks the tenant hygiene report is
      empty, and runs the database package tests (`db/tests/run_validation.sh`).
+   - security job (`.github/workflows/security.yml`): gitleaks, Semgrep, OSV-Scanner, `pnpm audit`,
+     and on pull requests dependency review (see `docs/SECURITY-SCANNING.md`).
 3. **Review:** another engineer approves the pull request before merge. The author may not
    approve their own change. When only one engineer exists, the owner or an outside reviewer
    reviews changes to auth, RLS, crypto, billing and the console; other changes may be
@@ -70,9 +72,14 @@ ISO 27001:2022 Annex A 5.8, 8.4, 8.8, 8.9, 8.19, 8.25–8.34. SOC 2 CC7.1, CC8.1
 ## 5. Dependencies and vulnerabilities
 
 - Dependencies are pinned in `pnpm-lock.yaml` and installed with `--frozen-lockfile`.
-- **Planned (gap G-07):** secret scanning (gitleaks), static analysis (Semgrep), dependency
-  vulnerability scanning (OSV or `pnpm audit`) in CI, pinning third-party Actions by commit SHA
-  (TODO already noted in `ci.yml`), and GitHub Dependabot alerts.
+- **Security scanning in CI** (`.github/workflows/security.yml`, explained in
+  `docs/SECURITY-SCANNING.md`): secret scanning over the full history (gitleaks), static analysis
+  (Semgrep registry packs plus our own rules in `.semgrep/`), dependency vulnerability scanning
+  (OSV-Scanner and `pnpm audit`), dependency review and CodeQL. Third-party Actions are pinned by
+  commit SHA and updated by Dependabot (`.github/dependabot.yml`). Exceptions are recorded in
+  `.gitleaks.toml`, `.semgrep/` or `osv-scanner.toml` with a reason, and approved by the security
+  lead in review. Still to switch on by the owner (gap G-07/G-08): GitHub secret scanning, push
+  protection, Dependabot alerts and security updates, and the checks as required.
 - Patch times after a fix is available: critical 7 days, high 30 days, medium 90 days.
 - Server: Ubuntu security updates applied at least monthly (unattended-upgrades recommended);
   Node 22 LTS (`.nvmrc`).

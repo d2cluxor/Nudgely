@@ -91,6 +91,11 @@ export function createUnsubscribeDeps(pool: Pool): UnsubscribeDeps {
   };
 }
 
+/** RFC 8058 one-click unsubscribe: what mail apps POST for List-Unsubscribe=One-Click. */
+export function isOneClickBody(body: string): boolean {
+  return /(^|&)List-Unsubscribe=One-Click(&|$)/.test(body);
+}
+
 export async function handleUnsubscribe(
   request: Request,
   token: string,
@@ -101,7 +106,7 @@ export async function handleUnsubscribe(
   try {
     if (request.method === 'POST') {
       const body = await request.text();
-      const oneClick = /(^|&)List-Unsubscribe=One-Click(&|$)/.test(body);
+      const oneClick = isOneClickBody(body);
       const r = await deps.unsubscribe(token, oneClick ? 'one_click' : 'page');
       if (!r) return oneClick ? new Response(null, { status: 404 }) : NOT_FOUND();
       if (oneClick)
