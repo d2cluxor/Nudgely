@@ -3,7 +3,12 @@
 import { revalidatePath } from 'next/cache';
 import { headers } from 'next/headers';
 import { testPushPayload } from '@nudgely/core';
-import { webPushConfigFromEnv, webPushSender } from '@nudgely/adapters';
+import {
+  expoPushConfigFromEnv,
+  expoPushSender,
+  webPushConfigFromEnv,
+  webPushSender,
+} from '@nudgely/adapters';
 import {
   PushError,
   ownPushTargets,
@@ -93,14 +98,24 @@ export async function sendTestPushAction(
 ): Promise<Result & { sent?: number; failed?: number }> {
   const actor = await actorFor(slug);
   const cfg = webPushConfigFromEnv();
-  if (!cfg) return { error: 'Notifications are not set up on this server yet.' };
   try {
-    const { targets, brand } = await ownPushTargets(appPool(), actor);
-    if (!targets.length) return { error: 'Turn notifications on for this device first.' };
-    const send = webPushSender(cfg);
+    const { targets: all, brand } = await ownPushTargets(appPool(), actor);
+    // Phone-app devices go through the Expo push service, which needs no server keys.
+    const targets = cfg ? all : all.filter((t) => t.kind === 'expo');
+    if (!targets.length)
+      return {
+        error: all.length
+          ? 'Notifications are not set up on this server yet.'
+          : 'Turn notifications on for this device first.',
+      };
+    const send = cfg ? webPushSender(cfg) : null;
+    const sendExpo = expoPushSender(expoPushConfigFromEnv());
     const payload = testPushPayload(slug, brand);
     const results = await Promise.all(
-      targets.map(async (t) => ({ subscriptionId: t.subscriptionId, ...(await send(t, payload)) })),
+      targets.map(async (t) => ({
+        subscriptionId: t.subscriptionId,
+        ...(await (t.kind === 'expo' || !send ? sendExpo(t, payload) : send(t, payload))),
+      })),
     );
     const sum = await recordOwnPushResults(appPool(), actor, results);
     page(slug);

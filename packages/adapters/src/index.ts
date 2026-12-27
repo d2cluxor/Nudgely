@@ -236,6 +236,7 @@ export function emailContext(workspaceId: string, channelAccountId: string): Ada
   };
 }
 export * from './web-push';
+export * from './expo-push';
 export {
   FreshdeskClient,
   GorgiasClient,

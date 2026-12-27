@@ -916,6 +916,40 @@ Describe a goal in plain words ("Diwali sale, 20% off for repeat buyers", "win b
 - **Apply:** creates ordinary drafts: a dynamic segment, WhatsApp templates as drafts (not submitted to Meta), and a campaign draft (not scheduled) or a journey that is switched off. **Nothing is sent, submitted or switched on** until someone on the team reviews it and does so. The send time is checked again at Apply (a plan applied after its date must get a new time). Applying twice is refused; names that are taken get a number added; if creating the drafts fails half-way, pressing Apply again finishes them.
 - **Cost and limits:** 40 AI drafts per brand per day (first drafts, automatic fixes and changes all count). The campaign card shows an estimated Meta cost for the audience. Needs `ANTHROPIC_API_KEY` (optional `AI_PLANNER_MODEL`); without a key a simple built-in demo planner drafts from keywords so the flow can be tried.
 
+## Phone app (apps/mobile, Settings → Phone app)
+
+A native app for iPhone and Android (Expo / React Native) with the team inbox: chats by Mine /
+Unassigned / Waiting / All / Closed, WhatsApp-style chat with replies, saved replies, assign,
+close, notes, a Home summary for today, the "taking chats" switch and notifications.
+
+- **Linking a phone:** Settings → Phone app shows a QR code and an 8-character code, valid
+  5 minutes and once. The phone scans it (or types the server address and code) and gets its own
+  sign-in token. The user already passed the password and two-step check on the web, so the app
+  needs no password. Only hashes of codes and tokens are stored (same pepper as API keys).
+- **Staying signed in:** a phone stays linked while used at least every 30 days, for at most
+  90 days, and at most 10 phones per person. "Sign out this phone" on the same page, or in the
+  app, ends it at once and removes its notifications. Resetting or changing the password and
+  "sign out everywhere" sign out every phone too. Wrong codes are limited to 10 per address per
+  10 minutes and 300 per minute in all (kept in the database). The address is the last
+  `X-Forwarded-For` entry (the one our nginx adds); behind another proxy set
+  `MOBILE_CLIENT_IP_HEADER` (for example `cf-connecting-ip`).
+- **Linking safely:** after scanning, the app shows the server it is about to link to and warns
+  when it is not the one used before. If someone else signs in on the same phone, the earlier
+  person's notifications stop.
+- **What it can do:** exactly what the person's role allows on the web, brand by brand (the app
+  switches between the person's brands). Replying needs a verified email, as on the web.
+- **Notifications:** the app registers an Expo push token per brand; the same rules as browser
+  notifications decide who is told (Settings → Notifications preferences apply). Tapping opens the
+  chat. Turn on Expo's push security and set `EXPO_ACCESS_TOKEN` on the worker and web server
+  in production. Apps that Expo reports as uninstalled when sending are removed; Expo's later
+  delivery receipts are not read yet, so a few dead tokens may stay until they fail 5 times.
+- **API:** `/api/mobile/*` on the web server (routes listed in `packages/core/src/mobile.ts`).
+  For the browser preview of the app in development, list its origin in `MOBILE_DEV_ORIGINS`.
+  `MOBILE_SERVER_URL` sets the address put in the QR code (default `BETTER_AUTH_URL`; set one of
+  them in production, as the request's host is only a last resort).
+- **Building:** see `apps/mobile/README.md` (Expo Go for testing, EAS Build for store apps).
+  Publishing to Play Store and App Store needs the brand's developer accounts and an EAS project.
+
 ## App integrations (Settings → Integrations)
 
 Brands connect Shiprocket, GoKwik, Shopflo, Judge.me, Gorgias and Freshdesk here so delivery problems, abandoned carts, new reviews and support tickets start WhatsApp journeys. Rules for reading each app's events are in `packages/core/src/integrations.ts`; storage and processing in migration 071 and `packages/db/src/integrations.ts`; the webhook in `apps/ingress/src/lib/app-webhooks.ts`; the screen in `apps/web/src/app/(dashboard)/w/[slug]/settings/integrations/page.tsx`.

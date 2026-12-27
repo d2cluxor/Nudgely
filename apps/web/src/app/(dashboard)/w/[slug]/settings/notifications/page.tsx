@@ -62,6 +62,15 @@ export default async function NotificationSettingsPage({
             </div>
           </div>
           <InstallCard />
+          <p className="mt-3 text-sm">
+            <Link
+              href={`/w/${slug}/settings/phone-app`}
+              className="text-primary underline"
+              data-testid="phone-app-link"
+            >
+              Get notifications in the Nudgely phone app
+            </Link>
+          </p>
         </section>
 
         <section

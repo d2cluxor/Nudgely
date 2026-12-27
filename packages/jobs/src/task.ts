@@ -41,6 +41,11 @@ export interface TaskServices {
     target: { endpoint: string; p256dh: string; auth: string },
     payload: { title: string; body: string; url: string; tag: string },
   ) => Promise<{ status: number; error?: string }>;
+  /** Tests swap in a fake Expo push sender (phone app); the worker posts to the Expo push service. */
+  expoPushSender?: (
+    target: { endpoint: string },
+    payload: { title: string; body: string; url: string; tag: string },
+  ) => Promise<{ status: number; error?: string }>;
   /** Tests swap in a fake media download; the worker uses the provider's adapter. */
   mediaDownloader?: (
     provider: string,

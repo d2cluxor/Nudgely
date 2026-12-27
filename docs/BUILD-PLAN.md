@@ -80,7 +80,8 @@ so nothing waits on paperwork.
 | C7  | Address check and RTO risk score for COD orders — ✅ Done                                                   | M      |
 | C8  | WhatsApp calling in the inbox — ✅ Done                                                                     | L      |
 | C9  | AI marketing agent that drafts campaigns and journeys — ✅ Done                                             | M      |
-| C10 | Native phone apps; ISO 27001 / SOC 2 — **Next**                                                             | L      |
+| C10 | Native phone app (Expo, iPhone + Android): pairing, home, inbox, chat, push — ✅ Done                       | L      |
+| C11 | ISO 27001 / SOC 2: policies, controls, evidence, audit — **Next**                                           | L      |
 
 The older tables below stay for history: steps 6–10 and 13–18 are now inside phases A and B, and
 step 11 (admin console) is mostly done as the platform console at `/admin`.

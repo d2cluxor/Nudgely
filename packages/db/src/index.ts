@@ -12,6 +12,7 @@ export * from './predictions';
 export * from './cod-risk';
 export * from './calls';
 export * from './ai-plans';
+export * from './mobile';
 export * from './jobs';
 export * from './channels';
 export * from './campaigns';

@@ -40,6 +40,7 @@ export * from './shopify-app';
 export * from './ai';
 export * from './email';
 export * from './push';
+export * from './mobile';
 export * from './partners';
 export * from './loyalty';
 export * from './integrations';

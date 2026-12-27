@@ -72,7 +72,7 @@ export async function getPushSettings(pool: Pool, actor: Actor): Promise<PushSet
   assertCan(actor.role, 'inbox.reply');
   return withWorkspace(pool, ctx(actor), async (db) => {
     const devices = await db.query<{ id: string; device: string; endpoint: string; created_at: Date; last_success_at: Date | null; last_error: string | null }>(
-      `select id, device, endpoint, created_at, last_success_at, last_error from push_subscriptions
+      `select id, device, case when kind = 'expo' then '' else endpoint end as endpoint, created_at, last_success_at, last_error from push_subscriptions
         where user_id = $1 order by created_at desc`,
       [actor.userId],
     );
@@ -123,8 +123,8 @@ export async function savePushSubscription(pool: Pool, actor: Actor, input: Subs
       [actor.workspaceId, actor.userId, input.endpoint, input.p256dh, input.auth, deviceLabel(input.userAgent).slice(0, 60)],
     );
     await db.query(
-      `delete from push_subscriptions where user_id = $1 and id not in
-         (select id from push_subscriptions where user_id = $1 order by created_at desc limit $2)`,
+      `delete from push_subscriptions where user_id = $1 and kind = 'web' and id not in
+         (select id from push_subscriptions where user_id = $1 and kind = 'web' order by created_at desc limit $2)`,
       [actor.userId, PUSH_MAX_DEVICES],
     );
     return { id: r.rows[0]!.id };
@@ -149,6 +149,8 @@ export interface PushTarget {
   endpoint: string;
   p256dh: string;
   auth: string;
+  /** `expo`: a phone running the Nudgely app (endpoint = Expo push token, no keys). */
+  kind: 'web' | 'expo';
 }
 export interface PushSendResult {
   subscriptionId: string;
@@ -160,12 +162,12 @@ export interface PushSendResult {
 export async function ownPushTargets(pool: Pool, actor: Actor): Promise<{ targets: PushTarget[]; brand: string }> {
   assertCan(actor.role, 'inbox.reply');
   return withWorkspace(pool, ctx(actor), async (db) => {
-    const r = await db.query<{ id: string; endpoint: string; p256dh: string; auth: string }>(
-      `select id, endpoint, p256dh, auth from push_subscriptions where user_id = $1`,
+    const r = await db.query<{ id: string; endpoint: string; p256dh: string; auth: string; kind: 'web' | 'expo' }>(
+      `select id, endpoint, p256dh, auth, kind from push_subscriptions where user_id = $1`,
       [actor.userId],
     );
     const b = await db.query<{ name: string }>(`select name from workspaces where id = $1`, [actor.workspaceId]);
-    return { brand: b.rows[0]?.name ?? '', targets: r.rows.map((x) => ({ subscriptionId: x.id, endpoint: x.endpoint, p256dh: x.p256dh, auth: x.auth })) };
+    return { brand: b.rows[0]?.name ?? '', targets: r.rows.map((x) => ({ subscriptionId: x.id, endpoint: x.endpoint, p256dh: x.p256dh, auth: x.auth, kind: x.kind })) };
   });
 }
 
@@ -295,11 +297,11 @@ async function claim(db: Queryable, workspaceId: string, limit: number): Promise
         and exists (select 1 from push_subscriptions s where s.user_id = m.user_id)`,
     [INBOX_ROLES],
   );
-  const subs = await db.query<{ id: string; user_id: string; endpoint: string; p256dh: string; auth: string }>(
-    `select id, user_id, endpoint, p256dh, auth from push_subscriptions`,
+  const subs = await db.query<{ id: string; user_id: string; endpoint: string; p256dh: string; auth: string; kind: 'web' | 'expo' }>(
+    `select id, user_id, endpoint, p256dh, auth, kind from push_subscriptions`,
   );
   const targetsOf = new Map<string, PushTarget[]>();
-  for (const s of subs.rows) targetsOf.set(s.user_id, [...(targetsOf.get(s.user_id) ?? []), { subscriptionId: s.id, endpoint: s.endpoint, p256dh: s.p256dh, auth: s.auth }]);
+  for (const s of subs.rows) targetsOf.set(s.user_id, [...(targetsOf.get(s.user_id) ?? []), { subscriptionId: s.id, endpoint: s.endpoint, p256dh: s.p256dh, auth: s.auth, kind: s.kind }]);
   const candidates = cand.rows.map((c) => ({
     userId: c.user_id,
     available: c.available ?? true,

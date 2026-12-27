@@ -32,6 +32,17 @@ const MFA_PATHS = new Set([
   '/two-factor/verify-otp',
 ]);
 
+/** Paths after which every linked phone of the user is signed out. */
+const PHONE_SIGNOUT_PATHS = new Set([
+  '/change-password',
+  '/revoke-sessions',
+  '/revoke-other-sessions',
+]);
+
+async function signOutPhones(userId: string) {
+  await authPool().query(`delete from mobile_sessions where user_id = $1`, [userId]);
+}
+
 function createAuth() {
   return betterAuth({
     appName: 'Nudgely',
@@ -49,6 +60,10 @@ function createAuth() {
       requireEmailVerification: false,
       sendResetPassword: ({ user, url }) =>
         mailer().send(resetPasswordEmail({ to: user.email, url })),
+      // Linked phones (Settings → Phone app) are signed out too.
+      onPasswordReset: async ({ user }) => {
+        await signOutPhones(user.id);
+      },
     },
     emailVerification: {
       sendOnSignUp: true,
@@ -109,6 +124,12 @@ function createAuth() {
       // A session born from a code (sign-in step or turning two-step on) counts as verified for
       // the platform console, so staff are not asked twice (see lib/mfa.ts).
       after: createAuthMiddleware(async (ctx) => {
+        // Changing the password or "sign out everywhere" also signs out linked phones.
+        if (PHONE_SIGNOUT_PATHS.has(ctx.path ?? '')) {
+          const userId = ctx.context.session?.user.id;
+          if (userId) await signOutPhones(userId);
+          return;
+        }
         if (!MFA_PATHS.has(ctx.path ?? '')) return;
         const token = ctx.context.newSession?.session.token;
         if (token)

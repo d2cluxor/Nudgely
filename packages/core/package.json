@@ -32,7 +32,8 @@
     "./campaign-plans": "./src/campaign-plans.ts",
     "./flows": "./src/flows.ts",
     "./calling": "./src/calling.ts",
-    "./marketing-plan": "./src/marketing-plan.ts"
+    "./marketing-plan": "./src/marketing-plan.ts",
+    "./mobile": "./src/mobile.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

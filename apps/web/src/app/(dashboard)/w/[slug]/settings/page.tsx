@@ -29,6 +29,12 @@ const SECTIONS = [
     description: 'Install Nudgely on your phone and get a ping for new chats.',
     live: true,
   },
+  {
+    href: 'phone-app',
+    label: 'Phone app',
+    description: 'Link the Nudgely phone app and reply to customers on the go.',
+    live: true,
+  },
   { href: 'audit', label: 'Audit log', description: 'Who changed what, and when.', live: true },
   {
     href: 'store',
