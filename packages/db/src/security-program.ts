@@ -414,13 +414,14 @@ export const RETENTION_RULES: { data: string; keptFor: string }[] = [
 // Evidence export
 // ---------------------------------------------------------------------------
 
-export const EVIDENCE_KINDS = ['tasks', 'access_reviews', 'incidents', 'retention', 'staff', 'console_audit'] as const;
+export const EVIDENCE_KINDS = ['tasks', 'access_reviews', 'incidents', 'findings', 'retention', 'staff', 'console_audit'] as const;
 export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
 
 export const EVIDENCE_INFO: Record<EvidenceKind, { label: string; description: string }> = {
   tasks: { label: 'Compliance tasks done', description: 'Every recurring task marked done, with notes and links.' },
   access_reviews: { label: 'Staff access reviews', description: 'Each person reviewed and the decision taken.' },
   incidents: { label: 'Security incidents', description: 'The incident register with CERT-In and DPDP dates.' },
+  findings: { label: 'Audit findings', description: 'Every finding, its owner, due date, fix and status.' },
   retention: { label: 'Data clean-up runs', description: 'Each nightly run and how many rows it removed.' },
   staff: { label: 'Current staff list', description: 'Who has console access today, two-step sign-in and last sign-in.' },
   console_audit: { label: 'Console audit log', description: 'Every action Nudgely staff took in the console.' },
@@ -439,6 +440,7 @@ export const EVIDENCE_COLUMNS: Record<EvidenceKind, string[]> = {
   tasks: ['task', 'done_on', 'by', 'notes', 'evidence_url', 'recorded_at'],
   access_reviews: ['review_started', 'review_completed', 'person', 'level', 'two_factor', 'last_sign_in', 'decision', 'new_level', 'note', 'decided_at', 'decided_by'],
   incidents: ['ref', 'title', 'severity', 'status', 'detected_at', 'personal_data', 'cert_in_reportable', 'cert_in_reported_at', 'dpdp_notified_at', 'brands_affected', 'root_cause', 'actions', 'closed_at'],
+  findings: ['ref', 'title', 'source', 'source_ref', 'control', 'severity', 'status', 'owner', 'due_on', 'created_at', 'closed_at', 'remediation', 'risk_acceptance', 'evidence_url'],
   retention: ['started_at', 'finished_at', 'removed', 'error'],
   staff: ['email', 'level', 'since', 'two_factor', 'last_sign_in'],
   console_audit: ['at', 'staff', 'action', 'target_type', 'target_id', 'workspace_id', 'reason'],
@@ -461,7 +463,10 @@ export async function exportEvidence(
 ): Promise<{ filename: string; csv: string; rows: number }> {
   if (!(EVIDENCE_KINDS as readonly string[]).includes(kind)) throw new SecurityProgramError('not_found', 'Unknown export.');
   if (!DATE_RE.test(from) || !DATE_RE.test(to) || from > to) throw new SecurityProgramError('invalid', 'Choose a valid date range.');
-  const rows = await call<Record<string, unknown>[]>(pool, userId, 'app.sec_export($1, $2, $3::date, $4::date)', [kind, from, to]);
+  const rows =
+    kind === 'findings'
+      ? await call<Record<string, unknown>[]>(pool, userId, 'app.sec_findings_export($1, $2::date, $3::date)', [from, to])
+      : await call<Record<string, unknown>[]>(pool, userId, 'app.sec_export($1, $2, $3::date, $4::date)', [kind, from, to]);
   return { filename: `nudgely-${kind.replace(/_/g, '-')}-${from}-to-${to}.csv`, csv: toCsv(rows, EVIDENCE_COLUMNS[kind as EvidenceKind]), rows: rows.length };
 }
 

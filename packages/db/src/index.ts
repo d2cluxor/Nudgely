@@ -68,3 +68,4 @@ export * from './loyalty';
 export * from './integrations';
 export * from './helpdesk';
 export * from './rate-limit';
+export * from './audit-findings';

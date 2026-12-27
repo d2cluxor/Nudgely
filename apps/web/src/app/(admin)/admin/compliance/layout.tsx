@@ -11,6 +11,7 @@ export default async function ComplianceLayout({ children }: { children: React.R
     { href: '/admin/compliance', label: 'Overview', exact: true },
     { href: '/admin/compliance/access-review', label: 'Access review' },
     { href: '/admin/compliance/incidents', label: 'Incidents' },
+    { href: '/admin/compliance/findings', label: 'Findings' },
     { href: '/admin/compliance/retention', label: 'Data clean-up' },
     ...(can.complianceOwner(staff.level)
       ? [{ href: '/admin/compliance/evidence', label: 'Evidence' }]
@@ -20,7 +21,7 @@ export default async function ComplianceLayout({ children }: { children: React.R
     <>
       <PageHead
         title="Compliance"
-        subtitle="Security programme for ISO 27001 and SOC 2: tasks, reviews, incidents and evidence."
+        subtitle="Security programme for ISO 27001 and SOC 2: tasks, reviews, incidents, findings and evidence."
       />
       <SubNav label="Compliance" items={tabs} />
       {children}

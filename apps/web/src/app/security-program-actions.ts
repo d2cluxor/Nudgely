@@ -4,10 +4,12 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import {
   SecurityProgramError,
+  addFindingNote,
   addIncidentNote,
   completeStaffReview,
   decideStaffAccess,
   recordTaskDone,
+  saveFinding,
   saveIncident,
   startStaffReview,
 } from '@nudgely/db';
@@ -162,5 +164,59 @@ export async function addIncidentNoteAction(
     return failure(err, { note });
   }
   revalidatePath(`${BASE}/incidents/${id}`);
+  return { ok: true };
+}
+
+// Audit findings (E10) ---------------------------------------------------------------------------
+
+const FINDING_FIELDS = [
+  'title',
+  'source',
+  'sourceRef',
+  'control',
+  'severity',
+  'status',
+  'description',
+  'remediation',
+  'riskAcceptance',
+  'evidenceUrl',
+  'ownerStaff',
+  'dueOn',
+] as const;
+
+export async function saveFindingAction(
+  id: string | null,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const { user } = await requireStaff(['owner', 'developer']);
+  const values: Record<string, string> = {};
+  for (const k of FINDING_FIELDS) values[k] = str(form, k);
+  let saved: string;
+  try {
+    saved = await saveFinding(appPool(), user.id, id, values);
+  } catch (err) {
+    return failure(err, values);
+  }
+  revalidatePath(`${BASE}/findings`);
+  revalidatePath(BASE);
+  if (!id) redirect(`${BASE}/findings/${saved}`);
+  revalidatePath(`${BASE}/findings/${id}`);
+  return { ok: true };
+}
+
+export async function addFindingNoteAction(
+  id: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const { user } = await requireStaff(['owner', 'developer']);
+  const note = str(form, 'note');
+  try {
+    await addFindingNote(appPool(), user.id, id, note);
+  } catch (err) {
+    return failure(err, { note });
+  }
+  revalidatePath(`${BASE}/findings/${id}`);
   return { ok: true };
 }

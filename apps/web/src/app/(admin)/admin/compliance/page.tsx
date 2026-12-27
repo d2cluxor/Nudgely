@@ -1,7 +1,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import clsx from 'clsx';
-import { securityOverview, taskState, type ComplianceTask, type TaskState } from '@nudgely/db';
+import {
+  findingsSummary,
+  securityOverview,
+  taskState,
+  type ComplianceTask,
+  type TaskState,
+} from '@nudgely/db';
 import { markTaskDoneAction } from '@/app/security-program-actions';
 import { Card, fmtDate, fmtTime } from '@/components/admin-ui';
 import { TaskDoneForm } from '@/components/security-forms';
@@ -129,7 +135,10 @@ function TaskCard({ task, today }: { task: ComplianceTask; today: string }) {
 
 export default async function ComplianceOverviewPage() {
   const { user } = await requireStaff(['owner', 'developer']);
-  const o = await securityOverview(appPool(), user.id);
+  const [o, fs] = await Promise.all([
+    securityOverview(appPool(), user.id),
+    findingsSummary(appPool(), user.id),
+  ]);
   const today = istToday();
   const now = nowMs();
 
@@ -154,7 +163,7 @@ export default async function ComplianceOverviewPage() {
         and registers live in the repo under <code>docs/compliance</code>.
       </p>
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <Control
           testId="control-2fa"
           title="Two-step sign-in"
@@ -176,6 +185,21 @@ export default async function ComplianceOverviewPage() {
           tone={o.certInOverdue || o.openIncidents ? 'bad' : 'good'}
           href="/admin/compliance/incidents"
           linkLabel="Incidents"
+        />
+        <Control
+          testId="control-findings"
+          title="Audit findings"
+          value={`${fs.open} open`}
+          note={
+            fs.overdue
+              ? `${fs.overdue} past the fix-by date`
+              : fs.awaitingCheck
+                ? `${fs.awaitingCheck} fixed, waiting to be checked`
+                : 'Nothing overdue.'
+          }
+          tone={fs.overdue || fs.openHigh ? 'bad' : fs.open ? 'warn' : 'good'}
+          href="/admin/compliance/findings"
+          linkLabel="Findings"
         />
         <Control
           testId="control-review"

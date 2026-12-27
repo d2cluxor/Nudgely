@@ -7,18 +7,18 @@ import type { FormState } from '@/app/actions';
 
 type Action = (prev: FormState, form: FormData) => Promise<FormState>;
 
-const inputCls =
+export const inputCls =
   'mt-1 block min-h-11 w-full rounded-md border border-border-input bg-bg px-3 text-sm shadow-xs';
-const areaCls =
+export const areaCls =
   'mt-1 block w-full rounded-md border border-border-input bg-bg px-3 py-2 text-sm shadow-xs';
-const btnPrimary =
+export const btnPrimary =
   'inline-flex min-h-11 items-center rounded-md bg-primary px-4 font-medium text-primary-fg hover:bg-primary-hover disabled:opacity-60';
 const btnSecondary =
   'inline-flex min-h-10 items-center rounded-md border border-border-input px-3 text-sm font-medium hover:bg-surface-2 disabled:opacity-60';
 const btnDanger =
   'inline-flex min-h-10 items-center rounded-md border border-danger px-3 text-sm font-medium text-danger hover:bg-danger-bg disabled:opacity-60';
 
-function Alerts({ state, ok }: { state: FormState; ok?: string }) {
+export function Alerts({ state, ok }: { state: FormState; ok?: string }) {
   return (
     <>
       {state.error ? (

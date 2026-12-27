@@ -92,6 +92,25 @@ so nothing waits on paperwork.
 | D3  | Data deletion: whole-brand deletion and `shop/redact`, brand data retention, erasure replay after restore      | M      |
 | D4  | Backups to minutes (WAL archiving), master key in AWS KMS India, staging server, status page                   | M      |
 
+### Phase E: owner-approved additions (27 Dec 2026)
+
+| #   | Item                                                                                                                | Status      |
+| --- | ------------------------------------------------------------------------------------------------------------------- | ----------- |
+| E1  | More payment gateways (Cashfree, PayU) for brands' links; Cashfree for Nudgely billing; refunds through the gateway | In progress |
+| E2  | Shopify app embedded in the Shopify admin (App Bridge, session tokens) + Shopify Billing                            | In progress |
+| E3  | Approval step before a campaign is sent                                                                             | In progress |
+| E4  | More API endpoints: create templates, campaigns, segments, journeys; analytics                                      | In progress |
+| E5  | Inbox: send videos and stickers. Journeys: send media and buttons                                                   | In progress |
+| E6  | Agencies set their own markup on prices                                                                             | Next        |
+| E7  | Custom short links and printable QR posters with the brand logo                                                     | Next        |
+| E8  | Segment export; import of an existing WhatsApp account's contacts and history                                       | Next        |
+| E9  | Release notes in the console, with a notice to brands                                                               | Next        |
+| E10 | Findings list for audits in the console                                                                             | Next        |
+
+Decisions (27 Dec 2026): 6 brand roles (no separate billing role); email stays on Resend (SES later
+at volume); brands' money always goes to their own gateway account, never through Nudgely; ad
+sales to Meta stay off by default with a one-click switch.
+
 The older tables below stay for history: steps 6–10 and 13–18 are now inside phases A and B, and
 step 11 (admin console) is mostly done as the platform console at `/admin`.
 
