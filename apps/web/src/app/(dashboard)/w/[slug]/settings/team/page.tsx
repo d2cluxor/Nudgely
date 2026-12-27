@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { can } from '@nudgely/core';
 import { listMembers, listPendingInvitations } from '@nudgely/db';
 import {
@@ -118,6 +119,22 @@ export default async function TeamPage({ params }: { params: Promise<{ slug: str
             </tbody>
           </table>
         </section>
+
+        {canManage ? (
+          <Link
+            href={`/w/${slug}/settings/team/access-review`}
+            data-testid="team-review-link"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface p-4 hover:bg-surface-2"
+          >
+            <span>
+              <span className="block font-medium">Access review</span>
+              <span className="block text-sm text-fg-muted">
+                Every 3 months, check who can use this brand and remove anyone who left.
+              </span>
+            </span>
+            <span className="text-sm text-primary">Open →</span>
+          </Link>
+        ) : null}
 
         {canManage && pending.length > 0 ? (
           <section aria-labelledby="pending-title">

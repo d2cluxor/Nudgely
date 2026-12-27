@@ -8,7 +8,7 @@ export default function LegalLayout({ children }: { children: React.ReactNode })
           <Link href="/" className="font-semibold text-primary">
             Nudgely
           </Link>
-          <nav className="ml-auto flex gap-4 text-sm text-fg-muted">
+          <nav className="ml-auto flex flex-wrap justify-end gap-x-4 gap-y-1 text-sm text-fg-muted">
             <Link href="/developers" className="hover:text-fg">
               Developers
             </Link>
@@ -20,6 +20,9 @@ export default function LegalLayout({ children }: { children: React.ReactNode })
             </Link>
             <Link href="/refund-policy" className="hover:text-fg">
               Refunds
+            </Link>
+            <Link href="/security" className="hover:text-fg">
+              Security
             </Link>
           </nav>
         </div>

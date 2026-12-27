@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 import {
   Activity,
   Building2,
+  ClipboardCheck,
   Handshake,
   LayoutDashboard,
   ScrollText,
@@ -20,6 +21,7 @@ const ICONS = {
   team: Users,
   health: Activity,
   audit: ScrollText,
+  compliance: ClipboardCheck,
 };
 
 export function AdminNav({
@@ -49,6 +51,42 @@ export function AdminNav({
             )}
           >
             <Icon aria-hidden className="size-5" />
+            {i.label}
+          </Link>
+        );
+      })}
+    </nav>
+  );
+}
+
+/** Tabs inside a console section (for example Compliance). */
+export function SubNav({
+  label,
+  items,
+}: {
+  label: string;
+  items: Array<{ href: string; label: string; exact?: boolean }>;
+}) {
+  const pathname = usePathname();
+  return (
+    <nav
+      aria-label={label}
+      className="flex gap-1 overflow-x-auto border-b border-border px-4 lg:px-8"
+    >
+      {items.map((i) => {
+        const active = i.exact ? pathname === i.href : pathname.startsWith(i.href);
+        return (
+          <Link
+            key={i.href}
+            href={i.href}
+            aria-current={active ? 'page' : undefined}
+            className={clsx(
+              '-mb-px flex min-h-11 shrink-0 items-center border-b-2 px-3 text-sm transition-colors',
+              active
+                ? 'border-amber-500 font-semibold text-fg'
+                : 'border-transparent text-fg-muted hover:text-fg',
+            )}
+          >
             {i.label}
           </Link>
         );

@@ -16,6 +16,9 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
           <Link href="/refund-policy" className="hover:text-fg">
             Refunds
           </Link>
+          <Link href="/security" className="hover:text-fg">
+            Security
+          </Link>
         </p>
       </div>
     </main>

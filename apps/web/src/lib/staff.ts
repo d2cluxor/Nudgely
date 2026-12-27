@@ -4,7 +4,7 @@ import { cache } from 'react';
 import { claimFirstOwner, staffMe, type StaffLevel, type StaffMe } from '@nudgely/db';
 import { appPool } from './db';
 import { mfaState, staffMfaRequired } from './mfa';
-import { requireUser } from './session';
+import { getSession, requireUser } from './session';
 import { verificationEnforced } from './verification';
 
 /** Emails allowed to become the first owner (PLATFORM_OWNER_EMAILS, comma separated). */
@@ -50,4 +50,26 @@ export const can = {
   openBrand: (l: StaffLevel) => l !== 'support',
   health: (l: StaffLevel) => l === 'owner' || l === 'developer',
   audit: (l: StaffLevel) => l === 'owner',
+  /** ISO 27001 / SOC 2 programme: view, record task runs and incidents. */
+  compliance: (l: StaffLevel) => l === 'owner' || l === 'developer',
+  /** Start and decide staff access reviews, export evidence. */
+  complianceOwner: (l: StaffLevel) => l === 'owner',
 };
+
+/**
+ * requireStaff for route handlers: returns the user id, or the HTTP status to answer with
+ * (no redirects or 404 pages in a file download).
+ */
+export async function staffForRoute(
+  levels: StaffLevel[],
+): Promise<{ userId: string } | { status: 401 | 403 | 404 }> {
+  const session = await getSession();
+  if (!session) return { status: 401 };
+  const staff = await staffMe(appPool(), session.user.id);
+  if (!staff || !levels.includes(staff.level)) return { status: 404 };
+  if (staffMfaRequired()) {
+    const mfa = await mfaState();
+    if (!mfa?.sessionFresh) return { status: 403 };
+  }
+  return { userId: session.user.id };
+}

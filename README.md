@@ -950,6 +950,28 @@ close, notes, a Home summary for today, the "taking chats" switch and notificati
 - **Building:** see `apps/mobile/README.md` (Expo Go for testing, EAS Build for store apps).
   Publishing to Play Store and App Store needs the brand's developer accounts and an EAS project.
 
+## Security programme (ISO 27001 / SOC 2 — console → Compliance)
+
+There is **no certificate yet**. This builds the evidence an auditor asks for, so it piles up as
+the team works. The written programme (policies, risk register, Statement of Applicability for all
+93 ISO 27001:2022 controls, SOC 2 criteria map, gap list) is in `docs/compliance/`.
+
+- **Compliance tasks:** recurring jobs such as the quarterly access review and backup restore
+  drill, the yearly pentest and policy review. Mark one done with notes and an optional https
+  evidence link; the console shows what is overdue or due soon.
+- **Access reviews:** the console owner reviews every staff member (two-step sign-in, last sign-in)
+  and keeps, removes or changes each one. Changes apply at once and are logged. Each brand's owner
+  or admin can review their own team under Settings → Team → Access review.
+- **Incidents:** a register with severity, a CERT-In 6-hour clock, a personal-data (DPDP) flag,
+  timeline notes, root cause and actions.
+- **Data clean-up:** the worker's `security-retention` job (03:40 IST daily) deletes expired raw
+  webhooks, finished webhook deliveries, expired sign-in sessions and codes, and phone sign-ins,
+  and records each run. Messages, orders and contacts follow each brand's own settings.
+- **Evidence export:** the console owner downloads CSVs (tasks, reviews, incidents, clean-up runs,
+  staff list, console audit log); every download is logged.
+- **Public page:** `/security` lists the controls we really have, and `/.well-known/security.txt`
+  gives the address for reporting a security problem.
+
 ## App integrations (Settings → Integrations)
 
 Brands connect Shiprocket, GoKwik, Shopflo, Judge.me, Gorgias and Freshdesk here so delivery problems, abandoned carts, new reviews and support tickets start WhatsApp journeys. Rules for reading each app's events are in `packages/core/src/integrations.ts`; storage and processing in migration 071 and `packages/db/src/integrations.ts`; the webhook in `apps/ingress/src/lib/app-webhooks.ts`; the screen in `apps/web/src/app/(dashboard)/w/[slug]/settings/integrations/page.tsx`.

@@ -67,6 +67,7 @@ import { pushNotify, pushNotifySweep } from './tasks/push';
 import { instagramEventsProcess, instagramEventsSweep, instagramWork } from './tasks/instagram';
 import { rcsEventsProcess, smsReportsProcess, smsSweep, smsWork } from './tasks/sms';
 import { partnerCommissionsSweep } from './tasks/partners';
+import { securityRetention } from './tasks/security';
 import { loyaltyEventsProcess, loyaltyEventsSweep } from './tasks/loyalty';
 import { integrationEventsProcess, integrationEventsSweep } from './tasks/integrations';
 import {
@@ -151,6 +152,7 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   instagramEventsSweep,
   smsSweep,
   partnerCommissionsSweep,
+  securityRetention,
   loyaltyEventsSweep,
   integrationEventsSweep,
 ];

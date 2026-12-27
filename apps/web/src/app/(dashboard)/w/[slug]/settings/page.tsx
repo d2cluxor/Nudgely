@@ -6,6 +6,12 @@ import { TopBar } from '@/components/top-bar';
 const SECTIONS = [
   { href: 'team', label: 'Team', description: 'Members, roles and invitations.', live: true },
   {
+    href: 'team/access-review',
+    label: 'Team access review',
+    description: 'Every 3 months, check who can use this brand.',
+    live: true,
+  },
+  {
     href: 'agency',
     label: 'Agency',
     description: 'Link the agency that runs your marketing and choose what it can do.',

@@ -112,8 +112,9 @@ export function listMembers(pool: Pool, actor: { userId: string; workspaceId: st
     const r = await db.query<{ user_id: string; email: string; name: string | null; role: WorkspaceRole; platform_staff: boolean; partner_seat: boolean }>(
       `select m.user_id, u.email, u.name, m.role, m.platform_staff, m.partner_seat
          from workspace_members m join users u on u.id = m.user_id
-        where m.status = 'active'
+        where m.workspace_id = $1 and m.status = 'active'
         order by array_position(enum_range(null::workspace_role), m.role), u.email`,
+      [actor.workspaceId],
     );
     return r.rows.map((x) => ({ userId: x.user_id, email: x.email, name: x.name, role: x.role, platformStaff: x.platform_staff, partnerSeat: x.partner_seat }));
   });

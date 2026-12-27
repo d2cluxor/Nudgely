@@ -79,7 +79,7 @@ export default function PrivacyPage() {
 
       <h2>How long we keep it</h2>
       <ul>
-        <li>Raw webhook payloads: about 30 days.</li>
+        <li>Raw webhook payloads: 7 days after processing (30 days if processing failed).</li>
         <li>
           Store data: while the store uses Nudgely. When a store uninstalls or closes its account,
           its data is deleted after the grace period, and backups age out after that.

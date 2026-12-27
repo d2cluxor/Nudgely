@@ -13,6 +13,7 @@ export * from './cod-risk';
 export * from './calls';
 export * from './ai-plans';
 export * from './mobile';
+export * from './security-program';
 export * from './jobs';
 export * from './channels';
 export * from './campaigns';

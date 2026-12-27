@@ -1,0 +1,6 @@
+# Nudgely security contact (RFC 9116). Report security problems here, not in public.
+Contact: mailto:security@nudgely.in
+Expires: 2027-11-30T00:00:00.000Z
+Policy: https://nudgely.in/security
+Canonical: https://nudgely.in/.well-known/security.txt
+Preferred-Languages: en, hi
