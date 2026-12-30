@@ -214,6 +214,7 @@ describe('/mcp over Streamable HTTP (handler in-process)', () => {
     const d: McpDeps & { hits: number } = {
       hits: 0,
       backend,
+      baseUrl: 'https://app.example.com',
       clientIp: () => '203.0.113.9',
       async authenticate(auth: string | null) {
         if (auth !== `Bearer ${KEY}`)
@@ -272,8 +273,81 @@ describe('/mcp over Streamable HTTP (handler in-process)', () => {
       deps(),
     );
     expect(res.status).toBe(401);
-    expect(res.headers.get('www-authenticate')).toContain('Bearer');
+    // No credentials: no error code (RFC 6750 §3.1), and where to find the auth server (RFC 9728).
+    expect(res.headers.get('www-authenticate')).toBe(
+      'Bearer resource_metadata="https://app.example.com/.well-known/oauth-protected-resource/mcp"',
+    );
+    const bad = await handleMcp(
+      new Request('https://app.example.com/mcp', {
+        method: 'POST',
+        headers: { authorization: 'Bearer nma_nope', 'content-type': 'application/json' },
+        body: '{}',
+      }),
+      deps(),
+    );
+    expect(bad.status).toBe(401);
+    expect(bad.headers.get('www-authenticate')).toMatch(
+      /^Bearer resource_metadata="https:\/\/app\.example\.com\/\.well-known\/oauth-protected-resource\/mcp", error="invalid_token"/,
+    );
     await expect(httpClient(deps(), 'pk_live_zzzzzzzz.' + 'B'.repeat(43))).rejects.toThrow();
+  });
+
+  it('answers 403 insufficient_scope with the scopes needed when an OAuth token calls beyond its grant', async () => {
+    const oauth: ApiPrincipal = {
+      ...principal(['segments:read']),
+      apiKeyId: '0190a000-0000-7000-8000-0000000000cc',
+      prefix: 'oauth',
+      oauthGrantId: '0190a000-0000-7000-8000-0000000000cc',
+      label: 'Claude via MCP',
+    };
+    const d = deps({ authenticate: async () => oauth });
+    const call = (name: string) =>
+      handleMcp(
+        new Request('https://app.example.com/mcp', {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer nma_x',
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name, arguments: { query: 'asha' } },
+          }),
+        }),
+        d,
+      );
+    const res = await call('find_contacts');
+    expect(res.status).toBe(403);
+    const h = res.headers.get('www-authenticate')!;
+    expect(h).toContain('error="insufficient_scope"');
+    expect(h).toContain('scope="contacts:read"');
+    expect(h).toContain(
+      'resource_metadata="https://app.example.com/.well-known/oauth-protected-resource/mcp"',
+    );
+    // A tool within the grant runs; an API key beyond its scopes keeps the tool's own error.
+    expect((await call('list_segments')).status).toBe(200);
+    const key = deps({ authenticate: async () => principal(['segments:read']) });
+    const viaKey = await handleMcp(
+      new Request('https://app.example.com/mcp', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${KEY}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'find_contacts', arguments: { query: 'asha' } },
+        }),
+      }),
+      key,
+    );
+    expect(viaKey.status).toBe(200);
   });
 
   it('rate-limits each key with 429 and Retry-After', async () => {

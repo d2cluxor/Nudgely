@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { listBrands, platformOverview } from '@nudgely/db';
+import { listBrands, platformOverview, staffOAuthCounts } from '@nudgely/db';
 import { BrandStatus, Card, PageHead, SetupMeter, Stat, fmtDate, inr } from '@/components/admin-ui';
 import { appPool } from '@/lib/db';
 import { can, requireStaff } from '@/lib/staff';
@@ -16,10 +16,11 @@ const TITLES = {
 
 export default async function AdminHome() {
   const { user, staff } = await requireStaff();
-  const [o, recent, stuck] = await Promise.all([
+  const [o, recent, stuck, ai] = await Promise.all([
     platformOverview(appPool(), user.id),
     listBrands(appPool(), user.id, { limit: 8 }),
     listBrands(appPool(), user.id, { filter: 'stuck', limit: 1 }),
+    staffOAuthCounts(appPool(), user.id),
   ]);
   const max = Math.max(1, ...o.signups.map((s) => s.n));
   const [title, subtitle] = TITLES[staff.level];
@@ -79,6 +80,11 @@ export default async function AdminHome() {
           <Stat label="Stores connected" value={o.stores_live} />
           <Stat label="Messages sent, 30 days" value={o.messages_30d} />
           <Stat label="Orders, 30 days" value={o.orders_30d} />
+          <Stat
+            label="AI apps connected"
+            value={ai.connections}
+            note={`${ai.brands} ${ai.brands === 1 ? 'brand' : 'brands'} · ${ai.used_7d} used this week`}
+          />
         </div>
 
         <div className="grid gap-6 lg:grid-cols-[2fr_1fr]">

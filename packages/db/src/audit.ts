@@ -17,7 +17,7 @@ export interface AuditEntry {
   summary: string;
 }
 
-const DEVELOPER_TARGETS = ['api_keys', 'webhook_endpoints', 'webhook_deliveries'];
+const DEVELOPER_TARGETS = ['api_keys', 'webhook_endpoints', 'webhook_deliveries', 'oauth_grants'];
 
 export async function listAuditLogs(
   pool: Pool,
@@ -125,6 +125,14 @@ export function summarise(action: string, before: Record<string, unknown> | null
       return `Template ${a.name} (${a.language}) submitted to WhatsApp as ${a.category}`;
     case 'channel.sandbox_added':
       return 'Test WhatsApp number added (sends nothing)';
+    case 'oauth.app_connected':
+      return `Connected ${a.client_name} to Nudgely through MCP`;
+    case 'oauth.app_updated':
+      return `Changed what ${a.client_name} may do through MCP`;
+    case 'oauth.app_revoked': {
+      const why: Record<string, string> = { member: 'disconnected', client: 'disconnected by the app', refresh_reuse: 'disconnected: a used sign-in token came back (possible copy)', code_reuse: 'disconnected: a used sign-in code came back (possible copy)' };
+      return `${a.client_name ?? 'An app'} ${why[String(a.reason)] ?? 'disconnected'}`;
+    }
     case 'campaign.created':
       return `Campaign “${a.name}” created${a.copied_from ? ' as a copy' : ''}`;
     case 'campaign.scheduled': {

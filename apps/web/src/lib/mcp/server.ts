@@ -13,8 +13,8 @@ import {
 import type { ApiPrincipal } from '@nudgely/db';
 
 /**
- * The Nudgely MCP server (A3), built per request (stateless) for one API key. Only the tools the
- * key's scopes allow are listed. No tool sends: draft_campaign makes a draft, and
+ * The Nudgely MCP server (A3), built per request (stateless) for one API key or OAuth connection.
+ * Only the tools its scopes allow are listed. No tool sends: draft_campaign makes a draft, and
  * submit_campaign_for_approval puts it in the approval queue for a person to approve in Nudgely.
  *
  * The data calls go through `McpBackend` (the API v1 and MCP functions in @nudgely/db), so tests
@@ -168,9 +168,12 @@ export function createNudgelyMcpServer(
         // Checked again at call time: the key's scopes are the source of truth.
         const missing = mcpMissingScopes(p.scopes, info);
         if (missing.length)
-          return fail(`This API key needs the “${missing.join('”, “')}” permission.`, {
-            code: 'insufficient_scope',
-          });
+          return fail(
+            `This ${p.oauthGrantId ? 'connection' : 'API key'} needs the “${missing.join('”, “')}” permission.`,
+            {
+              code: 'insufficient_scope',
+            },
+          );
         try {
           return ok(await run(args));
         } catch (err) {

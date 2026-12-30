@@ -60,6 +60,8 @@ export * from './forms';
 export * from './wa-payments';
 export * from './product-journeys';
 export * from './api-keys';
+export * from './oauth';
+export * from './oauth-fetch';
 export * from './api-v1';
 export * from './email';
 export * from './push';

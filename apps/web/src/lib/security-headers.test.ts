@@ -131,6 +131,7 @@ describe('ROUTE_HANDLER_PATH', () => {
       '/admin/compliance',
       '/join/x',
       '/w/x/media',
+      '/oauth/authorize',
     ])
       expect(ROUTE_HANDLER_PATH.test(p), p).toBe(false);
   });

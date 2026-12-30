@@ -231,6 +231,17 @@ export function claimFirstOwner(pool: Pool, userId: string, requireVerified: boo
   return call(pool, userId, 'app.staff_claim_owner($1, $2)', [requireVerified]);
 }
 
+export interface StaffOAuthCounts {
+  connections: number;
+  brands: number;
+  used_7d: number;
+}
+
+/** Live sign-in connections from AI apps (claude.ai, ChatGPT, ...) across the brands the staff member can see. */
+export function staffOAuthCounts(pool: Pool, userId: string): Promise<StaffOAuthCounts> {
+  return call(pool, userId, 'app.staff_oauth_counts($1)', []);
+}
+
 export function platformOverview(pool: Pool, userId: string): Promise<PlatformOverview> {
   return call(pool, userId, 'app.staff_overview($1)', []);
 }

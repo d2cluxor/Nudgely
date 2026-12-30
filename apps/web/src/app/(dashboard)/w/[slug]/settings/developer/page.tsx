@@ -1,9 +1,10 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { BookOpen } from 'lucide-react';
-import { SCOPE_GROUPS, can, scopesBeyondRole } from '@nudgely/core';
-import { listApiKeys } from '@nudgely/db';
+import { SCOPE_GROUPS, can, clientDisplayHost, scopeLabel, scopesBeyondRole } from '@nudgely/core';
+import { listApiKeys, listOAuthGrants, type OAuthGrantRow } from '@nudgely/db';
 import { ApiKeyList, CreateApiKey } from '@/components/api-keys';
+import { ConnectedApps } from '@/components/connected-apps';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
@@ -14,16 +15,39 @@ export const dynamic = 'force-dynamic';
 export default async function DeveloperPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
   const { user, membership } = await requireMembership(slug);
-  if (!can(membership.role, 'api_keys.manage'))
+  const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
+  const managesKeys = can(membership.role, 'api_keys.manage');
+  const grants = await listOAuthGrants(appPool(), actor);
+  const connected = (
+    <section
+      aria-labelledby="apps-title"
+      className="rounded-lg border border-border bg-surface"
+      id="connected-apps"
+    >
+      <div className="border-b border-border px-5 py-3">
+        <h2 id="apps-title" className="text-h3 font-semibold">
+          Connected apps
+        </h2>
+        <p className="text-sm text-fg-muted">
+          AI assistants such as Claude and ChatGPT that someone signed in to with Nudgely.{' '}
+          {managesKeys
+            ? 'You see every app connected to this workspace.'
+            : 'You see the apps you connected.'}
+        </p>
+      </div>
+      <ConnectedApps slug={slug} seesAll={managesKeys} apps={grants.map(grantView(user.id))} />
+    </section>
+  );
+  if (!managesKeys)
     return (
       <>
         <TopBar title="Developer" />
-        <main className="p-4 lg:p-6">
+        <main className="max-w-4xl space-y-6 p-4 lg:p-6">
           <p className="text-fg-muted">Only owners, admins and developers can manage API keys.</p>
+          {connected}
         </main>
       </>
     );
-  const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
   const keys = await listApiKeys(appPool(), actor);
   const baseUrl = (process.env.BETTER_AUTH_URL ?? 'http://localhost:3000').replace(/\/$/, '');
   const groups = SCOPE_GROUPS.map((g) => ({
@@ -69,6 +93,7 @@ export default async function DeveloperPage({ params }: { params: Promise<{ slug
             }))}
           />
         </section>
+        {connected}
         <section
           aria-labelledby="new-key-title"
           className="rounded-lg border border-border bg-surface p-5"
@@ -86,3 +111,20 @@ export default async function DeveloperPage({ params }: { params: Promise<{ slug
     </>
   );
 }
+
+const grantView = (me: string) => (g: OAuthGrantRow) => ({
+  id: g.id,
+  name: g.clientName,
+  logoUrl: g.logoUrl,
+  host:
+    g.kind && g.clientId
+      ? clientDisplayHost({ clientId: g.clientId, clientUri: g.clientUri, kind: g.kind })
+      : null,
+  approvedBy: g.approvedBy,
+  mine: g.userId === me,
+  permissions: g.scopes
+    .filter((s) => s !== 'offline_access')
+    .map((s) => ({ scope: s, label: scopeLabel(s) })),
+  createdAt: g.createdAt.toISOString(),
+  lastUsedAt: g.lastUsedAt?.toISOString() ?? null,
+});

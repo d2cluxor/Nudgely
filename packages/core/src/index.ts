@@ -73,3 +73,4 @@ export * from './popups';
 export * from './quizzes';
 export * from './reviews';
 export * from './subscriptions';
+export * from './oauth';

@@ -129,6 +129,9 @@ export interface ApiPrincipal {
   prefix: string;
   /** Set when the call comes through the MCP server (/mcp): audit labels say "via MCP". */
   via?: 'mcp';
+  /** OAuth callers (oauth.ts): the grant (also in apiKeyId) and the audit label ("Claude via MCP"). */
+  oauthGrantId?: string;
+  label?: string;
 }
 
 /** Bearer key → principal, or an ApiError (401). */

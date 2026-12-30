@@ -1129,6 +1129,71 @@ Under India's DPDP Act each brand is the data fiduciary and Nudgely is its data 
 - **Order page "Send WhatsApp message":** staff pick an approved template, preview and send; consent is checked first.
 - Owner steps: set `NUDGELY_APP_URL` in `shopify/extensions/nudgely-whatsapp-optin/src/config.js`, `npm install` in each new extension folder, `shopify app deploy`, approve network access for the checkout extension in the Partner Dashboard, keep `SHOPIFY_API_KEY`/`SHOPIFY_API_SECRET` set on the web app, then add the block in the checkout editor. Component names marked `[EXT-VERIFY]` need a check with `shopify app dev`.
 
+### Connect Claude and ChatGPT by signing in (MCP OAuth)
+
+Nudgely's MCP server at `https://<your app>/mcp` now accepts a sign-in as well as an API key. That means claude.ai and ChatGPT connectors work without anyone copying a key.
+
+**Connecting (for brands)**
+
+- **Claude:** go to Customize → Connectors → Add → Add custom connector, paste the `/mcp` address and select Connect. On Team and Enterprise plans, an Owner adds it once under Organization settings → Connectors, and each member then selects Connect.
+- **ChatGPT:** go to Plugins → + → Add custom MCP server, choose Public endpoint, paste the address and pick OAuth.
+- Claude or ChatGPT then sends you to Nudgely's **Connect an app** page (`/oauth/authorize`). If you are not signed in, you sign in first and come straight back.
+- On that page you see:
+  - the app's name and logo
+  - where it says it is from, and where you will be sent back to
+  - a warning for apps running on your own computer
+  - what it will be able to do, in plain words
+- You pick the workspace and press **Allow**, or **Cancel**.
+- Owners and admins can give everything the app asks for. Other members can give only what their own role allows; the rest is crossed out.
+- An assistant can never send anything. A campaign it drafts still waits for an owner or admin to approve it.
+
+**Seeing and stopping connected apps**
+
+- Settings → Developer → **Connected apps** lists each app that was connected by sign-in. For each one it shows who connected it, what it may do and when it was last used.
+- **Disconnect** stops an app at once.
+- Owners, admins and developers see and can disconnect every app in the workspace. Other members see and can disconnect their own.
+- Every connect, change and disconnect is in the activity log.
+
+**How it works (for developers)**
+
+- `/mcp` accepts either an API key (`pk_live_…`) or an OAuth access token (`nma_…`). OAuth tokens must have been issued for this exact `/mcp` address.
+- With no token, or a bad one, `/mcp` answers 401 with `WWW-Authenticate: Bearer resource_metadata="<app>/.well-known/oauth-protected-resource/mcp"`. Connectors use that to find the sign-in server. When a bad token was sent, the header also has `error="invalid_token"`.
+- A signed-in connection that calls a tool beyond what was allowed gets 403 with `error="insufficient_scope"` and the scopes it needs, so the app can ask again. API keys keep the tool's own error.
+- The consent form is protected against forgery. Allow and Cancel accept only a 10-minute ticket that the server signed for the signed-in person. The ticket holds every OAuth detail, so nothing can be swapped in the form. Next's own origin check also applies.
+- After Allow or Cancel, the browser goes back to the app with `code` (or `error`), `state` and `iss`.
+- Errors about an unknown app or an unregistered return address are shown on Nudgely's page and are never sent to that address.
+- The developer docs at `/developers#mcp` now have steps for Claude, Claude Code and ChatGPT, plus the endpoints for other MCP clients.
+
+**Settings:** `APP_BASE_URL` (or `BETTER_AUTH_URL`) must be the exact public https address, because the `/mcp` address people paste is built from it. `BETTER_AUTH_SECRET` also signs the consent tickets.
+
+### How the sign-in works (authorization server)
+
+People can now connect Nudgely to claude.ai (custom connectors) and ChatGPT (connectors / apps) by signing in. They no longer have to paste an API key. In Claude or ChatGPT they add the connector with the address `https://<your Nudgely address>/mcp`. The app sends them to Nudgely, where they sign in, pick a brand, see what the app is asking for in plain words, and approve or deny. API keys still work on `/mcp` as before.
+
+**What Nudgely does behind the scenes** (this follows the MCP authorization spec, version 2026-07-28):
+
+- **Discovery.** `/.well-known/oauth-protected-resource/mcp` (also served at `/.well-known/oauth-protected-resource`) tells apps that `/mcp` uses Nudgely's own sign-in. `/.well-known/oauth-authorization-server` lists the endpoints and what is supported: PKCE S256 only, `iss` in every authorization response, Client ID Metadata Documents, and dynamic registration.
+- **How apps identify themselves.** An app can use a Client ID Metadata Document: its client id is an https web address, and Nudgely fetches that address safely (public internet addresses only, no redirects, 5 seconds, 5 KB) and caches the result for 5 minutes to 24 hours. Older apps can register themselves at `/oauth/register` instead. Nudgely accepts both. Redirect addresses must match exactly, apart from apps on your own computer (`localhost` / `127.0.0.1`), which may use any port.
+- **Tokens.**
+  - An access token lasts 1 hour. A refresh token lasts 30 days and is replaced every time it is used.
+  - If an old refresh token is used again, someone may have copied it. The app is disconnected straight away, and the audit log says why.
+  - Tokens only work on this server's `/mcp`.
+  - Only hashes of tokens and codes are stored, and tokens are never written to logs.
+- **Permissions.** Apps can ask for read access to contacts, orders, segments, templates, campaigns, analytics, journeys and messages. They can also ask to create segments and draft campaigns. They can never send anything: a campaign drafted through MCP still has to be approved in Nudgely by an owner or admin. Owners and admins can give everything an app asks for. Other members can give only what their own role allows. If someone's role later changes, their apps lose what the new role can't do. If someone is suspended or leaves the brand, their apps stop working.
+- **Disconnecting.** Each member can see and disconnect their own apps under Settings → Developer → Connected apps. Owners and admins see every app connected to the brand. The app can also disconnect itself at `/oauth/revoke`. Connecting, changing and disconnecting an app all appear in the audit log.
+- **Limits.**
+  - Registration: 20 an hour per address and 1,000 an hour in total.
+  - Token requests: 60 a minute per address and 120 a minute per app.
+  - Fetching apps' metadata documents: 20 a minute per website.
+
+**Owner set-up**
+
+- Set `APP_BASE_URL` to the public https address of the web app, for example `https://app.nudgely.in`, with no trailing slash and no `/mcp`. If it isn't set, `BETTER_AUTH_URL` is used. This address becomes the OAuth issuer, and `<address>/mcp` is the server address people paste into Claude or ChatGPT. It must match exactly what people type.
+- Run migration `101_mcp_oauth.sql`.
+- The web servers must be able to make outgoing https requests to the internet, to fetch apps' metadata documents such as `https://chatgpt.com/oauth/client.json` and Claude Code's metadata document.
+- The well-known addresses must reach the web app. Make sure nginx or your CDN does not block `/.well-known/*`.
+- No new keys are needed. Tokens are random 256-bit values stored as sha-256 hashes, so no pepper is required.
+
 ## Security programme (ISO 27001 / SOC 2 — console → Compliance)
 
 There is **no certificate yet**. This builds the evidence an auditor asks for, so it piles up as

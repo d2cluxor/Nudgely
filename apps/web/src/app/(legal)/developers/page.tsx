@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { API_ENDPOINTS, MCP_RATE_LIMIT, MCP_TOOLS, SCOPE_GROUPS } from '@nudgely/core';
+import { oauthEndpoints } from '@/lib/oauth';
 
 export const metadata: Metadata = { title: 'Developers: REST API' };
 export const dynamic = 'force-dynamic';
@@ -22,7 +23,9 @@ function Code({ children }: { children: string }) {
 export default function DevelopersPage() {
   const base = `${(process.env.BETTER_AUTH_URL ?? 'http://localhost:3000').replace(/\/$/, '')}/v1`;
   const tags = [...new Set(API_ENDPOINTS.map((e) => e.tag))];
-  const mcpUrl = base.replace(/\/v1$/, '/mcp');
+  const oauth = oauthEndpoints();
+  // The exact address to paste into Claude or ChatGPT (also the OAuth resource).
+  const mcpUrl = oauth.resource;
   return (
     <>
       <h1>Nudgely REST API</h1>
@@ -115,18 +118,29 @@ export default function DevelopersPage() {
       <p>
         Nudgely is also a remote MCP server, so Claude, ChatGPT and other AI assistants can look up
         contacts, segments, templates, results and recent chats, and prepare campaigns for you. The
-        address is <code>{mcpUrl}</code> (Streamable HTTP). It uses the same keys and permissions as
-        the REST API: make a key in <strong>Settings → Developer</strong> with only the permissions
-        the assistant needs, and send it as <code>Authorization: Bearer pk_live_…</code>.
+        address is <code>{mcpUrl}</code> (Streamable HTTP). There are two ways to connect:
       </p>
+      <ul>
+        <li>
+          <strong>Sign in (OAuth)</strong>, for claude.ai and ChatGPT: add the address as a
+          connector, sign in to Nudgely when asked, pick the workspace and press{' '}
+          <strong>Allow</strong>. No key to copy. Members can give the assistant only what their own
+          role allows; owners and admins can give everything below.
+        </li>
+        <li>
+          <strong>An API key</strong>, for your own code and tools that take a header: make a key in{' '}
+          <strong>Settings → Developer</strong> with only the permissions the assistant needs, and
+          send it as <code>Authorization: Bearer pk_live_…</code>.
+        </li>
+      </ul>
       <p>
         <strong>An assistant never sends anything.</strong> <code>draft_campaign</code> makes a
         draft, and <code>submit_campaign_for_approval</code> puts it in the approval queue. A
         campaign made through MCP always waits for an owner or admin to approve it in Nudgely, even
-        if your brand has approvals switched off. Every change is in the activity log as “API key …
-        via MCP”. Each key may make {MCP_RATE_LIMIT.limit} MCP calls a minute, on top of the
-        workspace’s API limit. Without the <code>contacts:read</code> permission, names and numbers
-        in inbox results are masked and message text is hidden.
+        if your brand has approvals switched off. Every change is in the activity log with the app’s
+        or key’s name and “via MCP”. Each connection or key may make {MCP_RATE_LIMIT.limit} MCP
+        calls a minute, on top of the workspace’s API limit. Without the <code>contacts:read</code>{' '}
+        permission, names and numbers in inbox results are masked and message text is hidden.
       </p>
       <ul>
         {MCP_TOOLS.map((t) => (
@@ -135,27 +149,73 @@ export default function DevelopersPage() {
           </li>
         ))}
       </ul>
-      <h3 className="pt-2 text-h3 font-semibold">Claude</h3>
+      <h3 className="pt-2 text-h3 font-semibold">Claude (claude.ai, Desktop and mobile)</h3>
+      <ol>
+        <li>
+          Free, Pro, Max: open <strong>Customize → Connectors</strong>, select <strong>Add</strong>{' '}
+          → <strong>Add custom connector</strong>. Team and Enterprise: an Owner adds it once in{' '}
+          <strong>Organization settings → Connectors</strong>, and each member then finds it in
+          their own connectors.
+        </li>
+        <li>
+          Name it Nudgely and paste <code>{mcpUrl}</code>. Keep the sign-in options Claude marks as{' '}
+          <em>Detected</em> (OAuth, with Claude’s own client); you don’t need a client ID or secret.
+        </li>
+        <li>
+          Select <strong>Connect</strong>, sign in to Nudgely, pick the workspace and select{' '}
+          <strong>Allow</strong>.
+        </li>
+      </ol>
       <p>
-        On claude.ai (Pro, Max, Team or Enterprise):{' '}
-        <strong>Settings → Connectors → Add custom connector</strong>, name it Nudgely and paste the
-        address. Custom connectors there sign in with OAuth, which Nudgely does not offer yet. Until
-        it does, use Claude Desktop or Claude Code with your key:
+        Claude Code signs in the same way:{' '}
+        <code>{`claude mcp add --transport http nudgely ${mcpUrl}`}</code>, then run{' '}
+        <code>/mcp</code> in Claude Code to sign in. To use a key instead (for scripts and CI):
       </p>
       <Code>{`claude mcp add --transport http nudgely ${mcpUrl} \\\n  --header "Authorization: Bearer $NUDGELY_KEY"`}</Code>
-      <Code>{`// Claude Desktop: Settings → Developer → Edit config (claude_desktop_config.json)\n{\n  "mcpServers": {\n    "nudgely": {\n      "command": "npx",\n      "args": ["-y", "mcp-remote", "${mcpUrl}", "--header", "Authorization:Bearer \${NUDGELY_KEY}"],\n      "env": { "NUDGELY_KEY": "pk_live_…" }\n    }\n  }\n}`}</Code>
       <h3 className="pt-2 text-h3 font-semibold">ChatGPT</h3>
+      <ol>
+        <li>
+          Open <strong>Plugins</strong> in ChatGPT, select <strong>+</strong> →{' '}
+          <strong>Add custom MCP server</strong>. In a ChatGPT Business or Enterprise workspace, an
+          admin may first need to allow custom MCP servers (developer mode).
+        </li>
+        <li>
+          Name it Nudgely, choose <strong>Public endpoint</strong> and paste <code>{mcpUrl}</code>.
+          For authentication choose <strong>OAuth</strong>; ChatGPT finds everything else by itself.
+        </li>
+        <li>
+          Confirm the warning, create it, then sign in to Nudgely, pick the workspace and select{' '}
+          <strong>Allow</strong>.
+        </li>
+      </ol>
       <p>
-        Turn on <strong>Settings → Apps &amp; Connectors → Advanced → Developer mode</strong>, then{' '}
-        <strong>Create</strong> a connector with the address above. ChatGPT asks for OAuth or no
-        sign-in; until Nudgely offers OAuth, use the OpenAI Responses API or Agents SDK, which
-        accept a bearer key for a remote MCP server (<code>server_url</code> plus an{' '}
-        <code>authorization</code> header).
+        The OpenAI Responses API and Agents SDK can use a key instead: give the address as{' '}
+        <code>server_url</code> and the key in the <code>authorization</code> field.
+      </p>
+      <h3 className="pt-2 text-h3 font-semibold">Disconnecting</h3>
+      <p>
+        Every app connected by sign-in is listed in{' '}
+        <strong>Settings → Developer → Connected apps</strong>, with who connected it, what it may
+        do and when it was last used. <strong>Disconnect</strong> stops it at once; owners, admins
+        and developers can disconnect anyone’s, other members their own. Removing a member also ends
+        the apps they connected.
+      </p>
+      <h3 className="pt-2 text-h3 font-semibold">For developers of other MCP clients</h3>
+      <p>
+        Nudgely follows the MCP authorization spec: OAuth 2.1 with PKCE (S256 only), protected
+        resource metadata at <code>{oauth.resourceMetadata}</code> (also pointed to by{' '}
+        <code>WWW-Authenticate</code> on a 401), server metadata at{' '}
+        <code>{oauth.serverMetadata}</code>, Client ID Metadata Documents (preferred) and Dynamic
+        Client Registration, and the <code>resource</code> parameter (tokens only work for{' '}
+        <code>{mcpUrl}</code>). Redirect URIs must be https, or http on localhost / 127.0.0.1 (any
+        port) for apps on a computer. Access tokens last an hour; refresh tokens 30 days and change
+        on every use. A tool call beyond what was allowed gets 403 with{' '}
+        <code>error=&quot;insufficient_scope&quot;</code> and the scope it needs.
       </p>
       <p>
         Test it with the MCP Inspector: <code>npx @modelcontextprotocol/inspector</code>, choose
-        Streamable HTTP, paste the address and add the Authorization header. Use a{' '}
-        <code>pk_test_</code> key while you try things: it stores nothing.
+        Streamable HTTP and paste the address; use its OAuth flow, or add an Authorization header
+        with a <code>pk_test_</code> key (it stores nothing).
       </p>
 
       <h2 id="endpoints">Endpoints</h2>

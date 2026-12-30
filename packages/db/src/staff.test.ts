@@ -17,6 +17,7 @@ import {
   platformAudit,
   platformHealth,
   platformOverview,
+  staffOAuthCounts,
   removeStaff,
   setBrandSuspended,
   setStaff,
@@ -83,6 +84,8 @@ describe.skipIf(!url)('platform console against Postgres', () => {
     expect((await brandDetail(pool, u.sales.id, a.workspaceId))?.assigned.map((x) => x.email)).toEqual([u.sales.email]);
     expect(await brandDetail(pool, u.sales.id, b.workspaceId)).toBeNull();
     expect((await platformOverview(pool, u.sales.id)).brands).toBe(1);
+    expect(await staffOAuthCounts(pool, u.sales.id)).toMatchObject({ connections: 0, brands: 0 });
+    await expect(staffOAuthCounts(pool, u.brandA.id)).rejects.toMatchObject({ code: 'forbidden' });
     expect((await platformOverview(pool, u.sales.id)).mrr_inr).toBeNull();
     expect((await platformOverview(pool, u.owner.id)).mrr_inr).not.toBeNull();
     const unassigned = await listBrands(pool, u.owner.id, { search: run, filter: 'unassigned' });

@@ -131,7 +131,7 @@ const SECTIONS = [
   {
     href: 'developer',
     label: 'Developer',
-    description: 'API keys for the REST API.',
+    description: 'API keys for the REST API, and AI assistants connected with sign-in.',
     live: true,
   },
   {
