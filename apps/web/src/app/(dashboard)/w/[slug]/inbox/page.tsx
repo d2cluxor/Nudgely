@@ -28,6 +28,7 @@ import {
   activeHelpdesk,
   contactTickets,
   contactTimeline,
+  copilotPanel,
   inboxRetryStates,
   getAiSettings,
   getAutoReplies,
@@ -69,6 +70,14 @@ import {
   setClosedAction,
 } from '@/app/team-inbox-actions';
 import { addMemoryAction, deleteMemoryAction, setChatAiAction } from '@/app/ai-actions';
+import {
+  copilotDraftAction,
+  copilotImproveAction,
+  copilotSummaryAction,
+  copilotTranslateInAction,
+  copilotTranslateOutAction,
+  setAgentLanguageAction,
+} from '@/app/copilot-actions';
 import { MemoryPanel, RunButton } from '@/components/ai-forms';
 import { ActionButton } from '@/components/forms';
 import { CreateTicketButton, TicketStrip } from '@/components/helpdesk-ticket';
@@ -316,6 +325,11 @@ export default async function InboxPage({
         ])
       : [null, []];
   const openPay = q.pay === '1';
+  // AI copilot in the composer (A1): usage, languages and saved translations. Never break the inbox.
+  const copilot =
+    selected && can(membership.role, 'inbox.reply')
+      ? await copilotPanel(pool, actor, selected).catch(() => null)
+      : null;
   // WhatsApp calling: who may be called, and this customer's recent calls. Never break the inbox.
   const [callAccess, calls] =
     selected && window?.channel !== 'instagram'
@@ -675,6 +689,7 @@ export default async function InboxPage({
                       : {})}
                     mediaBase={`/w/${slug}/media`}
                     items={timeline.items}
+                    {...(copilot ? { translations: copilot.translations } : {})}
                     empty={<WaNote>No messages with this customer yet.</WaNote>}
                     sentActions={(m) => {
                       const r = retries[m.id];
@@ -709,6 +724,26 @@ export default async function InboxPage({
                   noteAction={canReply ? addNoteAction.bind(null, slug, selected) : undefined}
                   savedReplies={savedReplies}
                   firstName={contact?.firstName ?? null}
+                  {...(copilot?.enabled
+                    ? {
+                        copilot: {
+                          enabled: copilot.enabled,
+                          usedToday: copilot.usedToday,
+                          dailyCap: copilot.dailyCap,
+                          agentLanguage: copilot.agentLanguage,
+                          autoTranslate: copilot.autoTranslate,
+                          customerLanguage: copilot.customerLanguage,
+                          untranslated: copilot.untranslated,
+                          draftBlocked: copilot.draftBlocked,
+                          draft: copilotDraftAction.bind(null, slug, selected),
+                          summarise: copilotSummaryAction.bind(null, slug, selected),
+                          translateOut: copilotTranslateOutAction.bind(null, slug, selected),
+                          improve: copilotImproveAction.bind(null, slug, selected),
+                          translateIn: copilotTranslateInAction.bind(null, slug, selected),
+                          setLanguage: setAgentLanguageAction.bind(null, slug),
+                        },
+                      }
+                    : {})}
                   {...(canReply && !ig
                     ? {
                         products: {

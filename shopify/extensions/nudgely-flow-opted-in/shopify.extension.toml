@@ -1,0 +1,28 @@
+# Shopify Flow trigger: "Customer opted in (Nudgely)". Sent by the worker (shopify-flow-triggers)
+# with flowTriggerReceive. Field keys must match FLOW_TRIGGER_FIELDS in
+# packages/core/src/shopify-extensions.ts (sent verbatim; letters and spaces only).
+[[extensions]]
+name = "Customer opted in (Nudgely)"
+type = "flow_trigger"
+handle = "nudgely-customer-opted-in"
+description = "A customer agreed to receive messages from you in Nudgely (WhatsApp, email or SMS)."
+
+[settings]
+
+  [[settings.fields]]
+  type = "customer_reference"
+
+  [[settings.fields]]
+  type = "single_line_text_field"
+  key = "Channel"
+  description = "whatsapp, email or sms"
+
+  [[settings.fields]]
+  type = "single_line_text_field"
+  key = "Purpose"
+  description = "marketing or transactional (order updates)"
+
+  [[settings.fields]]
+  type = "single_line_text_field"
+  key = "Source"
+  description = "Where they opted in, e.g. shopify_thank_you, optin_form, keyword"

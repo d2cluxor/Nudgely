@@ -1,6 +1,8 @@
 import { orderSummary, parseWhatsAppOrder } from './catalog';
 import type { AdReferral, NormalizedEvent, ProviderErrorKind } from './ports/common';
 import { amountToPaise, isPayReferenceId, parseTransaction } from './wa-payments';
+import { parsePricingCost } from './max-price';
+import { mmLinkDedupeKey } from './link-events';
 
 /**
  * Pure helpers for the WhatsApp Business Cloud API (Meta Graph API): webhook routing and parsing,
@@ -67,6 +69,17 @@ export function routeMetaWebhook(payload: unknown): MetaRouteSlice[] {
               topic: 'messages',
               slice: { type: 'message', message: m, contacts, phoneNumberId },
             });
+        }
+        // Marketing Messages API link clicks and landing page views (A6).
+        for (const ua of arr(value.user_actions)) {
+          const a = parseMetaUserActions({ user_actions: [ua] })[0];
+          if (!a || a.action === 'other') continue;
+          out.push({
+            externalAccountId: phoneNumberId,
+            dedupeKey: `ua:${mmLinkDedupeKey(a)}`.slice(0, 200),
+            topic: 'user_actions',
+            slice: { type: 'user_action', action: ua },
+          });
         }
         for (const s of arr(value.statuses)) {
           const st = obj(s);
@@ -274,6 +287,22 @@ export function parseMetaSlice(slice: unknown): NormalizedEvent[] {
       },
     ];
   }
+  if (s.type === 'user_action') {
+    const a = parseMetaUserActions({ user_actions: [s.action] })[0];
+    if (!a || a.action === 'other') return [];
+    return [
+      {
+        kind: 'link_action',
+        action: a.action,
+        occurredAt: a.occurredAt,
+        dedupeKey: mmLinkDedupeKey(a),
+        ...(a.trackingToken ? { trackingToken: a.trackingToken } : {}),
+        ...(a.clickId ? { clickId: a.clickId } : {}),
+        ...(a.clickComponent ? { clickComponent: a.clickComponent } : {}),
+        ...(a.productId ? { productId: a.productId } : {}),
+      },
+    ];
+  }
   if (s.type === 'status') {
     const st = obj(s.status);
     const id = str(st?.id);
@@ -294,6 +323,9 @@ export function parseMetaSlice(slice: unknown): NormalizedEvent[] {
                 category: str(pricing.category) ?? 'unknown',
                 billable: pricing.billable !== false,
                 ...(str(pricing.type) ? { type: str(pricing.type) } : {}),
+                ...(parsePricingCost(pricing.cost)
+                  ? { cost: parsePricingCost(pricing.cost)! }
+                  : {}),
               },
             }
           : {}),
@@ -825,13 +857,19 @@ export interface MetaUserAction {
   occurredAt: Date;
   trackingToken?: string;
   clickId?: string;
+  /** Clicks only: 'cta' or 'body'. */
+  clickComponent?: string;
+  /** Clicks only: the product id set in Ads Manager. */
+  productId?: string;
 }
 
 /**
  * Reads `value.user_actions` from a messages webhook change (Marketing Messages API click and
- * landing_page_view events, added 23 Sep 2026). Both keys are optional and omitted, never null.
- * We do not store these yet: the router ignores them safely and our own short-link redirect
- * stays the source of click data. Unknown shapes give [].
+ * landing_page_view events, added 23 Sep 2026). Clicks arrive with action_type
+ * `marketing_messages_link_click` (older docs and partners say `click`); views with
+ * `landing_page_view`. tracking_token and click_id are optional and omitted, never null.
+ * action_type is an open enum: anything else is 'other' and ignored. Stored by A6 (mm_link_events).
+ * https://developers.facebook.com/documentation/business-messaging/whatsapp/marketing-messages/track-click-events
  * https://developers.facebook.com/documentation/business-messaging/whatsapp/marketing-messages/track-landing-page-views/
  */
 export function parseMetaUserActions(value: unknown): MetaUserAction[] {
@@ -841,14 +879,24 @@ export function parseMetaUserActions(value: unknown): MetaUserAction[] {
     const type = str(o?.action_type)?.toLowerCase();
     if (!o || !type) continue;
     const data = obj(o.marketing_messages_link_click_data);
-    const trackingToken = str(data?.tracking_token);
-    const clickId = str(data?.click_id);
+    const trackingToken = str(data?.tracking_token)?.slice(0, 500);
+    const clickId = str(data?.click_id)?.slice(0, 200);
+    const action: MetaUserAction['action'] =
+      type === 'landing_page_view'
+        ? 'landing_page_view'
+        : type === 'click' || type === 'marketing_messages_link_click'
+          ? 'click'
+          : 'other';
+    const component =
+      action === 'click' ? str(data?.click_component)?.toLowerCase().slice(0, 20) : undefined;
+    const productId = action === 'click' ? str(data?.product_id)?.slice(0, 100) : undefined;
     out.push({
-      action:
-        type === 'landing_page_view' ? 'landing_page_view' : type === 'click' ? 'click' : 'other',
+      action,
       occurredAt: tsToDate(o.timestamp),
       ...(trackingToken ? { trackingToken } : {}),
       ...(clickId ? { clickId } : {}),
+      ...(component ? { clickComponent: component } : {}),
+      ...(productId ? { productId } : {}),
     });
   }
   return out;
@@ -856,7 +904,8 @@ export function parseMetaUserActions(value: unknown): MetaUserAction[] {
 
 /** Where a message actually went, from the status webhook's pricing category. */
 export function routeFromPricing(category: string | undefined): 'mm_api' | 'cloud_api' | null {
-  if (category === 'marketing_lite') return 'mm_api';
+  // marketing_lite_dynamic: an MM API send with a max price (G11).
+  if (category === 'marketing_lite' || category === 'marketing_lite_dynamic') return 'mm_api';
   if (category === 'marketing') return 'cloud_api';
   return null;
 }

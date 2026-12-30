@@ -24,6 +24,7 @@ import {
   type EmailBlock,
   type EmailPurpose,
   type EmailTemplateDraft,
+  type EmailProductCard,
   type EmailValues,
   type RenderedEmail,
   type WorkspaceRole,
@@ -539,7 +540,13 @@ export async function prepareEmail(
   m: { id: string; contactId: string; to: string },
   t: Pick<EmailTemplateDraft, 'subject' | 'preheader' | 'blocks' | 'purpose'>,
   values: EmailValues,
-  opts: { linkBase: string; utm: { medium: string; campaign: string; id: string }; source?: { type: 'journey'; id: string; nodeId: string } },
+  opts: {
+    linkBase: string;
+    utm: { medium: string; campaign: string; id: string };
+    source?: { type: 'journey'; id: string; nodeId: string };
+    /** G4: product cards for a products block (picked for this recipient). */
+    products?: EmailProductCard[];
+  },
 ): Promise<RenderedEmail> {
   const brand = await brandOf(db, workspaceId);
   const filled: EmailValues = { shop_name: brand.name, shop_url: brand.shopUrl, welcome_code: brand.welcomeCode, ...values };
@@ -560,7 +567,7 @@ export async function prepareEmail(
   const footer = { brand: brand.name, address: brand.address, unsubscribeUrl, privacyUrl: brand.privacyUrl };
   // First pass finds the links; each gets a short link (reused if the message is retried).
   const urls: string[] = [];
-  renderEmail(t, filled, footer, { link: (url) => (urls.push(url), url) });
+  renderEmail(t, filled, footer, { link: (url) => (urls.push(url), url), products: opts.products });
   const codes: string[] = [];
   if (urls.length) {
     const have = await db.query<{ code: string }>(`select code from short_links where message_id = $1 order by created_at, code`, [m.id]);
@@ -578,7 +585,7 @@ export async function prepareEmail(
       }
     }
   }
-  const rendered = renderEmail(t, filled, footer, { link: (_url, i) => `${opts.linkBase}/l/${codes[i]}` });
+  const rendered = renderEmail(t, filled, footer, { link: (_url, i) => `${opts.linkBase}/l/${codes[i]}`, products: opts.products });
   await db.query(`update messages set rendered = $2 where id = $1`, [
     m.id,
     { kind: 'email', subject: rendered.subject, preheader: rendered.preheader, text: rendered.text, ...(rendered.html.length <= MAX_STORED_HTML ? { html: rendered.html } : {}) },
@@ -627,7 +634,7 @@ export async function emailGate(
 }
 
 /** SQL classifying a segment's contacts for an email campaign (review counts and the snapshot). */
-export function classifiedEmail(where: string, live: string): string {
+export function classifiedEmail(where: string, live: string, gate = ''): string {
   return `with m as (select c.id, c.email::text as email from contacts c where ${live} and (${where})),
   x as (
     select m.id, m.email,
@@ -638,6 +645,7 @@ export function classifiedEmail(where: string, live: string): string {
                       where i.contact_id = m.id and i.type = 'email' and lower(i.value) = lower(m.email)) then 'suppressed'
         when coalesce((select k.status::text from consents k where k.contact_id = m.id and k.channel = 'email' and k.purpose = 'marketing'), '') <> 'granted'
           or exists (select 1 from email_unsubscribes u where u.contact_id = m.id and u.unsubscribed_at is not null and u.applied_at is null) then 'no_consent'
+        ${gate}
       end as skip
     from m)`;
 }

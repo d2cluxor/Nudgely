@@ -1,22 +1,38 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { CreditCard, MessageCircleMore, ShieldCheck } from 'lucide-react';
-import { can, formatPaise } from '@nudgely/core';
+import {
+  META_PAYMENT_CONFIG_URL,
+  META_PAYMENTS_DOC_URL,
+  WA_PAY_GATEWAYS,
+  can,
+  chatRefundBlock,
+  formatPaise,
+  waPayGateway,
+} from '@nudgely/core';
 import { GATEWAY_LABEL, type GatewayName } from '@nudgely/core/ports';
 import {
   getPaySettings,
   getPaymentGateway,
+  listPayConfigs,
   listPaymentRequests,
   paymentSummary,
   recentPaymentLinks,
   type PaymentLinkRow,
 } from '@nudgely/db';
-import { savePaySettingsAction, updateOrderStatusAction } from '@/app/pay-actions';
+import {
+  checkPaymentNowAction,
+  savePayConfigAction,
+  savePaySettingsAction,
+  updateOrderStatusAction,
+} from '@/app/pay-actions';
+import { CheckPaymentNowButton, PayConfigForm } from '@/components/meta-pay-config';
 import { PayRequestList, PaySettingsForm } from '@/components/pay-request';
 import { payView } from '@/lib/pay-view';
 import {
   connectGatewayAction,
   disconnectGatewayAction,
+  refundChatPaymentAction,
   refundPaymentAction,
 } from '@/app/payment-actions';
 import {
@@ -87,13 +103,31 @@ export default async function PaymentsPage({ params }: { params: Promise<{ slug:
   const { slug } = await params;
   const { user, membership } = await requireMembership(slug);
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
-  const [gateway, links, waPay, requests, summary] = await Promise.all([
+  const [gateway, links, waPay, requests, summary, payConfigs] = await Promise.all([
     getPaymentGateway(appPool(), actor),
     recentPaymentLinks(appPool(), actor, 15),
     getPaySettings(appPool(), actor),
     listPaymentRequests(appPool(), actor, { limit: 30 }),
     paymentSummary(appPool(), actor),
+    listPayConfigs(appPool(), actor),
   ]);
+  const inChatOptions = WA_PAY_GATEWAYS.filter((g) => g.mode !== 'payment_link').map((g) => ({
+    value: g.value,
+    label: g.label,
+  }));
+  // G12: in-chat payments that need a hand: waiting ones to check, paid ones to refund.
+  const chatToAct = requests
+    .filter(
+      (r) => r.status === 'pending' || (r.status === 'paid' && r.refundedPaise < r.totalPaise),
+    )
+    .slice(0, 10);
+  const RECONCILE_LABEL: Record<string, string> = {
+    ok: 'Matched WhatsApp',
+    paid_late: 'Paid after it expired',
+    not_paid: 'Not paid',
+    mismatch: 'Does not match WhatsApp: check your gateway',
+    error: 'Could not check',
+  };
   const manage = can(membership.role, 'channels.manage');
   const canReply = can(membership.role, 'inbox.reply');
 
@@ -180,6 +214,131 @@ export default async function PaymentsPage({ params }: { params: Promise<{ slug:
             requests={requests.map((r) => payView(r, slug))}
             {...(canReply ? { move: updateOrderStatusAction.bind(null, slug) } : {})}
           />
+        </section>
+
+        <section
+          aria-labelledby="metapay-title"
+          className="rounded-lg border border-border bg-surface p-5"
+          data-testid="meta-pay-setup"
+        >
+          <h2 id="metapay-title" className="text-h3 font-semibold">
+            Which gateways work inside WhatsApp
+          </h2>
+          <p className="mb-3 text-sm text-fg-muted">
+            Meta lets Indian brands take payments inside WhatsApp only through these. Make a{' '}
+            <strong>payment configuration</strong> for each WhatsApp Business Account in{' '}
+            <a
+              href={META_PAYMENT_CONFIG_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="text-primary underline"
+            >
+              WhatsApp Manager
+            </a>{' '}
+            (Payment configurations), link your gateway account there, then copy the name here (
+            <a
+              href={META_PAYMENTS_DOC_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="text-primary underline"
+            >
+              Meta’s guide
+            </a>
+            ).
+          </p>
+          <table className="mb-5 w-full text-left text-sm" data-testid="wapay-gateways">
+            <thead className="text-fg-muted">
+              <tr>
+                <th className="py-1 pr-3 font-medium">Gateway</th>
+                <th className="py-1 pr-3 font-medium">How customers pay</th>
+                <th className="py-1 font-medium">Refunds</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {WA_PAY_GATEWAYS.map((g) => (
+                <tr key={g.value}>
+                  <td className="py-1.5 pr-3 font-medium">{g.label}</td>
+                  <td className="py-1.5 pr-3">
+                    {g.mode === 'payment_link' ? 'Payment link (fallback)' : 'Inside WhatsApp'}
+                  </td>
+                  <td className="py-1.5 text-fg-muted">{g.note}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {payConfigs.filter((c) => !c.sandbox).length > 1 ? (
+            <div className="space-y-4">
+              <p className="text-sm font-medium">
+                A different configuration per WhatsApp number (optional)
+              </p>
+              {payConfigs
+                .filter((c) => !c.sandbox)
+                .map((c) => (
+                  <div key={c.channelAccountId} className="rounded-md border border-border p-3">
+                    <p className="mb-2 text-sm font-medium">
+                      {c.numberName}
+                      {c.phone ? <span className="text-fg-muted"> · {c.phone}</span> : null}
+                    </p>
+                    <PayConfigForm
+                      action={savePayConfigAction.bind(null, slug, c.channelAccountId)}
+                      label={c.numberName}
+                      current={{ provider: c.provider, configurationName: c.configurationName }}
+                      options={inChatOptions}
+                      canEdit={manage}
+                    />
+                  </div>
+                ))}
+            </div>
+          ) : null}
+          {chatToAct.length ? (
+            <div className="mt-5">
+              <p className="mb-2 text-sm font-medium">Check or refund in-chat payments</p>
+              <ul className="divide-y divide-border" data-testid="wapay-actions">
+                {chatToAct.map((r) => {
+                  const block =
+                    r.status === 'paid'
+                      ? chatRefundBlock({
+                          provider: r.provider,
+                          status: r.status,
+                          pgTransactionId: r.pgTransactionId,
+                          connectedGateway: gateway?.provider ?? null,
+                          sandbox: r.sandbox,
+                        })
+                      : null;
+                  const left = r.totalPaise - r.refundedPaise;
+                  return (
+                    <li key={r.id} className="flex flex-wrap items-center gap-3 py-2 text-sm">
+                      <span className="min-w-0 flex-1">
+                        <span className="block font-medium">
+                          {r.contactName ?? r.contactPhone ?? 'Customer'} ·{' '}
+                          {formatPaise(r.totalPaise)}
+                        </span>
+                        <span className="block text-xs text-fg-subtle">
+                          {r.status === 'paid' ? 'Paid' : 'Waiting'} via{' '}
+                          {waPayGateway(r.provider)?.label ?? r.provider}
+                          {r.reconcileResult ? ` · ${RECONCILE_LABEL[r.reconcileResult]}` : ''}
+                          {r.refundedPaise > 0 ? ` · ${formatPaise(r.refundedPaise)} refunded` : ''}
+                          {r.status === 'paid' && block ? ` · ${block}` : ''}
+                        </span>
+                      </span>
+                      {r.status === 'pending' && canReply ? (
+                        <CheckPaymentNowButton
+                          action={checkPaymentNowAction.bind(null, slug, r.id)}
+                        />
+                      ) : null}
+                      {r.status === 'paid' && !block && manage ? (
+                        <RefundForm
+                          action={refundChatPaymentAction.bind(null, slug, r.id)}
+                          maxRupees={(left / 100).toFixed(2)}
+                          gatewayName={waPayGateway(r.provider)?.label ?? r.provider}
+                        />
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : null}
         </section>
 
         <p className="text-fg-muted">

@@ -164,9 +164,11 @@ describe('landing_page_view webhook', () => {
     ],
   };
 
-  it('is accepted without errors and creates no message or status slices', () => {
+  it('is routed as user_actions slices (A6 stores them), never as messages or statuses', () => {
     expect(() => routeMetaWebhook(payload)).not.toThrow();
-    expect(routeMetaWebhook(payload)).toEqual([]);
+    const slices = routeMetaWebhook(payload);
+    expect(slices.map((s) => s.topic)).toEqual(['user_actions', 'user_actions']);
+    expect(slices[0]!.dedupeKey).toBe('ua:landing_page_view:c:c1');
   });
 
   it('can be read into typed user actions (optional keys omitted)', () => {

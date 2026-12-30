@@ -9,3 +9,4 @@ export * from './instagram';
 export * from './sms';
 export * from './rcs';
 export * from './helpdesk';
+export * from './subscriptions';

@@ -1,4 +1,4 @@
-import { assertCan, type WorkspaceRole } from '@nudgely/core';
+import { assertCan, chatRefundBlock, type WorkspaceRole } from '@nudgely/core';
 import {
   GATEWAY_LABEL,
   ProviderError,
@@ -634,8 +634,10 @@ async function advanceRefund(
     const r = (
       await db.query<RefundWork>(
         `select f.id, f.gateway_id, f.provider, f.amount::text, f.reason, f.attempts, f.provider_refund_id, f.created_at,
-                l.id as link_id, l.provider_ref as link_ref, l.provider_payment_ref as payment_ref
-           from payment_refunds f join payment_links l on l.id = f.payment_link_id
+                coalesce(l.id, w.id) as link_id, l.provider_ref as link_ref, coalesce(l.provider_payment_ref, w.pg_transaction_id) as payment_ref
+           from payment_refunds f
+           left join payment_links l on l.id = f.payment_link_id
+           left join wa_payment_requests w on w.id = f.wa_payment_request_id
           where f.id = $1 and f.status = 'pending'`,
         [refundId],
       )
@@ -674,6 +676,7 @@ async function advanceRefund(
       return g.status === 'pending' ? 'pending' : g.status;
     }
     let paymentRef = r.payment_ref;
+    // (An in-chat payment, G12, has no link: its payment id came from WhatsApp's payment status.)
     if (!paymentRef && r.link_ref) {
       // Paid before we kept the payment reference: ask the gateway for it once.
       paymentRef = (await provider.fetchLink(gw.keys, r.link_ref)).paymentRef ?? null;
@@ -709,4 +712,83 @@ async function advanceRefund(
       return final ? ('failed' as const) : ('pending' as const);
     });
   }
+}
+
+// ---------------------------------------------------------------------------
+// G12: refunds of payments taken inside WhatsApp (Meta Payments API India)
+// ---------------------------------------------------------------------------
+
+export interface ChatRefundInput {
+  requestId: string;
+  amountPaise: number;
+  reason?: string | null;
+}
+
+/**
+ * An owner or admin refunds an in-chat payment through the brand's connected gateway (E1), when
+ * that gateway (Razorpay or PayU) took the payment: the refund is made against the gateway payment
+ * id WhatsApp reported (pg_transaction_id), with the same idempotency and retries as link refunds.
+ * BillDesk, Zaakpay and UPI payments are refunded from the brand's own dashboard.
+ */
+export async function requestChatPaymentRefund(
+  pool: Pool,
+  vault: CredentialVault,
+  providers: GatewayProviders,
+  actor: Actor,
+  input: ChatRefundInput,
+): Promise<PaymentRefundRow> {
+  assertCan(actor.role, 'channels.manage');
+  if (actor.role !== 'owner' && actor.role !== 'admin') throw new PaymentError('invalid', 'Only owners and admins can refund payments.');
+  if (!UUID_RE.test(input.requestId)) throw new PaymentError('not_found', 'That payment was not found.');
+  const amountPaise = Number(input.amountPaise);
+  if (!Number.isSafeInteger(amountPaise) || amountPaise < 100)
+    throw new PaymentError('invalid', 'Refund at least ₹1, in rupees and paise (for example 249.50).');
+  const reason = input.reason?.trim().slice(0, 200) || null;
+  const refund = await withWorkspace(pool, ctx(actor), async (db) => {
+    const w = (
+      await db.query<{ id: string; status: string; provider: string; pg_transaction_id: string | null; total_paise: string; account_provider: string }>(
+        `select r.id, r.status, r.provider, r.pg_transaction_id, r.total_paise::text, a.provider as account_provider
+           from wa_payment_requests r join channel_accounts a on a.id = r.channel_account_id where r.id = $1 for update of r`,
+        [input.requestId],
+      )
+    ).rows[0];
+    if (!w) throw new PaymentError('not_found', 'That payment was not found.');
+    const gw = (
+      await db.query<{ id: string; provider: string; mode: 'test' | 'live' }>(
+        `select id, provider, mode from payment_gateways where status = 'active' order by connected_at desc limit 1`,
+      )
+    ).rows[0];
+    const block = chatRefundBlock({
+      provider: w.provider,
+      status: w.status,
+      pgTransactionId: w.pg_transaction_id,
+      connectedGateway: gw?.provider ?? null,
+      sandbox: w.account_provider === 'sandbox',
+    });
+    if (block) throw new PaymentError('invalid', block);
+    const done = (
+      await db.query<{ n: string }>(`select coalesce(sum(amount), 0)::text as n from payment_refunds where wa_payment_request_id = $1 and status <> 'failed'`, [w.id])
+    ).rows[0]!;
+    const left = Number(w.total_paise) - toPaiseInt(done.n);
+    if (left <= 0) throw new PaymentError('conflict', 'This payment is already fully refunded.');
+    if (amountPaise > left) throw new PaymentError('invalid', `You can refund at most ₹${(left / 100).toFixed(2)} on this payment.`);
+    const r = await db.query<{ id: string }>(
+      `insert into payment_refunds (workspace_id, wa_payment_request_id, gateway_id, provider, amount, reason, test_mode, created_by)
+       values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
+      [actor.workspaceId, w.id, gw!.id, w.provider, (amountPaise / 100).toFixed(2), reason, gw!.mode === 'test', actor.userId],
+    );
+    const id = r.rows[0]!.id;
+    await audit(db, actor, 'payment.refund_requested', id, { wa_payment_request_id: w.id, provider: w.provider, amount_paise: amountPaise, reason }, 'payment_refunds');
+    return { id };
+  });
+  await advanceRefund(pool, vault, providers, actor.workspaceId, refund.id);
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const r = (
+      await db.query<{ id: string; amount: string; status: PaymentRefundRow['status']; reason: string | null; last_error: string | null; created_at: Date; processed_at: Date | null }>(
+        `select id, amount::text, status, reason, last_error, created_at, processed_at from payment_refunds where id = $1`,
+        [refund.id],
+      )
+    ).rows[0]!;
+    return { id: r.id, amountPaise: toPaiseInt(r.amount), status: r.status, reason: r.reason, lastError: r.last_error, createdAt: r.created_at, processedAt: r.processed_at };
+  });
 }

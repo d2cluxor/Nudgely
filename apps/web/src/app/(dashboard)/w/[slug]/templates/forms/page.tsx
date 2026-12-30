@@ -47,7 +47,10 @@ export default async function FormsPage({
             Forms open inside WhatsApp, so customers sign up, give feedback, book a callback or ask
             for a return without leaving the chat. Answers can fill in the contact (name, email,
             birthday, your own fields), add a tag and record a marketing opt-in. Send a form from
-            the inbox, or add an “Open a form” button to a template for campaigns and journeys.
+            the inbox, or add an “Open a form” button to a template for campaigns and journeys.{' '}
+            <Link href={`/w/${slug}/templates/quizzes`} className="text-primary hover:underline">
+              Product-finder quizzes →
+            </Link>
           </p>
           {canWrite ? (
             <ActionButton action={createFormAction.bind(null, slug, null)} label="New blank form" />

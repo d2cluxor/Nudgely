@@ -18,6 +18,10 @@ export const INGRESS_LIMITS = {
   unsubscribe: { limit: 60, windowSeconds: 10 * 60 },
   /** RFC 8058 one-click unsubscribes: mail providers send these from shared servers. */
   unsubscribeOneClick: { limit: 1000, windowSeconds: 10 * 60 },
+  /** Website pop-up views (G7): many shoppers share one carrier address. */
+  popupView: { limit: 600, windowSeconds: 60 },
+  /** Website pop-up sign-ups (G7): a person signs up once; this stops floods and number guessing. */
+  popupSubmit: { limit: 30, windowSeconds: 10 * 60 },
 } satisfies Record<string, RateLimitRule>;
 
 export type IngressLimit = keyof typeof INGRESS_LIMITS;

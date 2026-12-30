@@ -1,6 +1,7 @@
 'use client';
 
 import { Plus, Trash2, X } from 'lucide-react';
+import { REC_STRATEGIES, REC_STRATEGY_LABELS } from '@nudgely/core/recommendations';
 import {
   GOAL_OPTIONS,
   RULE_FIELDS,
@@ -44,6 +45,8 @@ export interface EditorOptions extends MediaOptions {
   emailTemplates: Array<{ id: string; name: string; purpose: string }>;
   smsTemplates: Array<{ id: string; name: string; purpose: string; ready: boolean }>;
   triggers: Array<{ value: string; label: string }>;
+  /** G2: code pools a send step can hand out codes from. */
+  discountPools?: Array<{ id: string; name: string; description: string }>;
 }
 
 type Choice = WaitChoice & { label?: string };
@@ -617,6 +620,13 @@ export function Inspector({
               consent).
             </span>
           </label>
+          <CommerceStepOptions
+            config={c}
+            set={set}
+            options={options}
+            disabled={disabled}
+            session={mode === 'session'}
+          />
         </>
       );
       break;
@@ -667,6 +677,13 @@ export function Inspector({
               You have no email templates yet. Create one under Templates → Email.
             </p>
           ) : null}
+          <CommerceStepOptions
+            config={c}
+            set={set}
+            options={options}
+            disabled={disabled}
+            session={false}
+          />
         </>
       );
       break;
@@ -1064,5 +1081,122 @@ export function Inspector({
       ) : null}
       {body}
     </div>
+  );
+}
+
+/**
+ * G2/G4 options on a WhatsApp or email step: a unique code from a pool, and products picked
+ * for the person (template variables, an email Products block, or WhatsApp catalog products).
+ */
+function CommerceStepOptions({
+  config: c,
+  set,
+  options,
+  disabled,
+  session,
+}: {
+  config: Record<string, unknown>;
+  set: (config: Record<string, unknown>) => void;
+  options: EditorOptions;
+  disabled: boolean;
+  session: boolean;
+}) {
+  const rec = (c.recommend ?? null) as { strategy?: string; count?: number; as?: string } | null;
+  const setRec = (next: { strategy?: string; count?: number; as?: string } | null) => {
+    const { recommend: _drop, ...rest } = c;
+    set(next ? { ...rest, recommend: next } : rest);
+  };
+  return (
+    <fieldset className="space-y-3 border-t border-border pt-3">
+      <legend className="text-sm font-medium">Offers and products</legend>
+      <label className="block text-sm font-medium">
+        Unique discount code from
+        <select
+          value={String(c.discount_pool_id ?? '')}
+          disabled={disabled}
+          onChange={(e) => set({ ...c, discount_pool_id: e.target.value || undefined })}
+          className={input}
+          name="discount_pool"
+        >
+          <option value="">No code</option>
+          {(options.discountPools ?? []).map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name} ({p.description})
+            </option>
+          ))}
+        </select>
+        <span className="mt-1 block text-xs font-normal text-fg-muted">
+          Fills the &ldquo;Offer: their unique code&rdquo; variable, copy-code buttons and{' '}
+          {'{{discount_code}}'}. The same person always gets the same code.
+        </span>
+      </label>
+      <label className="flex min-h-9 items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={Boolean(rec)}
+          disabled={disabled}
+          onChange={(e) =>
+            setRec(e.target.checked ? { strategy: 'auto', count: 3, as: 'links' } : null)
+          }
+          className="size-4"
+        />
+        Recommend products
+      </label>
+      {rec ? (
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className="block text-sm font-medium">
+            Pick by
+            <select
+              value={rec.strategy ?? 'auto'}
+              disabled={disabled}
+              onChange={(e) => setRec({ ...rec, strategy: e.target.value })}
+              className={input}
+              name="rec_strategy"
+            >
+              {REC_STRATEGIES.map((s) => (
+                <option key={s} value={s}>
+                  {REC_STRATEGY_LABELS[s]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-sm font-medium">
+            How many
+            <select
+              value={String(rec.count ?? 3)}
+              disabled={disabled}
+              onChange={(e) => setRec({ ...rec, count: Number(e.target.value) })}
+              className={input}
+              name="rec_count"
+            >
+              {[1, 2, 3, 4, 5, 6].map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </label>
+          {session ? (
+            <label className="block text-sm font-medium sm:col-span-2">
+              Show as
+              <select
+                value={rec.as ?? 'links'}
+                disabled={disabled}
+                onChange={(e) => setRec({ ...rec, as: e.target.value })}
+                className={input}
+                name="rec_as"
+              >
+                <option value="links">Links below the text</option>
+                <option value="catalog">Products from your WhatsApp catalog</option>
+              </select>
+            </label>
+          ) : null}
+          <p className="text-xs text-fg-muted sm:col-span-2">
+            Out of stock products and what they already bought are left out. Templates use the
+            &ldquo;Recommended product&rdquo; variables; emails use a Products block.
+          </p>
+        </div>
+      ) : null}
+    </fieldset>
   );
 }

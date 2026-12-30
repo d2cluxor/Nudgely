@@ -4,6 +4,7 @@ import {
   ProviderError,
   type AdapterContext,
   type AiResponder,
+  type AiCopilot,
   type MarketingPlanner,
   type InstagramProvider,
   type RcsProvider,
@@ -14,6 +15,8 @@ import { AnthropicResponder } from './anthropic-ai';
 import { DemoResponder } from './demo-ai';
 import { AnthropicPlanner } from './anthropic-planner';
 import { DemoPlanner } from './demo-planner';
+import { AnthropicCopilot } from './anthropic-copilot';
+import { DemoCopilot } from './demo-copilot';
 import { MetaCloudWhatsAppProvider } from './meta-whatsapp';
 import { SandboxWhatsAppProvider } from './sandbox-whatsapp';
 import { MetaInstagramProvider, SandboxInstagramProvider } from './meta-instagram';
@@ -162,7 +165,13 @@ export function contextForAccount(
       : { use: () => Promise.reject(new ProviderError('auth_expired', false, 'token_missing')) },
   };
 }
-export { ShopifyAdminClient, shopifyClient, type ShopInfo, type ShopifyOptions } from './shopify';
+export {
+  SandboxDiscountProvider,
+  ShopifyAdminClient,
+  shopifyClient,
+  type ShopInfo,
+  type ShopifyOptions,
+} from './shopify';
 export { AnthropicResponder, DEFAULT_AI_MODEL } from './anthropic-ai';
 export { DemoResponder } from './demo-ai';
 
@@ -187,6 +196,21 @@ export function aiPlanner(): MarketingPlanner {
   if (process.env.ANTHROPIC_API_KEY)
     return new AnthropicPlanner({ model: process.env.AI_PLANNER_MODEL || undefined });
   return new DemoPlanner();
+}
+export { AnthropicCopilot } from './anthropic-copilot';
+export { DemoCopilot, demoTranslate } from './demo-copilot';
+
+/**
+ * The AI copilot (inbox drafts, translations, conversation labels, template checks) for this
+ * process: Claude when ANTHROPIC_API_KEY is set (model from AI_COPILOT_MODEL, else AI_MODEL, else
+ * the default), else the deterministic demo copilot.
+ */
+export function aiCopilot(): AiCopilot {
+  if (process.env.ANTHROPIC_API_KEY)
+    return new AnthropicCopilot({
+      model: process.env.AI_COPILOT_MODEL || process.env.AI_MODEL || undefined,
+    });
+  return new DemoCopilot();
 }
 export { RazorpayProvider, razorpayProvider, toPaise, type RazorpayOptions } from './razorpay';
 export { platformBillingFromEnv, type PlatformBilling } from './platform-billing';
@@ -248,3 +272,16 @@ export {
 export { CashfreeProvider, cashfreeProvider, cashfreeTime, type CashfreeOptions } from './cashfree';
 export { PayuProvider, payuProvider, payuHash, payuTxnId, type PayuOptions } from './payu';
 export { paymentGatewayFor, paymentGateways } from './payment-gateways';
+export {
+  RazorpaySubscriptions,
+  razorpaySubscriptions,
+  type RazorpaySubscriptionsOptions,
+} from './razorpay-subscriptions';
+export {
+  CashfreeSubscriptions,
+  cashfreeSubscriptions,
+  type CashfreeSubscriptionsOptions,
+} from './cashfree-subscriptions';
+export { SandboxSubscriptions, SandboxJudgeMe } from './sandbox-subscriptions';
+export { JudgeMeClient, reviewsPublisher, type JudgeMeOptions } from './judgeme';
+export { subscriptionGateways } from './subscription-gateways';

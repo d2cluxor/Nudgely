@@ -1,16 +1,30 @@
 import { LINK_CODE_RE, isLikelyBot } from '@nudgely/core/links';
+import { clickIdFromUrl } from '@nudgely/core/link-events';
 import { withRole, type Pool } from '@nudgely/db';
 
-export type FollowLink = (code: string, bot: boolean) => Promise<string | null>;
+/** `clickId`: Meta's click id appended to the link by the Marketing Messages API (A6). */
+export type FollowLink = (
+  code: string,
+  bot: boolean,
+  clickId?: string | null,
+) => Promise<string | null>;
 
-/** Resolves a code through app.follow_short_link (SECURITY DEFINER), which also records the click. */
+/**
+ * Resolves a code through app.follow_short_link (SECURITY DEFINER), which also records the click;
+ * with Meta's click id, app.follow_short_link_mm keeps it so Meta's link events can be matched.
+ */
 export function createFollow(pool: Pool): FollowLink {
-  return (code, bot) =>
+  return (code, bot, clickId) =>
     withRole(pool, 'app_ingress', async (db) => {
-      const r = await db.query<{ url: string | null }>(
-        'select app.follow_short_link($1, $2) as url',
-        [code, bot],
-      );
+      const r = clickId
+        ? await db.query<{ url: string | null }>(
+            'select app.follow_short_link_mm($1, $2, $3) as url',
+            [code, bot, clickId],
+          )
+        : await db.query<{ url: string | null }>('select app.follow_short_link($1, $2) as url', [
+            code,
+            bot,
+          ]);
       return r.rows[0]?.url ?? null;
     });
 }
@@ -40,7 +54,8 @@ export async function handleLinkClick(
   const bot = isLikelyBot(request.headers.get('user-agent'), request.method);
   let url: string | null;
   try {
-    url = await follow(code, bot);
+    const clickId = clickIdFromUrl(request.url);
+    url = clickId ? await follow(code, bot, clickId) : await follow(code, bot);
   } catch (err) {
     log?.('link_lookup_failed', {
       error: err instanceof Error ? err.message.slice(0, 120) : 'error',

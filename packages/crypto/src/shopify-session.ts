@@ -117,3 +117,71 @@ export function signShopifySessionToken(
   const body = `${enc({ alg, typ: 'JWT' })}.${enc(claims)}`;
   return `${body}.${createHmac('sha256', secret).update(body).digest('base64url')}`;
 }
+
+/**
+ * Session tokens from checkout and customer account UI extensions (the thank-you and order
+ * status opt-in block). Same HS256 signature and audience as admin tokens, but `dest` is the bare
+ * shop domain ("glow.myshopify.com"), `sub` is the customer's GID when they are signed in, and the
+ * token must NOT be an admin token (Shopify: reject an `iss` ending in /admin). They live about
+ * five minutes. Source: shopify.dev checkout-ui-extensions Session Token API [EXT-VERIFY].
+ */
+export interface ShopifyExtensionClaims {
+  shop: string;
+  /** gid://shopify/Customer/… when the buyer is signed in, else null. */
+  customerGid: string | null;
+  jti: string | null;
+  exp: number;
+}
+
+export function verifyShopifyExtensionToken(
+  token: string,
+  opts: { apiKey: string; secrets: string[]; now?: number; skewSeconds?: number },
+):
+  | { ok: true; claims: ShopifyExtensionClaims }
+  | { ok: false; reason: Exclude<ShopifySessionResult, { ok: true }>['reason'] } {
+  const parts = token.split('.');
+  if (parts.length !== 3 || parts.some((p) => !/^[A-Za-z0-9_-]+$/.test(p)))
+    return { ok: false, reason: 'malformed' };
+  const [h, p, sig] = parts as [string, string, string];
+  const header = b64json(h);
+  const payload = b64json(p);
+  if (!header || !payload) return { ok: false, reason: 'malformed' };
+  if (header.alg !== 'HS256') return { ok: false, reason: 'bad_alg' };
+  const got = Buffer.from(sig, 'base64url');
+  const signedBy = opts.secrets.filter(Boolean).some((secret) => {
+    const want = createHmac('sha256', secret).update(`${h}.${p}`).digest();
+    return want.length === got.length && timingSafeEqual(want, got);
+  });
+  if (!signedBy) return { ok: false, reason: 'bad_signature' };
+  const aud = payload.aud;
+  const audOk = Array.isArray(aud) ? aud.includes(opts.apiKey) : aud === opts.apiKey;
+  if (!opts.apiKey || !audOk) return { ok: false, reason: 'bad_audience' };
+  const dest =
+    typeof payload.dest === 'string'
+      ? payload.dest.replace(/^https:\/\//, '').replace(/\/$/, '')
+      : '';
+  if (!SHOP_RE.test(dest)) return { ok: false, reason: 'bad_shop' };
+  if (typeof payload.iss === 'string' && /\/admin\/?$/.test(payload.iss))
+    return { ok: false, reason: 'bad_shop' };
+  const now = (opts.now ?? Date.now()) / 1000;
+  const skew = opts.skewSeconds ?? 10;
+  const exp = Number(payload.exp);
+  if (!Number.isFinite(exp) || exp + skew < now) return { ok: false, reason: 'expired' };
+  if (payload.nbf !== undefined) {
+    const nbf = Number(payload.nbf);
+    if (!Number.isFinite(nbf) || nbf - skew > now) return { ok: false, reason: 'not_yet_valid' };
+  }
+  const sub =
+    typeof payload.sub === 'string' && /^gid:\/\/shopify\/Customer\/\d+$/.test(payload.sub)
+      ? payload.sub
+      : null;
+  return {
+    ok: true,
+    claims: {
+      shop: dest,
+      customerGid: sub,
+      jti: typeof payload.jti === 'string' ? payload.jti.slice(0, 100) : null,
+      exp,
+    },
+  };
+}

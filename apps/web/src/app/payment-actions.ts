@@ -7,6 +7,7 @@ import {
   PaymentError,
   connectPaymentGateway,
   disconnectPaymentGateway,
+  requestChatPaymentRefund,
   requestRefund,
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
@@ -103,6 +104,41 @@ export async function refundPaymentAction(
       amountPaise,
       reason,
     });
+    revalidatePath(`/w/${slug}/settings/payments`);
+    if (r.status === 'failed') return { error: r.lastError ?? 'The gateway refused the refund.' };
+    return { ok: true };
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg, values: { amount, reason } };
+    throw err;
+  }
+}
+
+/** G12, owner or admin: refund a payment taken inside WhatsApp through the connected gateway. */
+export async function refundChatPaymentAction(
+  slug: string,
+  requestId: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const blocked = await verificationBlock(slug);
+  if (blocked) return { error: blocked };
+  const actor = await actorFor(slug);
+  if (actor.role !== 'owner' && actor.role !== 'admin')
+    return { error: 'Only owners and admins can refund payments.' };
+  const amount = String(form.get('amount') ?? '');
+  const reason = String(form.get('reason') ?? '');
+  const amountPaise = paiseFrom(amount);
+  if (amountPaise === null)
+    return { error: 'Type the amount in rupees, for example 249.50.', values: { amount, reason } };
+  try {
+    const r = await requestChatPaymentRefund(
+      appPool(),
+      credentialVault(),
+      paymentGateways(),
+      actor,
+      { requestId, amountPaise, reason },
+    );
     revalidatePath(`/w/${slug}/settings/payments`);
     if (r.status === 'failed') return { error: r.lastError ?? 'The gateway refused the refund.' };
     return { ok: true };

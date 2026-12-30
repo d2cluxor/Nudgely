@@ -1,0 +1,38 @@
+# Shopify Flow action: "Send WhatsApp template (Nudgely)". Flow posts each run to runtime_url,
+# signed with X-Shopify-Hmac-Sha256; Nudgely checks consent, opt-outs, caps and quiet hours
+# before sending (a blocked send is recorded as skipped). Handle and field keys must match
+# FLOW_ACTIONS / FLOW_ACTION_FIELDS in packages/core/src/shopify-extensions.ts.
+[[extensions]]
+name = "Send WhatsApp template"
+type = "flow_action"
+handle = "nudgely-send-whatsapp-template"
+description = "Send an approved WhatsApp template from Nudgely to this customer. Consent, opt-outs and sending hours are checked first."
+# Relative: resolved against application_url (https://app.example.com/shopify/app → /api/…).
+runtime_url = "/api/shopify/flow/action"
+
+[settings]
+
+  [[settings.fields]]
+  type = "customer_reference"
+  required = true
+
+  [[settings.fields]]
+  type = "single_line_text_field"
+  key = "template_name"
+  name = "Template name"
+  description = "The name of an approved WhatsApp template in Nudgely, e.g. order_update."
+  required = true
+
+  [[settings.fields]]
+  type = "single_line_text_field"
+  key = "template_language"
+  name = "Language"
+  description = "Template language code, e.g. en or hi. Default: en."
+  required = false
+
+  [[settings.fields]]
+  type = "multi_line_text_field"
+  key = "variables"
+  name = "Template values"
+  description = "One per line, in order ({{1}}, {{2}}…), or slot=value such as body.2={{order.name}}. Leave empty to use Nudgely's defaults."
+  required = false

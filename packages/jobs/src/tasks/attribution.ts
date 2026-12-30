@@ -3,6 +3,7 @@ import {
   ordersNeedingAttribution,
   processLinkClicks,
   workspacesWithPendingClicks,
+  mapLinkEvents,
 } from '@nudgely/db';
 import { defineTask, uuidPayload, type ScheduleDef } from '../task';
 
@@ -23,8 +24,15 @@ export const linkClicksProcess = defineTask<{ workspaceId: string }>({
       touches += r.touches;
       if (r.processed < 1000) break;
     }
+    // A6: a short link opened after Meta's click event arrived can now be matched to it.
+    const mapped = total ? await mapLinkEvents(pool, p.workspaceId) : null;
     if (total)
-      log('info', 'clicks processed', { workspaceId: p.workspaceId, clicks: total, touches });
+      log('info', 'clicks processed', {
+        workspaceId: p.workspaceId,
+        clicks: total,
+        touches,
+        metaEventsMatched: mapped ? mapped.byClickId + mapped.byToken + mapped.byTime : 0,
+      });
   },
 });
 

@@ -41,4 +41,15 @@ describe('GET /l/:code', () => {
     });
     expect(down.status).toBe(503);
   });
+
+  it('passes on Meta’s click id from a Marketing Messages API link open (A6)', async () => {
+    const follow = vi.fn(
+      async (_code: string, _bot: boolean, _clickId?: string | null) => 'https://chai.co/',
+    );
+    const r = new Request('https://go.test/l/Ab3kZ9qW2x?click_id=ABC.123', {
+      headers: { 'user-agent': phone },
+    });
+    expect((await handleLinkClick(r, 'Ab3kZ9qW2x', follow)).status).toBe(302);
+    expect(follow).toHaveBeenCalledWith('Ab3kZ9qW2x', false, 'ABC.123');
+  });
 });

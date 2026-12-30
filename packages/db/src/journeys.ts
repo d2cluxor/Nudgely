@@ -56,10 +56,14 @@ import {
 } from '@nudgely/core';
 import { approvedTemplate, messagingPolicies, sendRoute, type SendOutcome, type SendRequest } from './campaigns';
 import { libraryDraft } from '@nudgely/core/template-library';
+import { emailCommerceNeeds, templateCommerceNeeds, REC_STRATEGIES, type RecStrategy } from '@nudgely/core';
+import { commerceValues, emailCards, emailCommerceFields, type CommerceNeeds, type CommerceValues } from './commerce-values';
+import { catalogIdsFor } from './recommendations';
 import { createTemplate, saveTemplate } from './templates';
 import { activeEmailSender, emailGate, emailTemplateRow, prepareEmail, senderHeaders, type EmailSendRequest } from './email';
 import { activeGatewayFor } from './payments';
 import { queueSms, type SmsValues } from './sms';
+import { journeyHoldoutStatus, journeyStepGate } from './holdouts';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -129,6 +133,7 @@ export const INSTALLABLE_PLAYBOOKS = [
   'ticket_resolved_csat',
   'churn_rescue',
   'order_due_reminder',
+  'product_reorder',
 ] as const;
 /** Playbooks that can be set up more than once (one journey per event name). */
 export const REPEATABLE_PLAYBOOKS = ['api_event'];
@@ -2125,6 +2130,14 @@ async function triggerContext(db: Queryable, ev: DomainEventRow): Promise<Record
     );
     return { prediction: { ...ev.payload, last_product: r.rows[0]?.title ?? null } };
   }
+  // Replenishment (G3): the product due for reorder, as product.* too (name, page, picture).
+  if (ev.aggregate_type === 'reorder') {
+    const pl = ev.payload;
+    return {
+      reorder: pl,
+      product: { id: pl.product_id ?? null, title: pl.product_title ?? null, url: pl.product_url ?? null, image_url: pl.image_url ?? null },
+    };
+  }
   if (ev.aggregate_type === 'product' && ev.aggregate_id) {
     const product = await productContext(db, ev.aggregate_id);
     if (!product) return null;
@@ -2239,6 +2252,8 @@ async function enroll(db: Queryable, workspaceId: string, ev: DomainEventRow): P
       // order status journey branches on event.shipment_status).
       [workspaceId, j.id, j.version_id, ev.contact_id, ev.aggregate_type, ev.aggregate_id, dedupe, { ...context, trigger_event: event }, ev.id],
     );
+    // G1: the holdout group is fixed when the contact enters (they stay in the journey either way).
+    if (r.rowCount) await journeyHoldoutStatus(db, ev.contact_id, j.id);
     n += r.rowCount ?? 0;
   }
   return n;
@@ -2465,6 +2480,51 @@ function smsValues(e: EnrollmentRowFull): SmsValues {
 /** WhatsApp could not be tried for one of these reasons: the step's SMS fallback goes instead. */
 const SMS_FALLBACK_SKIPS = ['invalid_recipient', 'suppressed', 'no_consent', 'template_not_approved', 'channel_paused', 'outside_session_window'];
 
+/**
+ * G2–G4 step options for a send: `discount_pool_id` (a code for this person), `recommend`
+ * ({ strategy, count }: products picked for them), and the reorder link of a "Product due for
+ * reorder" journey. Null when the message uses none of them.
+ */
+async function stepCommerce(
+  db: Queryable,
+  workspaceId: string,
+  e: EnrollmentRowFull,
+  node: JourneyNode,
+  messageId: string,
+  needs: CommerceNeeds,
+  channel: 'whatsapp' | 'email',
+): Promise<CommerceValues | null> {
+  const rec = (node.config.recommend ?? {}) as { strategy?: unknown; count?: unknown };
+  const recs = Math.max(needs.recs, rec.count != null ? Math.min(Math.max(Number(rec.count) || 0, 0), 10) : 0);
+  if (!needs.discount && !needs.reorder && !recs) return null;
+  const strategy = (REC_STRATEGIES as readonly string[]).includes(String(rec.strategy)) ? (rec.strategy as RecStrategy) : 'auto';
+  // Seeds for "bought together": the order that started the journey (its products are also
+  // left out: they just bought them).
+  const orderId = e.trigger_ref_type === 'order' ? e.trigger_ref_id : ((e.context.order as { id?: unknown } | undefined)?.id as string | undefined);
+  let seeds: string[] = [];
+  if (isUuid(orderId)) {
+    const r = await db.query<{ product_id: string }>(`select distinct product_id from order_items where order_id = $1 and product_id is not null`, [orderId]);
+    seeds = r.rows.map((x) => x.product_id);
+  }
+  const product = (e.context.product ?? {}) as { id?: unknown };
+  if (!seeds.length && isUuid(product.id)) seeds = [product.id];
+  return commerceValues(db, {
+    workspaceId,
+    contactId: e.contact_id,
+    message: { id: messageId },
+    needs: { ...needs, recs },
+    poolId: isUuid(node.config.discount_pool_id) ? node.config.discount_pool_id : null,
+    source: { type: 'journey', id: e.journey_id, nodeId: node.id },
+    utm: { source: channel, medium: 'nudgely_journey', campaign: utmSlug(e.journey_name), id: e.journey_id.slice(-12) },
+    linkBase: (process.env.LINK_BASE_URL ?? 'https://go.nudgely.app').replace(/\/+$/, ''),
+    channel,
+    reorder: (e.context.reorder as Record<string, unknown> | undefined) ?? null,
+    recStrategy: strategy,
+    seedProductIds: seeds,
+    excludeProductIds: seeds,
+  });
+}
+
 async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull, node: JourneyNode, run: StepRun): Promise<StepResult> {
   const fallbackTemplate = isUuid(node.config.sms_fallback_template_id) ? node.config.sms_fallback_template_id : null;
   const skip = async (reason: string) => {
@@ -2670,9 +2730,29 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
   let rendered: Record<string, unknown>;
   let pending: PendingSend;
   if (session) {
-    const text = renderPlaceholders(String(node.config.session_text), lookup).trim().slice(0, 4096);
-    rendered = { kind: 'session', text };
-    pending = { messageId: msgId, provider: account.provider, to: contact.phone_e164, kind: 'session', text };
+    let text = renderPlaceholders(String(node.config.session_text), lookup).trim().slice(0, 4096);
+    // G4 "Recommend products": a product list from the number's catalog, else links in the text.
+    const recCfg = node.config.recommend as { as?: unknown } | undefined;
+    const shop = recCfg ? await stepCommerce(db, workspaceId, e, node, msgId, { discount: false, recs: 0, reorder: false }, 'whatsapp') : null;
+    const recs = shop?.recommendations ?? [];
+    let interactive: InteractiveMessage | null = null;
+    if (recs.length && recCfg?.as === 'catalog') {
+      const cat = await db.query<{ catalog_id: string | null }>(`select catalog_id from channel_accounts where id = $1`, [account.id]);
+      const ids = cat.rows[0]?.catalog_id ? await catalogIdsFor(db, account.id, recs.map((r) => r.id)) : [];
+      if (ids.length === 1) interactive = { kind: 'product', body: text.slice(0, 1024), catalogId: cat.rows[0]!.catalog_id!, retailerId: ids[0]! };
+      else if (ids.length > 1)
+        interactive = {
+          kind: 'product_list',
+          body: text.slice(0, 1024) || 'Picked for you 👇',
+          header: 'Picked for you',
+          catalogId: cat.rows[0]!.catalog_id!,
+          sections: [{ title: 'Picked for you', retailerIds: ids.slice(0, 30) }],
+        };
+    }
+    if (!interactive && recs.length)
+      text = `${text}\n\n${(shop?.values.recs ?? []).map((r) => `• ${r.title}${r.url ? `: ${r.url}` : ''}`).join('\n')}`.trim().slice(0, 4096);
+    rendered = interactive ? { kind: 'session', text, interactive } : { kind: 'session', text };
+    pending = { messageId: msgId, provider: account.provider, to: contact.phone_e164, kind: 'session', text, ...(interactive ? { interactive } : {}) };
   } else {
     const approved = tpl!.approved!;
     const d = approved.draft;
@@ -2704,7 +2784,18 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
     const review = (e.context.review ?? {}) as Record<string, unknown>;
     const ticket = (e.context.ticket ?? {}) as Record<string, unknown>;
     const prediction = (e.context.prediction ?? {}) as Record<string, unknown>;
+    // G2–G4: a code from the step's pool, a reorder link, recommended products.
+    const shop = await stepCommerce(db, workspaceId, e, node, msgId, templateCommerceNeeds(d), 'whatsapp');
+    if (shop?.problems.includes('pool_empty') || shop?.problems.includes('pool_not_active')) {
+      await db.query(
+        `update messages set status = 'failed', error_code = 'missing_variable', error_message = $2, failed_at = now(), updated_at = now() where id = $1`,
+        [msgId, shop.problems.includes('pool_empty') ? 'The code pool has no free codes' : 'The code pool is not active'],
+      );
+      await finishStep(db, run.id, 'skipped', 'skipped_no_discount_code');
+      return moveOn(db, e, node);
+    }
     const { components, missing } = buildSendComponents(d, {
+      ...shop?.values,
       firstName: contact.first_name,
       fullName: [contact.first_name, contact.last_name].filter(Boolean).join(' '),
       shopName: (await db.query<{ name: string }>(`select name from workspaces where id = $1`, [workspaceId])).rows[0]?.name ?? '',
@@ -3115,6 +3206,8 @@ async function runSendEmail(db: Queryable, workspaceId: string, e: EnrollmentRow
   }
   const order = (e.context.order ?? {}) as Record<string, unknown>;
   const checkout = (e.context.checkout ?? {}) as Record<string, unknown>;
+  // G2–G4: the person's code, a reorder link and product cards, when the email uses them.
+  const shop = await stepCommerce(db, workspaceId, e, node, msgId, emailCommerceNeeds(tpl), 'email');
   const rendered = await prepareEmail(
     db,
     workspaceId,
@@ -3125,8 +3218,14 @@ async function runSendEmail(db: Queryable, workspaceId: string, e: EnrollmentRow
       order_name: (order.name as string | null) ?? null,
       order_total: formatInr(order.total),
       checkout_url: (checkout.recovery_url as string | null) ?? null,
+      ...(shop ? emailCommerceFields(shop.values) : {}),
     },
-    { linkBase, utm: { medium: 'nudgely_journey', campaign: utmSlug(e.journey_name), id: e.journey_id.slice(-12) }, source: { type: 'journey', id: e.journey_id, nodeId: node.id } },
+    {
+      linkBase,
+      utm: { medium: 'nudgely_journey', campaign: utmSlug(e.journey_name), id: e.journey_id.slice(-12) },
+      source: { type: 'journey', id: e.journey_id, nodeId: node.id },
+      ...(shop ? { products: emailCards(shop.recommendations) } : {}),
+    },
   );
   await db.query(`update journey_enrollments set next_run_at = now() + make_interval(mins => $2) where id = $1`, [e.id, STALE_SEND_MINUTES]);
   return {
@@ -3285,6 +3384,14 @@ async function runNode(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
   const run = await stepRunFor(db, workspaceId, e, node);
   if (['succeeded', 'skipped', 'failed', 'cancelled'].includes(run.status)) return moveOn(db, e, node); // already done
   const c = node.config;
+  // G1/G6: a marketing step for someone in a holdout, or likely to block, sends nothing.
+  if (!run.message_id) {
+    const held = await journeyStepGate(db, { contactId: e.contact_id, journeyId: e.journey_id, nodeType: node.type, config: c });
+    if (held) {
+      await finishStep(db, run.id, 'skipped', `skipped_${held}`);
+      return moveOn(db, e, node);
+    }
+  }
   switch (node.type) {
     case 'send_whatsapp':
       return runSend(db, workspaceId, e, node, run);

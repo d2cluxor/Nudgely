@@ -1,0 +1,5 @@
+# Theme app extension: the Nudgely sign-up pop-ups as an app embed (G7).
+# Merchants switch it on in Online Store → Themes → Customize → App embeds → "Nudgely pop-ups",
+# and paste their pop-up key from Nudgely (Settings → Get subscribers → Pop-ups).
+name = "Nudgely pop-ups"
+type = "theme"

@@ -1,0 +1,27 @@
+# Shopify Flow trigger: "Message failed (Nudgely)". See packages/core/src/shopify-extensions.ts.
+[[extensions]]
+name = "WhatsApp message failed (Nudgely)"
+type = "flow_trigger"
+handle = "nudgely-message-failed"
+description = "A WhatsApp message from Nudgely to this customer could not be delivered."
+
+[settings]
+
+  [[settings.fields]]
+  type = "customer_reference"
+
+  [[settings.fields]]
+  type = "single_line_text_field"
+  key = "Template"
+
+  [[settings.fields]]
+  type = "single_line_text_field"
+  key = "Error code"
+
+  [[settings.fields]]
+  type = "single_line_text_field"
+  key = "Error message"
+
+  [[settings.fields]]
+  type = "single_line_text_field"
+  key = "Campaign"

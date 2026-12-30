@@ -20,6 +20,7 @@ import { ProductAlertError, saveProductAlert } from './product-journeys';
 import { prepareContact, upsertPrepared } from './contacts';
 import type { IdentityHasher } from './identity-hasher';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
+import { journeyHoldoutStatus } from './holdouts';
 
 /**
  * Data behind the public REST API v1 (BUILD-PLAN B5, doc 06 §4). Every function takes the
@@ -355,104 +356,155 @@ export async function apiSendMessage(pool: Pool, hasher: IdentityHasher, p: ApiP
   const toPhone = typeof toIn === 'string' ? normalizePhone(toIn) : null;
   if (toPhone && !toPhone.ok) throw new ApiError('invalid_request', 'invalid_phone', 'to is not a valid mobile number.', { param: 'to' });
 
-  return run(pool, p, rid, async (db) => {
-    const c = await db.query<{ id: string; first_name: string | null; last_name: string | null; phone_e164: string | null }>(
-      `select id, first_name, last_name, phone_e164 from contacts
-        where deleted_at is null and pseudonymised_at is null and (($1::uuid is not null and id = $1) or ($1::uuid is null and phone_e164 = $2))
-        order by created_at limit 1`,
-      [isUuid(contactIdIn) ? contactIdIn : null, toPhone?.ok ? toPhone.e164 : null],
-    );
-    const contact = c.rows[0];
-    if (!contact)
-      throw new ApiError('not_found', 'contact_not_found', 'No contact with that id or phone. Create it first with POST /v1/contacts, with their consent.', { param: isUuid(contactIdIn) ? 'contact_id' : 'to' });
+  return run(pool, p, rid, (db) =>
+    sendTemplateIn(db, hasher, { workspaceId: p.workspaceId, environment: p.environment, keyPrefix: 'api', rendered: { api_key_id: p.apiKeyId } }, {
+      contactId: isUuid(contactIdIn) ? contactIdIn : null,
+      phone: toPhone?.ok ? toPhone.e164 : null,
+      template: isUuid(tpl.id) ? { id: tpl.id } : { name: String(tpl.name ?? ''), language: String(tpl.language ?? 'en') },
+      variables: vars as Record<string, string>,
+      onBlock: onBlock as 'skip' | 'error',
+    }),
+  );
+}
 
-    const tr = await db.query<{ id: string }>(
-      isUuid(tpl.id)
-        ? `select id from templates where id = $1 and channel = 'whatsapp'`
-        : `select id from templates where channel = 'whatsapp' and name = $1 and language = $2 order by (status = 'approved') desc, updated_at desc limit 1`,
-      isUuid(tpl.id) ? [tpl.id] : [String(tpl.name ?? ''), String(tpl.language ?? 'en')],
-    );
-    if (!tr.rows[0]) throw new ApiError('invalid_request', 'unknown_template', 'No WhatsApp template with that id, or that name and language.', { param: 'template' });
-    const at = await approvedTemplate(db, tr.rows[0].id);
-    if (!at?.approved) throw new ApiError('unprocessable', 'template_not_approved', `Template “${at?.name ?? ''}” is not approved by Meta yet.`, { param: 'template' });
-    const a = at.approved;
-    const purpose: 'marketing' | 'transactional' = a.category === 'marketing' ? 'marketing' : 'transactional';
+/** Who sends a single template message, for the idempotency key and the stored message. */
+export interface TemplateSender {
+  workspaceId: string;
+  environment: 'live' | 'test';
+  /** Message idempotency key prefix: 'api' → auto:api:<uuid> (source "api"), 'shopify' → auto:shopify:<…>. */
+  keyPrefix: 'api' | 'shopify';
+  /** A stable key suffix (e.g. a Flow action run id) so a retry never sends twice; default a random UUID. */
+  keySuffix?: string;
+  /** Extra fields kept in messages.rendered (who asked for it). */
+  rendered?: Json;
+}
 
-    const ws = await db.query<{ name: string; standing: string; welcome: string | null }>(
-      `select w.name, app.workspace_send_standing(w.id) as standing, (select welcome_code from workspace_settings limit 1) as welcome from workspaces w where w.id = $1`,
-      [p.workspaceId],
-    );
-    const { components, missing } = buildSendComponents(a.draft, {
-      firstName: contact.first_name,
-      fullName: [contact.first_name, contact.last_name].filter(Boolean).join(' '),
-      shopName: ws.rows[0]?.name ?? '',
-      welcomeCode: ws.rows[0]?.welcome ?? null,
-      overrides: vars as Record<string, string>,
-    });
-    if (missing.length)
-      throw new ApiError('invalid_request', 'missing_variables', `Give a value for ${missing.join(', ')} in "variables".`, {
-        param: 'variables', errors: missing.map((m) => ({ param: `variables.${m}`, message: 'Required by the template.' })),
-      });
+export interface TemplateSendInput {
+  contactId?: string | null;
+  phone?: string | null;
+  template: { id: string } | { name: string; language: string };
+  variables?: Record<string, string>;
+  onBlock?: 'skip' | 'error';
+}
 
-    // The send gate.
-    let skip: string | null = null;
-    const standing = ws.rows[0]?.standing ?? 'ok';
-    const consentOf = async (pu: string) =>
-      ((await db.query<{ s: ConsentState }>(`select status::text as s from consents where contact_id = $1 and channel = 'whatsapp' and purpose = $2 and (expires_at is null or expires_at > now())`, [contact.id, pu])).rows[0]?.s ?? 'unknown') as ConsentState;
-    const acc = await db.query<{ id: string }>(
-      `select id from channel_accounts where channel = 'whatsapp' and status = 'active' order by (id = $1) desc, created_at limit 1`,
-      [a.channelAccountId],
+/**
+ * One approved WhatsApp template to one contact, inside the caller's transaction, through the same
+ * send gate as journeys (consent for the template's purpose, suppression, frequency caps, quiet
+ * hours, the brand's send standing). Used by POST /v1/messages, Shopify Flow and the Shopify admin
+ * order action. A blocked send is stored as skipped with the reason (202), unless onBlock "error".
+ */
+export async function sendTemplateIn(db: Queryable, hasher: IdentityHasher, s: TemplateSender, input: TemplateSendInput): Promise<{ status: number; body: Json }> {
+  const p = { workspaceId: s.workspaceId, environment: s.environment };
+  const onBlock = input.onBlock ?? 'skip';
+  const vars = input.variables ?? {};
+  const tpl = input.template as Json;
+  const contactIdIn = input.contactId ?? null;
+  const toPhone = input.phone ? { ok: true as const, e164: input.phone } : null;
+  if (s.keySuffix) {
+    const dup = await db.query<MessageRowDb>(
+      `select ${MESSAGE_COLS} from messages m left join templates t on t.id = m.template_id where m.idempotency_key = $1 limit 1`,
+      [`auto:${s.keyPrefix}:${s.keySuffix}`],
     );
-    const accountId = acc.rows[0]?.id ?? null;
-    if (!contact.phone_e164) skip = 'invalid_recipient';
-    else if (!accountId || standing === 'paused' || (standing === 'marketing_paused' && purpose === 'marketing')) skip = 'channel_paused';
-    else {
-      const hmac = await hasher.hash(p.workspaceId, 'phone', contact.phone_e164);
-      const sup = await db.query(`select 1 from suppression_list where channel = 'whatsapp' and address_hmac = $1 and (expires_at is null or expires_at > now())`, [hmac]);
-      const marketing = await consentOf('marketing');
-      if (sup.rowCount) skip = 'suppressed';
-      else if (purpose === 'marketing' && !consentAllows('marketing', marketing)) skip = 'no_consent';
-      else if (purpose === 'transactional') {
-        const tx = await consentOf('transactional');
-        if (tx === 'withdrawn' || !(consentAllows('transactional', tx) || marketing === 'granted')) skip = 'no_consent';
-      }
-      if (!skip && purpose === 'marketing') {
-        const pol = await messagingPolicies(db);
-        const n = (await db.query<{ day: number; week: number }>(
-          `select count(*) filter (where created_at > now() - interval '24 hours')::int as day, count(*)::int as week
-             from messages where contact_id = $1 and channel = 'whatsapp' and purpose = 'marketing'
-              and status in ('queued', 'sending', 'sent', 'delivered', 'read') and created_at > now() - interval '7 days'`,
-          [contact.id],
-        )).rows[0]!;
-        if ((pol.cap > 0 && n.day >= pol.cap) || (pol.weeklyCap > 0 && n.week >= pol.weeklyCap)) skip = 'frequency_cap';
-        else if (inQuietHours(new Date(), pol.quiet)) skip = 'quiet_hours';
-      }
-    }
-    if (skip && onBlock === 'error') throw new ApiError('unprocessable', skip === 'no_consent' ? 'consent_missing' : skip, `Not sent: ${skip.replace(/_/g, ' ')}.`);
-    if (p.environment === 'test')
-      return { status: 202, body: { object: 'message', id: null, livemode: false, simulated: true, status: skip ? 'skipped' : 'queued', skip_reason: skip, contact_id: contact.id, purpose, template: a.name } };
-    if (!accountId) {
-      // No number to send from: nothing to store a message against; report it plainly.
-      return { status: 202, body: { object: 'message', id: null, status: 'skipped', skip_reason: 'channel_paused', contact_id: contact.id, purpose, template: a.name } };
-    }
-    const rendered = { kind: 'template', template_name: a.name, language: a.language, components, category: a.category, api_key_id: p.apiKeyId };
-    const ins = await db.query<MessageRowDb>(
-      `with m as (
-         insert into messages (workspace_id, channel, channel_account_id, contact_id, to_address, purpose, template_id, template_version_id,
-                               idempotency_key, status, skip_reason, rendered)
-         values ($1, 'whatsapp', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning *)
-       select ${MESSAGE_COLS.replace(/coalesce\(t\.name, m\.rendered->>'template_name'\)/, `m.rendered->>'template_name'`)} from m`,
-      [p.workspaceId, accountId, contact.id, contact.phone_e164, purpose, a.templateId, a.versionId, `auto:api:${randomUUID()}`,
-       skip ? 'skipped' : 'queued', skip, rendered],
-    );
-    const m = ins.rows[0]!;
-    if (skip)
-      await db.query(
-        `insert into message_events (workspace_id, occurred_at, message_id, message_created_at, event_type, skip_reason) values ($1, now(), $2, $3, 'skipped', $4)`,
-        [p.workspaceId, m.id, m.created_at, skip],
-      ).catch(() => undefined);
-    return { status: 202, body: messageJson(m) };
+    if (dup.rows[0]) return { status: 200, body: { ...messageJson(dup.rows[0]), replayed: true } };
+  }
+  const c = await db.query<{ id: string; first_name: string | null; last_name: string | null; phone_e164: string | null }>(
+    `select id, first_name, last_name, phone_e164 from contacts
+      where deleted_at is null and pseudonymised_at is null and (($1::uuid is not null and id = $1) or ($1::uuid is null and phone_e164 = $2))
+      order by created_at limit 1`,
+    [isUuid(contactIdIn) ? contactIdIn : null, toPhone?.ok ? toPhone.e164 : null],
+  );
+  const contact = c.rows[0];
+  if (!contact)
+    throw new ApiError('not_found', 'contact_not_found', 'No contact with that id or phone. Create it first with POST /v1/contacts, with their consent.', { param: isUuid(contactIdIn) ? 'contact_id' : 'to' });
+
+  const tr = await db.query<{ id: string }>(
+    isUuid(tpl.id)
+      ? `select id from templates where id = $1 and channel = 'whatsapp'`
+      : `select id from templates where channel = 'whatsapp' and name = $1 and language = $2 order by (status = 'approved') desc, updated_at desc limit 1`,
+    isUuid(tpl.id) ? [tpl.id] : [String(tpl.name ?? ''), String(tpl.language ?? 'en')],
+  );
+  if (!tr.rows[0]) throw new ApiError('invalid_request', 'unknown_template', 'No WhatsApp template with that id, or that name and language.', { param: 'template' });
+  const at = await approvedTemplate(db, tr.rows[0].id);
+  if (!at?.approved) throw new ApiError('unprocessable', 'template_not_approved', `Template “${at?.name ?? ''}” is not approved by Meta yet.`, { param: 'template' });
+  const a = at.approved;
+  const purpose: 'marketing' | 'transactional' = a.category === 'marketing' ? 'marketing' : 'transactional';
+
+  const ws = await db.query<{ name: string; standing: string; welcome: string | null }>(
+    `select w.name, app.workspace_send_standing(w.id) as standing, (select welcome_code from workspace_settings limit 1) as welcome from workspaces w where w.id = $1`,
+    [p.workspaceId],
+  );
+  const { components, missing } = buildSendComponents(a.draft, {
+    firstName: contact.first_name,
+    fullName: [contact.first_name, contact.last_name].filter(Boolean).join(' '),
+    shopName: ws.rows[0]?.name ?? '',
+    welcomeCode: ws.rows[0]?.welcome ?? null,
+    overrides: vars as Record<string, string>,
   });
+  if (missing.length)
+    throw new ApiError('invalid_request', 'missing_variables', `Give a value for ${missing.join(', ')} in "variables".`, {
+      param: 'variables', errors: missing.map((m) => ({ param: `variables.${m}`, message: 'Required by the template.' })),
+    });
+
+  // The send gate.
+  let skip: string | null = null;
+  const standing = ws.rows[0]?.standing ?? 'ok';
+  const consentOf = async (pu: string) =>
+    ((await db.query<{ s: ConsentState }>(`select status::text as s from consents where contact_id = $1 and channel = 'whatsapp' and purpose = $2 and (expires_at is null or expires_at > now())`, [contact.id, pu])).rows[0]?.s ?? 'unknown') as ConsentState;
+  const acc = await db.query<{ id: string }>(
+    `select id from channel_accounts where channel = 'whatsapp' and status = 'active' order by (id = $1) desc, created_at limit 1`,
+    [a.channelAccountId],
+  );
+  const accountId = acc.rows[0]?.id ?? null;
+  if (!contact.phone_e164) skip = 'invalid_recipient';
+  else if (!accountId || standing === 'paused' || (standing === 'marketing_paused' && purpose === 'marketing')) skip = 'channel_paused';
+  else {
+    const hmac = await hasher.hash(p.workspaceId, 'phone', contact.phone_e164);
+    const sup = await db.query(`select 1 from suppression_list where channel = 'whatsapp' and address_hmac = $1 and (expires_at is null or expires_at > now())`, [hmac]);
+    const marketing = await consentOf('marketing');
+    if (sup.rowCount) skip = 'suppressed';
+    else if (purpose === 'marketing' && !consentAllows('marketing', marketing)) skip = 'no_consent';
+    else if (purpose === 'transactional') {
+      const tx = await consentOf('transactional');
+      if (tx === 'withdrawn' || !(consentAllows('transactional', tx) || marketing === 'granted')) skip = 'no_consent';
+    }
+    if (!skip && purpose === 'marketing') {
+      const pol = await messagingPolicies(db);
+      const n = (await db.query<{ day: number; week: number }>(
+        `select count(*) filter (where created_at > now() - interval '24 hours')::int as day, count(*)::int as week
+           from messages where contact_id = $1 and channel = 'whatsapp' and purpose = 'marketing'
+            and status in ('queued', 'sending', 'sent', 'delivered', 'read') and created_at > now() - interval '7 days'`,
+        [contact.id],
+      )).rows[0]!;
+      if ((pol.cap > 0 && n.day >= pol.cap) || (pol.weeklyCap > 0 && n.week >= pol.weeklyCap)) skip = 'frequency_cap';
+      else if (inQuietHours(new Date(), pol.quiet)) skip = 'quiet_hours';
+      // G1: the account holdout applies to every marketing send, API and MCP included.
+      else if ((await journeyHoldoutStatus(db, contact.id, null)).heldOut) skip = 'held_out';
+    }
+  }
+  if (skip && onBlock === 'error') throw new ApiError('unprocessable', skip === 'no_consent' ? 'consent_missing' : skip, `Not sent: ${skip.replace(/_/g, ' ')}.`);
+  if (p.environment === 'test')
+    return { status: 202, body: { object: 'message', id: null, livemode: false, simulated: true, status: skip ? 'skipped' : 'queued', skip_reason: skip, contact_id: contact.id, purpose, template: a.name } };
+  if (!accountId) {
+    // No number to send from: nothing to store a message against; report it plainly.
+    return { status: 202, body: { object: 'message', id: null, status: 'skipped', skip_reason: 'channel_paused', contact_id: contact.id, purpose, template: a.name } };
+  }
+  const rendered = { kind: 'template', template_name: a.name, language: a.language, components, category: a.category, ...(s.rendered ?? {}) };
+  // The skipped event is written in the same statement: created_at must match to the microsecond
+  // (a JS Date round trip loses them and breaks the message_events foreign key).
+  const ins = await db.query<MessageRowDb>(
+    `with m as (
+       insert into messages (workspace_id, channel, channel_account_id, contact_id, to_address, purpose, template_id, template_version_id,
+                             idempotency_key, status, skip_reason, rendered)
+       values ($1, 'whatsapp', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning *),
+     e as (
+       insert into message_events (workspace_id, occurred_at, message_id, message_created_at, event_type, skip_reason)
+       select m.workspace_id, now(), m.id, m.created_at, 'skipped', m.skip_reason from m where m.skip_reason is not null)
+     select ${MESSAGE_COLS.replace(/coalesce\(t\.name, m\.rendered->>'template_name'\)/, `m.rendered->>'template_name'`)} from m`,
+    [p.workspaceId, accountId, contact.id, contact.phone_e164, purpose, a.templateId, a.versionId, `auto:${s.keyPrefix}:${s.keySuffix ?? randomUUID()}`,
+     skip ? 'skipped' : 'queued', skip, rendered],
+  );
+  const m = ins.rows[0]!;
+  return { status: 202, body: messageJson(m) };
 }
 
 // -- templates -----------------------------------------------------------------------------

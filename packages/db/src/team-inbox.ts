@@ -1,6 +1,7 @@
 import { WORKSPACE_ROLES, assertCan, can, type WorkspaceRole } from '@nudgely/core';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 import { queuePushForAssignment } from './push';
+import { queueConversationInsight } from './conversation-insights';
 
 /**
  * Team inbox (BUILD-PLAN B3): who owns each chat, closing chats, internal notes, saved replies,
@@ -125,6 +126,8 @@ export async function setConversationClosed(pool: Pool, actor: Actor, contactId:
       [actor.workspaceId, contactId, closed, actor.userId],
     );
     await audit(db, actor, closed ? 'inbox.closed' : 'inbox.reopened', contactId, {});
+    // Conversation analytics (A2): tag the conversation that just ended.
+    if (closed) await queueConversationInsight(db, actor.workspaceId, contactId, 'closed');
   });
 }
 

@@ -302,6 +302,10 @@ async function eraseContact(db: Queryable, workspaceId: string, contactId: strin
   // AI assistant: saved facts and per-chat state about this customer.
   await n(`delete from contact_memories where contact_id = $1`);
   await n(`delete from ai_chat_state where contact_id = $1`);
+  // AI copilot (A1/A2): translations of what they wrote, and the question text kept for reports.
+  await n(`delete from message_translations where contact_id = $1`);
+  await n(`delete from conversation_insight_queue where contact_id = $1`);
+  await n(`update conversation_labels set unanswered_question = null, handover_reason = null where contact_id = $1 and (unanswered_question is not null or handover_reason is not null)`);
   // Photos, voice notes and documents in their chat (inbound rows keep no link: on delete set null).
   await n(`delete from media_files where contact_id = $1`);
   await n(`delete from imported_chat_messages where contact_id = $1`);

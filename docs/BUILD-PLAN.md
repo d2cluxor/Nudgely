@@ -177,3 +177,26 @@ here. They only go live once the account's keys are added in settings.
 - A VPS (Ubuntu, about 8 GB RAM) and a domain such as `app.yourdomain.com` plus `go.yourdomain.com`
   for the link and webhook address
 - Legal: privacy policy, terms, refund policy pages (Razorpay and Meta ask for them)
+
+## Phase G — growth, AI and integrations (Dec 2026 research)
+
+| #   | Item                                                                | Status                          |
+| --- | ------------------------------------------------------------------- | ------------------------------- |
+| G1  | Holdout groups and lift report (094)                                | ✅ Done                         |
+| G2  | Unique Shopify discount codes per customer (095)                    | ✅ Done                         |
+| G3  | Replenishment reminders with one-tap reorder (095)                  | ✅ Done                         |
+| G4  | Product recommendations in messages (095)                           | ✅ Done                         |
+| G5  | Send-time optimisation per contact (094)                            | ✅ Done                         |
+| G6  | Leave out contacts likely to block (094)                            | ✅ Done                         |
+| G7  | Sign-up pop-ups: spin-to-win, exit intent, back in stock, A/B (096) | ✅ Done                         |
+| G8  | Reviews in WhatsApp sent to Judge.me (097)                          | ✅ Done                         |
+| G9  | Product-finder quiz in WhatsApp (096)                               | ✅ Done                         |
+| G10 | Subscriptions with UPI Autopay: skip, swap, pause (097)             | ✅ Done                         |
+| G11 | Max price per marketing message (098)                               | ✅ Done (Meta fields to verify) |
+| G12 | Pay in chat via Meta India Payments (098)                           | ✅ Done                         |
+| A1  | Inbox AI copilot: draft, summarise, translate (099)                 | ✅ Done                         |
+| A2  | Conversation analytics (099)                                        | ✅ Done                         |
+| A3  | MCP server with human approval for campaigns (100)                  | ✅ Done (OAuth next)            |
+| A4  | Pre-send campaign score and AI template check (099)                 | ✅ Done                         |
+| A5  | Shopify Flow, thank-you opt-in block, order admin action (100)      | ✅ Done (deploy pending)        |
+| A6  | Link-open tracking from landing_page_view (098)                     | ✅ Done                         |

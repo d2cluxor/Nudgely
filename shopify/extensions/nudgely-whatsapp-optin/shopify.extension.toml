@@ -1,0 +1,24 @@
+# Thank-you and order status page block: "Get order updates on WhatsApp" (A5). Merchants add it in
+# the checkout and accounts editor (Settings → Checkout → Customize). It shows the brand's own
+# WhatsApp notice text from Nudgely, records consent for order updates, and for marketing only
+# when that second box is ticked. Requests carry a session token; Nudgely checks it.
+# Thank-you and order status blocks work on every Shopify plan (no Plus needed).
+api_version = "2026-10"
+
+[[extensions]]
+type = "ui_extension"
+name = "WhatsApp order updates (Nudgely)"
+handle = "nudgely-whatsapp-optin"
+
+  [[extensions.targeting]]
+  target = "purchase.thank-you.block.render"
+  module = "./src/ThankYou.jsx"
+
+  [[extensions.targeting]]
+  target = "customer-account.order-status.block.render"
+  module = "./src/OrderStatus.jsx"
+
+  [extensions.capabilities]
+  # fetch() to Nudgely (approve "network access" for the app in the Partner Dashboard).
+  network_access = true
+  api_access = false

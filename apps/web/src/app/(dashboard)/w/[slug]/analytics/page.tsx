@@ -433,6 +433,7 @@ function ViewTabs({
     { id: 'delivery', label: 'Delivery and failures', href: `${base}?view=delivery&days=${days}` },
     { id: 'ads', label: 'WhatsApp ads', href: `${base}?view=ads&days=${days}` },
     { id: 'team', label: 'Team inbox', href: `${base}?view=team&days=${days}` },
+    { id: 'lift', label: 'Lift (holdout)', href: `${base}/lift` },
   ] as const;
   return (
     <nav aria-label="Report" className="flex gap-1 border-b border-border">

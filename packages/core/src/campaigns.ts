@@ -159,6 +159,34 @@ export const BROADCAST_SOURCES: ReadonlySet<BindingSource> = new Set([
 ]);
 
 /** True when a website button is filled with a tracked link (the campaign then needs a destination). */
+/**
+ * What a template needs from the shop at send time (G2–G4): a code from a pool (a
+ * discount.code variable or a copy-code button), recommended products, a reorder link.
+ */
+export function templateCommerceNeeds(d: TemplateDraft): {
+  discount: boolean;
+  recs: number;
+  reorder: boolean;
+  recButtons: boolean;
+} {
+  const bindings = Object.entries(d.variables);
+  let recs = 0;
+  for (const [, v] of bindings) {
+    const m = /^rec\.(\d)\./.exec(v.binding ?? '');
+    if (m) recs = Math.max(recs, Number(m[1]));
+  }
+  return {
+    discount:
+      bindings.some(([, v]) => v.binding === 'discount.code') ||
+      d.buttons.some((b) => b.type === 'copy_code'),
+    recs,
+    reorder: bindings.some(([, v]) => v.binding === 'reorder.url'),
+    recButtons: bindings.some(
+      ([slot, v]) => slot.startsWith('button.') && /^rec\.\d\.url$/.test(v.binding ?? ''),
+    ),
+  };
+}
+
 export function usesTrackedLink(d: TemplateDraft): boolean {
   return Object.entries(d.variables).some(
     ([slot, v]) => v.binding === 'link.tracked' && slot.startsWith('button.'),
@@ -170,11 +198,20 @@ export function usesTrackedLink(d: TemplateDraft): boolean {
  * bound to the store name (always known). Contact names need a fallback because many imported
  * contacts have none; order and cart fields have no data behind a broadcast at all.
  */
-export function broadcastBindingProblems(d: TemplateDraft): string[] {
+export function broadcastBindingProblems(
+  d: TemplateDraft,
+  opts: { discountPool?: boolean } = {},
+): string[] {
   const slots: string[] = [];
   const check = (slot: string) => {
     const v = d.variables[slot];
-    if (!(v?.fallback?.trim() || v?.binding === 'shop.name' || v?.binding === 'link.tracked'))
+    if (!(
+      v?.fallback?.trim() ||
+      v?.binding === 'shop.name' ||
+      v?.binding === 'link.tracked' ||
+      // G2: a campaign with a code pool gives everyone a code.
+      (v?.binding === 'discount.code' && opts.discountPool)
+    ))
       slots.push(slot);
   };
   if (d.header.type === 'text')
@@ -239,6 +276,14 @@ export interface SendValues {
   ticketSubject?: string | null;
   /** Prediction journeys: the product in their latest order. */
   lastProduct?: string | null;
+  /** G2: this contact's code from the send's code pool (also fills a copy-code button). */
+  discountCode?: string | null;
+  /** G3: the one-tap reorder link (full short link in text; `reorderLinkCode` in a URL button). */
+  reorderUrl?: string | null;
+  reorderLinkCode?: string | null;
+  reorderProduct?: string | null;
+  /** G4: recommended products; `url` in text, `linkCode` in a URL button. */
+  recs?: Array<{ title: string; url: string | null; linkCode?: string | null }>;
   /** Payload per button index for quick-reply buttons (journey replies). */
   quickReplyPayloads?: Record<number, string>;
   /** API sends: a value per slot ("body.1", "header.1", "button.0") that wins over the binding. */
@@ -366,6 +411,27 @@ function valueFor(d: TemplateDraft, slot: string, v: SendValues): string {
       case 'checkout.first_item':
         value = v.checkoutFirstItem?.trim() ?? '';
         break;
+      case 'discount.code':
+        value = v.discountCode?.trim() ?? '';
+        break;
+      case 'reorder.url':
+        value = (slot.startsWith('button.') ? v.reorderLinkCode : v.reorderUrl)?.trim() ?? '';
+        break;
+      case 'reorder.product':
+        value = v.reorderProduct?.trim() ?? '';
+        break;
+      case 'rec.1.title':
+      case 'rec.2.title':
+      case 'rec.3.title':
+        value = v.recs?.[Number(spec.binding[4]) - 1]?.title.trim() ?? '';
+        break;
+      case 'rec.1.url':
+      case 'rec.2.url':
+      case 'rec.3.url': {
+        const r = v.recs?.[Number(spec.binding[4]) - 1];
+        value = (slot.startsWith('button.') ? r?.linkCode : r?.url)?.trim() ?? '';
+        break;
+      }
       default:
         value = '';
     }
@@ -455,7 +521,9 @@ export function buildSendComponents(
         type: 'button',
         sub_type: 'copy_code',
         index: String(i),
-        parameters: [{ type: 'coupon_code', coupon_code: b.example.trim() }],
+        parameters: [
+          { type: 'coupon_code', coupon_code: v.discountCode?.trim() || b.example.trim() },
+        ],
       });
     if (b.type === 'url' && variablesIn(b.url).length) {
       const text = valueFor(d, `button.${i}.1`, v);

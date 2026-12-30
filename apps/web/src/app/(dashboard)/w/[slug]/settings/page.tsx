@@ -73,6 +73,13 @@ const SECTIONS = [
     live: true,
   },
   {
+    href: 'grow/popups',
+    label: 'Pop-ups',
+    description:
+      'Sign-up pop-ups for your website: spin to win, exit intent, back in stock, with A/B tests.',
+    live: true,
+  },
+  {
     href: 'chat-menu',
     label: 'Chat menu',
     description: 'Tap-to-choose WhatsApp menu: track order, returns, talk to a person.',
@@ -125,6 +132,24 @@ const SECTIONS = [
     href: 'developer',
     label: 'Developer',
     description: 'API keys for the REST API.',
+    live: true,
+  },
+  {
+    href: 'offers',
+    label: 'Codes, reorders and recommendations',
+    description: 'Unique discount codes, reorder reminders and products picked for each customer.',
+    live: true,
+  },
+  {
+    href: 'reviews',
+    label: 'Reviews',
+    description: 'Ask for star reviews on WhatsApp after delivery and send them all to Judge.me.',
+    live: true,
+  },
+  {
+    href: 'subscriptions',
+    label: 'Subscriptions',
+    description: 'Refills on a schedule with UPI Autopay through your own gateway.',
     live: true,
   },
 ];

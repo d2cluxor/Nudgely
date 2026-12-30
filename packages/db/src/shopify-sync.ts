@@ -17,6 +17,7 @@ import {
   shopifyPricingMode,
   type ShopifyMarketing,
 } from '@nudgely/core';
+import { noteDiscountRedemptions } from './discount-pools';
 import { assessCodOrder, riskEventPayload } from './cod-risk';
 import { prepareContact, upsertPrepared } from './contacts';
 import type { IdentityHasher } from './identity-hasher';
@@ -456,6 +457,9 @@ async function handleOrder(c: Ctx, payload: unknown): Promise<Outcome> {
       [c.workspaceId, orderId, c.store.id, li.productExternalId, li.variantExternalId, li.externalLineId, li.title, li.sku, li.quantity, li.unitPrice, li.discountTotal],
     );
   }
+
+  // G2: codes from our pools used on this order are marked redeemed (exact attribution).
+  await noteDiscountRedemptions(c.db, { id: orderId, payload, total: o.total, placedAt: o.placedAt, cancelled: Boolean(o.cancelledAt), test: o.test });
 
   // COD address check (every COD order, history too: pincode outcomes) and, for a new live
   // order, the RTO risk score from this store's own history (C7).

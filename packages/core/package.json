@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./ports": "./src/ports/index.ts",
+    "./recommendations": "./src/recommendations.ts",
     "./csv": "./src/csv.ts",
     "./templates": "./src/templates.ts",
     "./template-library": "./src/template-library.ts",
@@ -28,6 +29,9 @@
     "./integrations": "./src/integrations.ts",
     "./helpdesk": "./src/helpdesk.ts",
     "./ai": "./src/ai.ts",
+    "./ai-copilot": "./src/ai-copilot.ts",
+    "./conversation-insights": "./src/conversation-insights.ts",
+    "./campaign-score": "./src/campaign-score.ts",
     "./alerts": "./src/alerts.ts",
     "./campaign-plans": "./src/campaign-plans.ts",
     "./flows": "./src/flows.ts",
@@ -35,6 +39,7 @@
     "./marketing-plan": "./src/marketing-plan.ts",
     "./mobile": "./src/mobile.ts",
     "./short-links": "./src/short-links.ts",
+    "./link-events": "./src/link-events.ts",
     "./segment-export": "./src/segment-export.ts",
     "./move-in": "./src/move-in.ts",
     "./chat-export": "./src/chat-export.ts"

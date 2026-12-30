@@ -11,7 +11,7 @@ embedded = true
 
 [access_scopes]
 # Keep in step with SHOPIFY_SCOPES in packages/core/src/shopify-app.ts.
-scopes = "read_orders,write_orders,read_customers,read_products,read_checkouts,read_fulfillments,write_pixels,read_customer_events"
+scopes = "read_orders,write_orders,read_customers,read_products,read_checkouts,read_fulfillments,write_pixels,read_customer_events,write_discounts"
 # Nudgely runs the OAuth authorization-code flow itself (/api/shopify/install → /api/shopify/callback).
 use_legacy_install_flow = true
 

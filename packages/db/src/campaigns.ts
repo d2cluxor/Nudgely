@@ -42,8 +42,14 @@ import {
   type VariableSpec,
   type WorkspaceRole,
   withMessageMarkup,
+  describeBlockRiskExclusion,
+  hourLabel,
 } from '@nudgely/core';
 import { currentBrandMarkupTerms } from './agency-markup';
+import { templateCommerceNeeds, emailCommerceNeeds } from '@nudgely/core';
+import { commerceValues, emailCards, emailCommerceFields, type CommerceValues } from './commerce-values';
+import { blockRiskReasons, bestTimeSpread, campaignBlockRiskDefault, scheduleRunAtBestTimes } from './engagement-scores';
+import { accountHeldOutSql, assignAccountHoldout, marketingGateWhen } from './holdouts';
 import {
   activeEmailSender,
   campaignTemplateProblems,
@@ -56,6 +62,7 @@ import {
   senderHeaders,
   type EmailSendRequest,
 } from './email';
+import { maxPricePlanIn, recordMessageCostIn } from './max-price';
 import { LIVE_CONTACT, segmentAudienceWhere } from './segments';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
@@ -163,7 +170,7 @@ export async function approvedTemplate(db: Queryable, templateId: string): Promi
  * contact cannot be messaged at all (no number, suppressed, no marketing consent), else null.
  * Frequency caps are applied per message at send time, not here.
  */
-function classified(where: string): string {
+function classified(where: string, gate = ''): string {
   return `with m as (select c.id, c.phone_e164 as phone from contacts c where ${LIVE_CONTACT} and (${where})),
   x as (
     select m.id, m.phone,
@@ -174,6 +181,7 @@ function classified(where: string): string {
                         and (s.expires_at is null or s.expires_at > now())
                       where i.contact_id = m.id and i.type = 'phone' and i.value = m.phone) then 'suppressed'
         when coalesce((select k.status::text from consents k where k.contact_id = m.id and k.channel = 'whatsapp' and k.purpose = 'marketing'), '') <> 'granted' then 'no_consent'
+        ${gate}
       end as skip
     from m)`;
 }
@@ -236,10 +244,12 @@ export async function createCampaign(pool: Pool, actor: Actor, input: { name: st
   const name = cleanName(input.name);
   return withWorkspace(pool, ctx(actor), async (db) => {
     const segmentId = isUuid(input.segmentId) ? input.segmentId : null;
+    // G6: leave out people likely to block by default only while a number's quality is yellow/red.
+    const skipBlockRisk = input.channel !== 'email' && (await campaignBlockRiskDefault(db));
     const r = await db.query<{ id: string }>(
-      `insert into campaigns (workspace_id, name, channel, segment_id, created_by)
-       values ($1, $2, $5::channel_type, (select id from segments where id = $3 and archived_at is null), $4) returning id`,
-      [actor.workspaceId, name, segmentId, actor.userId, input.channel === 'email' ? 'email' : 'whatsapp'],
+      `insert into campaigns (workspace_id, name, channel, segment_id, created_by, skip_block_risk)
+       values ($1, $2, $5::channel_type, (select id from segments where id = $3 and archived_at is null), $4, $6) returning id`,
+      [actor.workspaceId, name, segmentId, actor.userId, input.channel === 'email' ? 'email' : 'whatsapp', skipBlockRisk],
     );
     const id = r.rows[0]!.id;
     await audit(db, actor, 'campaign.created', id, { name, channel: input.channel ?? 'whatsapp' });
@@ -344,9 +354,11 @@ export async function duplicateCampaign(pool: Pool, actor: Actor, id: string): P
   return withWorkspace(pool, ctx(actor), async (db) => {
     const r = await db.query<{ id: string; name: string }>(
       `insert into campaigns (workspace_id, name, channel, segment_id, template_id, link_url, email_template_id, created_by,
-                              kind, recurrence_rule, recur_once_per_contact, variant_template_id, ab_test_percent, ab_metric, ab_wait_hours, drip_steps)
+                              kind, recurrence_rule, recur_once_per_contact, variant_template_id, ab_test_percent, ab_metric, ab_wait_hours, drip_steps,
+                              send_time_mode, skip_block_risk)
        select workspace_id, left('Copy of ' || name, 100), channel, segment_id, template_id, link_url, email_template_id, $2,
-              kind, recurrence_rule, recur_once_per_contact, variant_template_id, ab_test_percent, ab_metric, ab_wait_hours, drip_steps
+              kind, recurrence_rule, recur_once_per_contact, variant_template_id, ab_test_percent, ab_metric, ab_wait_hours, drip_steps,
+              send_time_mode, skip_block_risk
          from campaigns where id = $1
        returning id, name`,
       [id, actor.userId],
@@ -398,6 +410,12 @@ export interface CampaignReview {
   plan: string[];
   problems: string[];
   warnings: string[];
+  /** G1: people in the account holdout (in the audience, sent nothing on purpose). */
+  heldOut?: number;
+  /** G6: people left out as likely to block, and the main reasons. */
+  blockRisk?: { leftOut: number; reasons: Array<{ label: string; n: number }> } | null;
+  /** G5: sending at each person's best time, and how the best hours spread (IST, 24 counts). */
+  sendTime?: { mode: 'fixed' | 'best_time'; distribution: number[]; brandBestHour: number; ownData: number } | null;
 }
 
 interface CampaignRow {
@@ -422,6 +440,10 @@ interface CampaignRow {
   ab_winner: 'a' | 'b' | null;
   drip_steps: DripStep[];
   parent_campaign_id: string | null;
+  send_time_mode?: 'fixed' | 'best_time';
+  skip_block_risk?: boolean;
+  /** G2: each recipient gets a code from this pool. */
+  discount_pool_id?: string | null;
 }
 
 /**
@@ -454,7 +476,7 @@ async function extraTemplateProblems(
   if (!t) return { problems: [`The template for ${label} was deleted. Choose another.`], warnings, approved: null };
   if (!t.approved) return { problems: [`Template ${t.name} (${label}) is not approved yet (${t.status}).`], warnings, approved: null };
   if (main && t.approved.channelAccountId !== main.channelAccountId) problems.push(`Template ${t.name} (${label}) was approved on a different WhatsApp number.`);
-  const missing = broadcastBindingProblems(t.approved.draft);
+  const missing = broadcastBindingProblems(t.approved.draft, { discountPool: Boolean(c.discount_pool_id) });
   if (missing.length) problems.push(`Template ${t.name} (${label}) has variables a broadcast cannot fill (${missing.join(', ')}).`);
   if (usesTrackedLink(t.approved.draft) && !c.link_url) problems.push(`Template ${t.name} (${label}) has a tracked link. Add the page it should open.`);
   if (main && t.approved.category !== main.category)
@@ -519,7 +541,7 @@ async function reviewChannelIn(db: Queryable, c: CampaignRow, now: Date): Promis
       const acc = accounts.rows.find((a) => a.id === t.approved!.channelAccountId);
       if (!acc) problems.push(`Template ${t.name} was approved on a WhatsApp number that is no longer connected.`);
       else out.account = { id: acc.id, name: acc.display_name, sandbox: acc.provider === 'sandbox' };
-      const missing = broadcastBindingProblems(t.approved.draft);
+      const missing = broadcastBindingProblems(t.approved.draft, { discountPool: Boolean(c.discount_pool_id) });
       if (missing.length)
         problems.push(
           `Template ${t.name} has variables a broadcast cannot fill (${missing.join(', ')}). Give them fallback text in the template and resubmit.`,
@@ -553,11 +575,13 @@ async function reviewChannelIn(db: Queryable, c: CampaignRow, now: Date): Promis
       const capP = `$${params.length - 1}`;
       const weekP = `$${params.length}`;
       const r = await db.query<Record<string, string>>(
-        `${classified(aud.where)}
+        `${classified(aud.where, marketingGateWhen({ blockRisk: !!c.skip_block_risk }))}
          select count(*) as total,
                 count(*) filter (where skip = 'invalid_recipient') as no_phone,
                 count(*) filter (where skip = 'suppressed') as suppressed,
                 count(*) filter (where skip = 'no_consent') as no_consent,
+                count(*) filter (where skip = 'held_out') as held_out,
+                count(*) filter (where skip = 'block_risk') as block_risk,
                 count(*) filter (where skip is null and ${capSql('x.id', capP, weekP)}) as capped
            from x`,
         params,
@@ -565,7 +589,15 @@ async function reviewChannelIn(db: Queryable, c: CampaignRow, now: Date): Promis
       const n = (k: string) => Number(r.rows[0]?.[k] ?? 0);
       out.audience = n('total');
       out.excluded = { noPhone: n('no_phone'), noConsent: n('no_consent'), suppressed: n('suppressed'), frequencyCap: n('capped') };
-      out.sendable = out.audience - out.excluded.noPhone - out.excluded.noConsent - out.excluded.suppressed - out.excluded.frequencyCap;
+      out.heldOut = n('held_out');
+      out.sendable = out.audience - out.excluded.noPhone - out.excluded.noConsent - out.excluded.suppressed - out.excluded.frequencyCap - out.heldOut - n('block_risk');
+      if (c.skip_block_risk) {
+        out.blockRisk = { leftOut: n('block_risk'), reasons: n('block_risk') ? await blockRiskReasons(db, aud.where, params.slice(0, -2)) : [] };
+        const line = describeBlockRiskExclusion(out.blockRisk.leftOut, out.blockRisk.reasons);
+        if (line) warnings.push(line);
+      }
+      if (out.heldOut) warnings.push(`${out.heldOut.toLocaleString('en-IN')} people are in your holdout group: they stay in the audience but get nothing, so the lift report can show what your messages add.`);
+      if (c.send_time_mode === 'best_time') out.sendTime = await bestTimeSpread(db, aud.where, params.slice(0, -2));
       if (out.audience === 0) problems.push('The segment is empty.');
       else if (out.sendable === 0) problems.push('Nobody in this segment can be messaged on WhatsApp right now.');
     }
@@ -645,11 +677,12 @@ async function reviewEmailIn(db: Queryable, c: CampaignRow, now: Date): Promise<
       const capP = `$${params.length - 1}`;
       const weekP = `$${params.length}`;
       const r = await db.query<Record<string, string>>(
-        `${classifiedEmail(aud.where, LIVE_CONTACT)}
+        `${classifiedEmail(aud.where, LIVE_CONTACT, marketingGateWhen({ blockRisk: false }))}
          select count(*) as total,
                 count(*) filter (where skip = 'invalid_recipient') as no_email,
                 count(*) filter (where skip = 'suppressed') as suppressed,
                 count(*) filter (where skip = 'no_consent') as no_consent,
+                count(*) filter (where skip = 'held_out') as held_out,
                 count(*) filter (where skip is null and ${capSql('x.id', capP, weekP, 'null', 'email')}) as capped
            from x`,
         params,
@@ -657,7 +690,8 @@ async function reviewEmailIn(db: Queryable, c: CampaignRow, now: Date): Promise<
       const n = (k: string) => Number(r.rows[0]?.[k] ?? 0);
       out.audience = n('total');
       out.excluded = { noPhone: n('no_email'), noConsent: n('no_consent'), suppressed: n('suppressed'), frequencyCap: n('capped') };
-      out.sendable = out.audience - out.excluded.noPhone - out.excluded.noConsent - out.excluded.suppressed - out.excluded.frequencyCap;
+      out.heldOut = n('held_out');
+      out.sendable = out.audience - out.excluded.noPhone - out.excluded.noConsent - out.excluded.suppressed - out.excluded.frequencyCap - out.heldOut;
       if (out.audience === 0) problems.push('The segment is empty.');
       else if (out.sendable === 0) problems.push('Nobody in this segment can be emailed right now (no email address or no email consent).');
     }
@@ -681,7 +715,8 @@ async function reviewEmailIn(db: Queryable, c: CampaignRow, now: Date): Promise<
 }
 
 const CAMPAIGN_COLS = `id, name, status, segment_id, template_id, scheduled_at, quiet_hours_override, channel_account_id, link_url, channel::text as channel, email_template_id,
-  kind, recurrence_rule, recur_once_per_contact, variant_template_id, ab_test_percent, ab_metric, ab_wait_hours, ab_winner, drip_steps, parent_campaign_id`;
+  kind, recurrence_rule, recur_once_per_contact, variant_template_id, ab_test_percent, ab_metric, ab_wait_hours, ab_winner, drip_steps, parent_campaign_id,
+  send_time_mode, skip_block_risk, discount_pool_id`;
 
 const n0 = (n: number) => n.toLocaleString('en-IN');
 
@@ -708,6 +743,11 @@ async function planLines(db: Queryable, c: CampaignRow, review: FullReview): Pro
   }
   for (const [i, s] of (c.drip_steps ?? []).entries())
     out.push(`Follow-up ${i + 1}: ${s.delayDays} day${s.delayDays === 1 ? '' : 's'} after the first message, to ${DRIP_RULE_LABELS[s.rule].toLowerCase()}.`);
+  if (c.send_time_mode === 'best_time' && review.sendTime)
+    out.push(
+      `Best time: each person gets it at their own best hour within 24 hours of the start (outside quiet hours, and before any offer ends). People with little history get your store's best hour, ${hourLabel(review.sendTime.brandBestHour)}.`,
+    );
+  if (c.skip_block_risk) out.push('People likely to block or report you are left out to protect your quality rating.');
   return out;
 }
 
@@ -780,11 +820,11 @@ export async function scheduleCampaignIn(
   db: Queryable,
   who: CampaignWho,
   id: string,
-  opts: { confirm?: number | null; approving?: boolean } = {},
+  opts: { confirm?: number | null; approving?: boolean; requireApproval?: boolean } = {},
 ): Promise<ScheduleResult> {
   if (!isUuid(id)) throw new CampaignError('not_found', 'Campaign not found.');
-  const r = await db.query<CampaignRow & { confirmed_audience: number | null; approval_requested_by: string | null; approval_requested_key: string | null }>(
-    `select ${CAMPAIGN_COLS}, confirmed_audience, approval_requested_by, approval_requested_key from campaigns where id = $1 for update`,
+  const r = await db.query<CampaignRow & { confirmed_audience: number | null; approval_requested_by: string | null; approval_requested_key: string | null; requires_human_approval: boolean }>(
+    `select ${CAMPAIGN_COLS}, confirmed_audience, approval_requested_by, approval_requested_key, requires_human_approval from campaigns where id = $1 for update`,
     [id],
   );
   const c = r.rows[0];
@@ -803,22 +843,27 @@ export async function scheduleCampaignIn(
   }
   const review = await reviewIn(db, c, now);
   if (review.problems.length) throw new CampaignError('blocked', review.problems[0]!);
+  // A person must approve it in Nudgely (A3): asked for (MCP), or a draft made through MCP that a
+  // key (not a member) tries to schedule. Not even an approval setting of "off" skips this.
+  const forced = !opts.approving && (opts.requireApproval === true || (!who.userId && c.requires_human_approval));
   const confirmed = opts.confirm === review.sendable || (opts.approving && c.confirmed_audience === review.sendable);
-  if (review.largeSend && !confirmed) {
+  // When forced, the approver types the number instead (confirmed_audience stays empty).
+  if (review.largeSend && !confirmed && !forced) {
     throw new CampaignError('confirm_needed', `This sends to ${review.sendable.toLocaleString('en-IN')} people. Type that number to confirm.`);
   }
-  if (!opts.approving && needsApproval(await campaignApprovalRule(db), who.role, review.sendable)) {
+  if (forced || (!opts.approving && needsApproval(await campaignApprovalRule(db), who.role, review.sendable))) {
     // Keep the requested time (null = now); it is worked out again when approved.
     await db.query(
       `update campaigns set status = 'pending_approval', channel_account_id = $2, estimated_audience = $3, estimated_cost = $4,
               confirmed_audience = $5, approval_requested_by = $6, approval_requested_key = $7, approval_requested_at = now(),
               status_reason = null, updated_at = now() where id = $1`,
-      [id, review.account!.id, review.sendable, review.estimatedCost, review.largeSend ? review.sendable : null, who.userId, who.userId ? null : (who.apiKeyId ?? null)],
+      [id, review.account!.id, review.sendable, review.estimatedCost, review.largeSend && confirmed ? review.sendable : null, who.userId, who.userId ? null : (who.apiKeyId ?? null)],
     );
     await auditWho(db, who, 'campaign.approval_requested', id, {
       name: c.name,
       sendable: review.sendable,
       send_at: requestedAt ? requestedAt.toISOString() : 'now',
+      ...(forced ? { human_approval_required: true } : {}),
     });
     const by = who.userId ? (await db.query<{ e: string | null }>(`select coalesce(name, email::text) as e from users where id = $1`, [who.userId])).rows[0]?.e : who.label;
     await db.query(
@@ -1366,10 +1411,11 @@ export async function startCampaign(pool: Pool, workspaceId: string, campaignId:
     const runId = run.rows[0]!.id;
     const params: unknown[] = [];
     const aud = (await campaignAudienceWhere(db, c, params))!;
+    await assignAccountHoldout(db, aud.where, params);
     params.push(workspaceId, approved.channelAccountId, approved.templateId, approved.versionId, campaignId, runId);
     const p = (k: number) => `$${params.length - 6 + k}`;
     const ins = await db.query<{ queued: number; skipped: number }>(
-      `${classified(aud.where)},
+      `${classified(aud.where, marketingGateWhen({ blockRisk: !!c.skip_block_risk }))},
        ins as (
          insert into messages (workspace_id, channel, channel_account_id, contact_id, to_address, purpose, template_id,
                                template_version_id, campaign_id, campaign_run_id, idempotency_key, status, skip_reason)
@@ -1387,6 +1433,9 @@ export async function startCampaign(pool: Pool, workspaceId: string, campaignId:
       params,
     );
     const { queued, skipped } = ins.rows[0]!;
+    // G5: each message waits for its contact's best hour within the next 24 hours.
+    if (queued && c.send_time_mode === 'best_time')
+      await scheduleRunAtBestTimes(db, runId, { now, quiet: (await messagingPolicies(db)).quiet, quietOverride: c.quiet_hours_override, templateId: approved.templateId, campaignId });
     await db.query(
       `update campaign_runs set status = $2, audience_count = $3, queued_count = $4, suppressed_count = $5,
               finished_at = case when $2 = 'completed' then now() end where id = $1`,
@@ -1403,14 +1452,14 @@ async function insertRunMessages(
   db: Queryable,
   where: string,
   params: unknown[],
-  v: { workspaceId: string; accountId: string; campaignId: string; runId: string; a: ApprovedTemplate; b: ApprovedTemplate | null; percent: number | null },
+  v: { workspaceId: string; accountId: string; campaignId: string; runId: string; a: ApprovedTemplate; b: ApprovedTemplate | null; percent: number | null; skipBlockRisk?: boolean },
 ): Promise<{ queued: number; skipped: number }> {
   params.push(v.workspaceId, v.accountId, v.campaignId, v.runId, v.a.templateId, v.a.versionId, v.b?.templateId ?? v.a.templateId, v.b?.versionId ?? v.a.versionId, v.percent ?? 100, !!v.b);
   const p = (k: number) => `$${params.length - 10 + k}`;
   // Test runs (percent < 100) take a random share of the people who can be messaged, split
   // evenly between A and B; everyone else waits for the winner. Otherwise the whole audience.
   const r = await db.query<{ queued: number; skipped: number }>(
-    `${classified(where)},
+    `${classified(where, marketingGateWhen({ blockRisk: v.skipBlockRisk === true }))},
      pick as (select x.id, x.phone, x.skip, row_number() over (order by md5(x.id::text || ${p(4)}::text)) as rn, count(*) over () as n
                 from x where x.skip is null),
      chosen as (
@@ -1462,8 +1511,9 @@ async function startAbTestRun(db: Queryable, workspaceId: string, c: CampaignRow
   const runId = await newRun(db, workspaceId, c.id);
   const params: unknown[] = [];
   const aud = (await campaignAudienceWhere(db, c, params))!;
+  await assignAccountHoldout(db, aud.where, params);
   const { queued, skipped } = await insertRunMessages(db, aud.where, params, {
-    workspaceId, accountId: a.channelAccountId!, campaignId: c.id, runId, a, b, percent: c.ab_test_percent,
+    workspaceId, accountId: a.channelAccountId!, campaignId: c.id, runId, a, b, percent: c.ab_test_percent, skipBlockRisk: !!c.skip_block_risk,
   });
   await closeSnapshot(db, runId, queued, skipped);
   if (queued) await finishCampaign(db, c.id, 'running', null);
@@ -1573,8 +1623,9 @@ async function decideAbWinnerIn(db: Queryable, workspaceId: string, campaignId: 
   params.push(campaignId);
   const where = `(${aud.where}) and not exists (select 1 from messages tm join campaign_runs tr on tr.id = tm.campaign_run_id and tr.run_number = 1
                                                 where tm.campaign_id = $${params.length} and tm.contact_id = c.id)`;
+  await assignAccountHoldout(db, where, params);
   const { queued, skipped } = await insertRunMessages(db, where, params, {
-    workspaceId, accountId: tpl.approved.channelAccountId!, campaignId, runId, a: tpl.approved, b: null, percent: 100,
+    workspaceId, accountId: tpl.approved.channelAccountId!, campaignId, runId, a: tpl.approved, b: null, percent: 100, skipBlockRisk: !!c.skip_block_risk,
   });
   await closeSnapshot(db, runId, queued, skipped);
   if (queued) await finishCampaign(db, campaignId, c.status === 'paused' ? 'paused' : 'running', null);
@@ -1693,10 +1744,11 @@ async function startEmailRun(db: Queryable, workspaceId: string, c: CampaignRow,
   const runId = run.rows[0]!.id;
   const params: unknown[] = [];
   const aud = (await campaignAudienceWhere(db, c, params))!;
+  await assignAccountHoldout(db, aud.where, params);
   params.push(workspaceId, review.account!.id, c.email_template_id, c.id, runId);
   const p = (k: number) => `$${params.length - 5 + k}`;
   const ins = await db.query<{ queued: number; skipped: number }>(
-    `${classifiedEmail(aud.where, LIVE_CONTACT)},
+    `${classifiedEmail(aud.where, LIVE_CONTACT, marketingGateWhen({ blockRisk: false }))},
      ins as (
        insert into messages (workspace_id, channel, channel_account_id, contact_id, to_address, purpose, email_template_id,
                              campaign_id, campaign_run_id, idempotency_key, status, skip_reason)
@@ -1737,6 +1789,8 @@ export interface SendRequest {
   components: unknown[];
   /** The template's category: marketing goes to Meta's Marketing Messages API. */
   category?: string;
+  /** G11 max price: per_message_bid_multiplier (Marketing Messages API only). */
+  bidMultiplier?: number;
 }
 export interface SendOutcome {
   ok: boolean;
@@ -1777,10 +1831,10 @@ export async function sendRunBatch(
   if (!isUuid(runId)) return { state: 'stopped', ...empty };
 
   const claim = await withWorkspace(pool, sys(workspaceId), async (db) => {
-    const r = await db.query<{ campaign_id: string; run_status: string; status: CampaignStatus; quiet_hours_override: boolean; template_id: string | null; account_status: string | null; provider: string | null; link_url: string | null; name: string }>(
+    const r = await db.query<{ campaign_id: string; run_status: string; status: CampaignStatus; quiet_hours_override: boolean; template_id: string | null; account_status: string | null; provider: string | null; link_url: string | null; name: string; discount_pool_id: string | null }>(
       `select r.campaign_id, r.status as run_status, c.status, c.quiet_hours_override,
               case when c.ab_winner = 'b' then c.variant_template_id else c.template_id end as template_id,
-              a.status as account_status, a.provider, c.link_url, c.name
+              a.status as account_status, a.provider, c.link_url, c.name, c.discount_pool_id
          from campaign_runs r join campaigns c on c.id = r.campaign_id
          left join channel_accounts a on a.id = c.channel_account_id
         where r.id = $1 for update of r`,
@@ -1822,6 +1876,7 @@ export async function sendRunBatch(
     const claimed = await db.query<{ id: string; contact_id: string | null; template_id: string | null }>(
       `with c as (
          select workspace_id, id, created_at from messages where campaign_run_id = $1 and status = 'queued'
+            and (scheduled_at is null or scheduled_at <= now())
           order by id limit $2 for update skip locked)
        update messages m set status = 'sending', updated_at = now()
          from c where m.workspace_id = c.workspace_id and m.id = c.id and m.created_at = c.created_at
@@ -1830,6 +1885,14 @@ export async function sendRunBatch(
     );
     const ids = claimed.rows.map((x) => x.id);
     const tpls = new Map<string, ApprovedTemplate>([[tpl.approved.templateId, tpl.approved]]);
+    if (!ids.length) {
+      // G5 best-time runs: everything left waits for a later hour.
+      const later = await db.query<{ at: Date | null }>(
+        `select min(scheduled_at) as at from messages where campaign_run_id = $1 and status = 'queued' and scheduled_at > now()`,
+        [runId],
+      );
+      if (later.rows[0]?.at) return { defer: later.rows[0].at, campaignId: run.campaign_id };
+    }
     if (!ids.length) return { ids: [], todo: [], skipped: 0, tpls, provider: run.provider, campaignId: run.campaign_id, links: new Map<string, string>() };
     // A/B test runs hold a second template; a message whose template lost approval is skipped.
     for (const tid of new Set(claimed.rows.map((x) => x.template_id).filter((x): x is string => !!x && !tpls.has(x)))) {
@@ -1856,6 +1919,7 @@ export async function sendRunBatch(
                             and s.channel = 'whatsapp' and (s.expires_at is null or s.expires_at > now())
                            where i.contact_id = c.id and i.type = 'phone' and i.value = c.phone_e164) then 'suppressed'
              when coalesce((select k.status::text from consents k where k.contact_id = c.id and k.channel = 'whatsapp' and k.purpose = 'marketing' and (k.expires_at is null or k.expires_at > now())), '') <> 'granted' then 'no_consent'
+             when ${accountHeldOutSql('c.id')} then 'held_out'
              when ${capSql('c.id', '$2', '$4', 'm.id')} then 'frequency_cap'
            end as reason
          from messages m left join contacts c on c.id = m.contact_id
@@ -1871,8 +1935,8 @@ export async function sendRunBatch(
       [ids, pol.cap, workspaceId, pol.weeklyCap],
     );
     const skippedIds = new Set([...gated.rows.map((x) => x.id), ...lost]);
-    const todo = await db.query<{ id: string; to_address: string; first_name: string | null; last_name: string | null; template_id: string }>(
-      `select m.id, m.to_address, c.first_name, c.last_name, m.template_id from messages m join contacts c on c.id = m.contact_id
+    const todo = await db.query<{ id: string; to_address: string; first_name: string | null; last_name: string | null; template_id: string; contact_id: string }>(
+      `select m.id, m.to_address, c.first_name, c.last_name, m.template_id, m.contact_id from messages m join contacts c on c.id = m.contact_id
         where m.id = any($1::uuid[]) and m.status = 'sending'`,
       [ids.filter((x) => !skippedIds.has(x))],
     );
@@ -1900,7 +1964,27 @@ export async function sendRunBatch(
         for (const f of fresh) links.set(f.id, f.code);
       }
     }
-    return { ids, todo: todo.rows, skipped: skippedIds.size, tpls, provider: run.provider, campaignId: run.campaign_id, shopName: shop.rows[0]?.name ?? '', links };
+    // G2/G4: each person's code from the campaign's pool, and products picked for them.
+    const shopValues = new Map<string, CommerceValues['values']>();
+    for (const m of todo.rows) {
+      const needs = templateCommerceNeeds(tpls.get(m.template_id)!.draft);
+      if (!(needs.discount && run.discount_pool_id) && !needs.recs) continue;
+      const v = await commerceValues(db, {
+        workspaceId,
+        contactId: m.contact_id,
+        message: { id: m.id },
+        needs: { discount: needs.discount, recs: needs.recs, reorder: false, recButtons: needs.recButtons },
+        poolId: run.discount_pool_id,
+        source: { type: 'campaign', id: run.campaign_id },
+        utm: { source: 'whatsapp', medium: 'nudgely_campaign', campaign: utmSlug(run.name), id: runId.slice(-12) },
+        channel: 'whatsapp',
+      });
+      shopValues.set(m.id, v.values);
+    }
+    // G11 max price: the cap per message (and skips where Meta does not offer it).
+    const maxPrice = await maxPricePlanIn(db, { workspaceId, campaignId: run.campaign_id, provider: run.provider, messages: todo.rows });
+    const priced = maxPrice.skipped.length ? todo.rows.filter((m) => !maxPrice.skipped.includes(m.id)) : todo.rows;
+    return { ids, todo: priced, skipped: skippedIds.size + maxPrice.skipped.length, tpls, provider: run.provider, campaignId: run.campaign_id, shopName: shop.rows[0]?.name ?? '', links, maxPrice: maxPrice.capped, shopValues };
   });
 
   if ('stop' in claim) return { state: 'stopped', ...empty };
@@ -1909,10 +1993,12 @@ export async function sendRunBatch(
   // Provider calls run in parallel (up to opts.concurrency at once): one at a time, a 200 ms
   // round trip to Meta would cap a campaign at 5 messages a second. Outcomes keep claim order.
   const outcomes: Array<{ id: string; out: SendOutcome }> = new Array(claim.todo.length);
+  const bidOf = (id: string) => ('maxPrice' in claim ? claim.maxPrice?.get(id)?.multiplier : undefined);
   const sendOne = async (i: number) => {
     const m = claim.todo[i]!;
     const t = claim.tpls.get(m.template_id)!;
     const { components, missing } = buildSendComponents(t.draft, {
+      ...('shopValues' in claim ? claim.shopValues?.get(m.id) : undefined),
       firstName: m.first_name,
       fullName: [m.first_name, m.last_name].filter(Boolean).join(' '),
       shopName: 'shopName' in claim ? claim.shopName : '',
@@ -1925,7 +2011,10 @@ export async function sendRunBatch(
     try {
       outcomes[i] = {
         id: m.id,
-        out: await send(claim.provider, { messageId: m.id, to: m.to_address, templateName: t.name, language: t.language, components, category: t.category }),
+        out: await send(claim.provider, {
+          messageId: m.id, to: m.to_address, templateName: t.name, language: t.language, components, category: t.category,
+          ...(bidOf(m.id) ? { bidMultiplier: bidOf(m.id)! } : {}),
+        }),
       };
     } catch (err) {
       outcomes[i] = { id: m.id, out: { ok: false, errorKind: 'unknown', errorCode: String((err as Error)?.message ?? err).slice(0, 60) } };
@@ -2037,8 +2126,8 @@ export async function sendEmailRunBatch(
   if (!isUuid(runId)) return { state: 'stopped', ...empty };
 
   const claim = await withWorkspace(pool, sys(workspaceId), async (db) => {
-    const r = await db.query<{ campaign_id: string; run_status: string; status: CampaignStatus; quiet_hours_override: boolean; email_template_id: string | null; name: string }>(
-      `select r.campaign_id, r.status as run_status, c.status, c.quiet_hours_override, c.email_template_id, c.name
+    const r = await db.query<{ campaign_id: string; run_status: string; status: CampaignStatus; quiet_hours_override: boolean; email_template_id: string | null; name: string; discount_pool_id: string | null }>(
+      `select r.campaign_id, r.status as run_status, c.status, c.quiet_hours_override, c.email_template_id, c.name, c.discount_pool_id
          from campaign_runs r join campaigns c on c.id = r.campaign_id where r.id = $1 for update of r`,
       [runId],
     );
@@ -2098,9 +2187,25 @@ export async function sendEmailRunBatch(
         skipped++;
         continue;
       }
-      const rendered = await prepareEmail(db, workspaceId, { id: m.id, contactId: m.contact_id!, to: m.to_address! }, tpl, { first_name: g!.firstName }, {
+      // G2/G4: their code from the campaign's pool and product cards, when the email uses them.
+      const needs = emailCommerceNeeds(tpl);
+      const shop =
+        (needs.discount && run.discount_pool_id) || needs.recs
+          ? await commerceValues(db, {
+              workspaceId,
+              contactId: m.contact_id!,
+              message: { id: m.id },
+              needs: { discount: needs.discount, recs: needs.recs, reorder: false },
+              poolId: run.discount_pool_id,
+              source: { type: 'campaign', id: run.campaign_id },
+              utm: { source: 'email', medium: 'nudgely_campaign', campaign: utmSlug(run.name), id: runId.slice(-12) },
+              channel: 'email',
+            })
+          : null;
+      const rendered = await prepareEmail(db, workspaceId, { id: m.id, contactId: m.contact_id!, to: m.to_address! }, tpl, { first_name: g!.firstName, ...(shop ? emailCommerceFields(shop.values) : {}) }, {
         linkBase,
         utm: { medium: 'nudgely_campaign', campaign: utmSlug(run.name), id: runId.slice(-12) },
+        ...(shop ? { products: emailCards(shop.recommendations) } : {}),
       });
       todo.push({
         messageId: m.id, accountId: sender.id, provider: sender.provider, ...senderHeaders(sender), to: m.to_address!,
@@ -2144,7 +2249,7 @@ export async function recordMessageStatus(
     status: 'sent' | 'delivered' | 'read' | 'failed';
     occurredAt: Date;
     errorCode?: string;
-    pricing?: { category: string; billable: boolean; type?: string };
+    pricing?: { category: string; billable: boolean; type?: string; cost?: { amount: number; currency: string } };
   },
 ): Promise<boolean> {
   return withWorkspace(pool, sys(workspaceId), async (db) => {
@@ -2161,6 +2266,8 @@ export async function recordMessageStatus(
                 or billable is distinct from $4 or ($5::text is not null and send_route is distinct from $5))`,
         [ev.providerMessageId, category, ev.pricing.type?.slice(0, 48) ?? null, ev.pricing.billable, route],
       );
+      // G11: max price sends report what the message actually cost.
+      if (ev.pricing.cost) await recordMessageCostIn(db, ev.providerMessageId, ev.pricing.cost);
     }
     // Timestamps stay in SQL: a JS Date would drop the microseconds the partition key needs.
     const m = await db.query<{ id: string; status: string }>(

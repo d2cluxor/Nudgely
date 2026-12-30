@@ -908,3 +908,72 @@ describe('Meta calling', () => {
     expect(err).toMatchObject({ kind: 'not_opted_in', providerCode: '138006', retryable: false });
   });
 });
+
+describe('Max price (G11)', () => {
+  const tpl = {
+    to: '+919876543210',
+    templateName: 'diwali_sale',
+    language: 'en',
+    components: [],
+    clientReference: 'm1',
+    category: 'marketing',
+  };
+  const ok = { body: { messaging_product: 'whatsapp', messages: [{ id: 'wamid.MP1' }] } };
+
+  it('puts bid_spec.per_message_bid_multiplier in the /marketing_messages body only', async () => {
+    const f = fakeFetch([ok, ok, ok]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn });
+    await meta.sendTemplate(ctx, { ...tpl, bidMultiplier: 0.7 });
+    expect(f.calls[0]!.url).toMatch(/\/marketing_messages$/);
+    expect(f.calls[0]!.body).toMatchObject({ bid_spec: { per_message_bid_multiplier: '0.7' } });
+    // A multiplier of 1 (or none) sends no bid_spec: the template's own cap applies.
+    await meta.sendTemplate(ctx, { ...tpl, bidMultiplier: 1 });
+    expect(f.calls[1]!.body).not.toHaveProperty('bid_spec');
+    // The Cloud API fallback setting never carries the cap (Meta refuses it there: 131061).
+    await meta.sendTemplate(
+      { ...ctx, account: { ...ctx.account, marketingRoute: 'cloud_api' } },
+      { ...tpl, bidMultiplier: 0.7 },
+    );
+    expect(f.calls[2]!.url).toMatch(/\/messages$/);
+    expect(f.calls[2]!.body).not.toHaveProperty('bid_spec');
+  });
+
+  it('drops the cap when Meta reroutes a non-marketing template to /messages', async () => {
+    const f = fakeFetch([{ status: 400, body: { error: { code: 131055 } } }, ok]);
+    await new MetaCloudWhatsAppProvider({ fetch: f.fn }).sendTemplate(ctx, {
+      ...tpl,
+      bidMultiplier: 0.5,
+    });
+    expect(f.calls.map((c) => c.url.split('/').pop())).toEqual(['marketing_messages', 'messages']);
+    expect(f.calls[1]!.body).not.toHaveProperty('bid_spec');
+  });
+
+  it('reports 131065 as a permanent failure', async () => {
+    const f = fakeFetch([
+      { status: 400, body: { error: { code: 131065, message: 'not supported in this country' } } },
+    ]);
+    await expect(
+      new MetaCloudWhatsAppProvider({ fetch: f.fn }).sendTemplate(ctx, {
+        ...tpl,
+        bidMultiplier: 0.5,
+      }),
+    ).rejects.toMatchObject({ providerCode: '131065', retryable: false });
+  });
+
+  it('sets and clears the template cap with optimization_spec', async () => {
+    const f = fakeFetch([{ body: { success: true } }, { body: { success: true } }]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn, graphVersion: 'v27.0' });
+    await meta.setTemplateMaxPrice(ctx, '1733678867511493', 87000);
+    expect(f.calls[0]!.url).toMatch(/\/v27\.0\/1733678867511493$/);
+    expect(f.calls[0]!.body).toEqual({
+      optimization_spec: { bid_amount: 87000, bid_strategy: 'LOWEST_COST_WITH_BID_CAP' },
+    });
+    await meta.setTemplateMaxPrice(ctx, '1733678867511493', null);
+    expect(f.calls[1]!.body).toEqual({
+      optimization_spec: { bid_amount: null, bid_strategy: null },
+    });
+    await expect(meta.setTemplateMaxPrice(ctx, '../x', 1)).rejects.toMatchObject({
+      providerCode: 'template_id',
+    });
+  });
+});

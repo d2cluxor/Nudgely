@@ -11,6 +11,7 @@ export const EMAIL_BLOCK_TYPES = [
   'image',
   'divider',
   'spacer',
+  'products',
 ] as const;
 export type EmailBlockType = (typeof EMAIL_BLOCK_TYPES)[number];
 
@@ -20,7 +21,18 @@ export type EmailBlock =
   | { type: 'button'; text: string; url: string }
   | { type: 'image'; src: string; alt: string; href?: string }
   | { type: 'divider' }
-  | { type: 'spacer' };
+  | { type: 'spacer' }
+  /** G4: product cards filled per recipient (recommendations), up to `count`. */
+  | { type: 'products'; title: string; count: number; button: string };
+
+/** One product card in a products block (picked for the recipient at send time). */
+export interface EmailProductCard {
+  title: string;
+  url: string | null;
+  imageUrl: string | null;
+  /** Formatted, e.g. "₹499". */
+  price: string | null;
+}
 
 export type EmailPurpose = 'marketing' | 'transactional';
 
@@ -49,14 +61,23 @@ export const EMAIL_VARIABLES = {
   order_total: 'Order total (order emails)',
   checkout_url: 'Link back to the cart (cart emails)',
   welcome_code: 'Your welcome discount code',
+  discount_code: 'Their own discount code (from the code pool chosen for the send)',
+  reorder_url: 'One-tap reorder link (reorder journeys)',
+  reorder_product: 'Product due for reorder (reorder journeys)',
+  rec_1_title: 'Recommended product 1: name',
+  rec_1_url: 'Recommended product 1: link',
+  rec_2_title: 'Recommended product 2: name',
+  rec_2_url: 'Recommended product 2: link',
+  rec_3_title: 'Recommended product 3: name',
+  rec_3_url: 'Recommended product 3: link',
 } as const;
 export type EmailVariable = keyof typeof EMAIL_VARIABLES;
 
-const VAR_RE = /\{\{\s*([a-z_]+)\s*\}\}/g;
+const VAR_RE = /\{\{\s*([a-z0-9_]+)\s*\}\}/g;
 const isHttps = (u: string) => /^https:\/\/[^\s<>"']+$/i.test(u);
 /** A link may also be a placeholder that becomes a URL ({{checkout_url}}, {{shop_url}}). */
 const isLinkValue = (u: string) =>
-  isHttps(u) || /^\{\{\s*(checkout_url|shop_url)\s*\}\}$/.test(u.trim());
+  isHttps(u) || /^\{\{\s*(checkout_url|shop_url|reorder_url|rec_[1-3]_url)\s*\}\}$/.test(u.trim());
 
 export function parseEmailBlocks(raw: unknown): EmailBlock[] {
   if (!Array.isArray(raw)) return [];
@@ -90,6 +111,16 @@ export function parseEmailBlocks(raw: unknown): EmailBlock[] {
       case 'spacer':
         out.push({ type: o.type });
         break;
+      case 'products': {
+        const n = Math.trunc(Number(o.count));
+        out.push({
+          type: 'products',
+          title: s('title', 200),
+          count: Number.isFinite(n) ? Math.min(Math.max(n, 1), 6) : 3,
+          button: s('button', 40),
+        });
+        break;
+      }
     }
   }
   return out;
@@ -104,7 +135,12 @@ export function validateEmailTemplate(t: EmailTemplateDraft): string[] {
     p.push(`Keep the subject under ${EMAIL_LIMITS.subject} characters.`);
   if (t.preheader.length > EMAIL_LIMITS.preheader)
     p.push(`Keep the preview text under ${EMAIL_LIMITS.preheader} characters.`);
-  if (!t.blocks.some((b) => (b.type === 'text' || b.type === 'heading') && b.text.trim()))
+  if (
+    !t.blocks.some(
+      (b) =>
+        ((b.type === 'text' || b.type === 'heading') && b.text.trim()) || b.type === 'products',
+    )
+  )
     p.push('Add some text to the email.');
   t.blocks.forEach((b, i) => {
     const n = `Block ${i + 1}`;
@@ -136,6 +172,8 @@ function blockTexts(b: EmailBlock): string[] {
       return [b.text, b.url];
     case 'image':
       return [b.alt, b.href ?? ''];
+    case 'products':
+      return [b.title, b.button];
     default:
       return [];
   }
@@ -153,7 +191,42 @@ export function emailVariablesUsed(
 }
 
 /** Variables a one-off campaign has no data for. */
-export const CAMPAIGN_UNFILLABLE: EmailVariable[] = ['order_name', 'order_total', 'checkout_url'];
+export const CAMPAIGN_UNFILLABLE: EmailVariable[] = [
+  'order_name',
+  'order_total',
+  'checkout_url',
+  'reorder_url',
+  'reorder_product',
+];
+
+/** What an email needs from the shop at send time (G2–G4). */
+export function emailCommerceNeeds(
+  t: Pick<EmailTemplateDraft, 'subject' | 'preheader' | 'blocks'>,
+): {
+  discount: boolean;
+  recs: number;
+  reorder: boolean;
+} {
+  const used = emailVariablesUsed(t);
+  return {
+    discount: used.includes('discount_code'),
+    recs: emailRecCount(t),
+    reorder: used.includes('reorder_url'),
+  };
+}
+
+/** Does the template show recommended products (a products block or rec_N variables)? */
+export function emailRecCount(
+  t: Pick<EmailTemplateDraft, 'subject' | 'preheader' | 'blocks'>,
+): number {
+  let n = 0;
+  for (const b of t.blocks) if (b.type === 'products') n = Math.max(n, b.count);
+  for (const v of emailVariablesUsed(t)) {
+    const m = /^rec_(\d)_/.exec(v);
+    if (m) n = Math.max(n, Number(m[1]));
+  }
+  return n;
+}
 
 export type EmailValues = Partial<Record<EmailVariable, string | null>>;
 
@@ -200,7 +273,12 @@ export function renderEmail(
   t: Pick<EmailTemplateDraft, 'subject' | 'preheader' | 'blocks' | 'purpose'>,
   values: EmailValues,
   footer: EmailFooter,
-  opts: { link?: (url: string, index: number) => string; accent?: string } = {},
+  opts: {
+    link?: (url: string, index: number) => string;
+    accent?: string;
+    /** Cards for a products block (G4); the block is left out when there are none. */
+    products?: EmailProductCard[];
+  } = {},
 ): RenderedEmail {
   const accent = /^#[0-9a-f]{6}$/i.test(opts.accent ?? '') ? opts.accent! : '#4338ca';
   const subject = fill(t.subject, values).replace(/\s+/g, ' ').trim();
@@ -266,6 +344,46 @@ export function renderEmail(
       case 'spacer':
         html.push(`<tr><td style="height:24px;line-height:24px">&nbsp;</td></tr>`);
         break;
+      case 'products': {
+        const cards = (opts.products ?? []).slice(0, b.count);
+        if (!cards.length) break;
+        const title = fill(b.title, values).trim();
+        if (title) {
+          html.push(
+            `<tr><td style="padding:16px 32px 4px;font:700 18px/1.3 ${FONT};color:#111827">${escapeHtml(title)}</td></tr>`,
+          );
+          text.push(title);
+        }
+        const label = fill(b.button, values).trim() || 'Shop now';
+        const cells: string[] = [];
+        for (const c of cards) {
+          const url = c.url ? href(c.url) : null;
+          const img =
+            c.imageUrl && isHttps(c.imageUrl)
+              ? `<img src="${escapeHtml(c.imageUrl)}" alt="${escapeHtml(c.title)}" width="160" style="display:block;width:100%;max-width:160px;height:auto;border:0;border-radius:6px">`
+              : '';
+          const name = `<div style="padding-top:8px;font:600 14px/1.4 ${FONT};color:#111827">${escapeHtml(c.title)}</div>`;
+          const price = c.price
+            ? `<div style="font:400 14px/1.4 ${FONT};color:#374151">${escapeHtml(c.price)}</div>`
+            : '';
+          const cta = url
+            ? `<div style="padding-top:8px"><a href="${escapeHtml(url)}" style="font:600 14px/1 ${FONT};color:${accent};text-decoration:none">${escapeHtml(label)} &rarr;</a></div>`
+            : '';
+          const pic = url && img ? `<a href="${escapeHtml(url)}">${img}</a>` : img;
+          cells.push(
+            `<td valign="top" width="33%" style="padding:8px;width:33%">${pic}${name}${price}${cta}</td>`,
+          );
+          text.push(`${c.title}${c.price ? ` (${c.price})` : ''}${url ? `: ${url}` : ''}`);
+        }
+        // Three cards per row.
+        const rows: string[] = [];
+        for (let i = 0; i < cells.length; i += 3)
+          rows.push(`<tr>${cells.slice(i, i + 3).join('')}</tr>`);
+        html.push(
+          `<tr><td style="padding:4px 24px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0">${rows.join('')}</table></td></tr>`,
+        );
+        break;
+      }
     }
   }
   const brand = footer.brand.trim() || 'this store';

@@ -23,6 +23,7 @@ import { connectIntegrationAction, disconnectIntegrationAction } from '@/app/int
 import { ActionButton } from '@/components/forms';
 import { HelpdeskConnect } from '@/components/helpdesk-connect';
 import { IntegrationConnect } from '@/components/integration-connect';
+import { JudgeMeTokenSection } from '@/components/judgeme-token-section';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
@@ -483,6 +484,7 @@ export default async function IntegrationsSettingsPage({
             </section>
           </>
         )}
+        <JudgeMeTokenSection slug={slug} />
       </main>
     </>
   );

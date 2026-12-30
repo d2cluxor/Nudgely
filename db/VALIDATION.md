@@ -21,8 +21,8 @@ su pgtest -c "/usr/lib/postgresql/16/bin/pg_ctl -D /tmp/pgarch/data -o '-p 55433
 P="/usr/lib/postgresql/16/bin/psql -h /tmp/pgarch -p 55433 -U postgres -X -q -v ON_ERROR_STOP=1"
 export PGOPTIONS='-c client_min_messages=warning'
 $P -c "drop database if exists platform_test" -c "create database platform_test"
-for f in db/migrations/0*.sql db/seed/001_seed.sql; do $P -d platform_test -f $f; done   # pass 1
-for f in db/migrations/0*.sql db/seed/001_seed.sql; do $P -d platform_test -f $f; done   # pass 2 (idempotency)
+for f in db/migrations/[0-9]*.sql db/seed/001_seed.sql; do $P -d platform_test -f $f; done   # pass 1
+for f in db/migrations/[0-9]*.sql db/seed/001_seed.sql; do $P -d platform_test -f $f; done   # pass 2 (idempotency)
 $P -d platform_test -f db/tests/rls_isolation_test.sql
 su pgtest -c "/usr/lib/postgresql/16/bin/pg_ctl -D /tmp/pgarch/data stop -m fast"        # cluster stopped after run
 ```

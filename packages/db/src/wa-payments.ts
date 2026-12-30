@@ -11,8 +11,12 @@ import {
   nextPaymentCheckMs,
   orderDetailsParameters,
   payReferenceId,
+  payConfigFor,
   payTotals,
   paymentVerdict,
+  reconcileResult,
+  validatePayConfig,
+  type ReconcileResult,
   validateInteractive,
   validatePayRequest,
   buildSendComponents,
@@ -252,8 +256,14 @@ export async function requestPayment(pool: Pool, actor: Actor, contactId: string
 
     const referenceId = payReferenceId(shop.replace(/\s+/g, '').slice(0, 6) || 'PAY', randomBytes(9).toString('base64url'));
     const expiresAt = new Date(Date.now() + settings.expiryMinutes * 60_000);
+    // G12: the WhatsApp number's own payment configuration (its WABA), else the brand default.
+    const own = await db.query<{ provider: string; configuration_name: string }>(
+      `select provider, configuration_name from wa_pay_configs where channel_account_id = $1`,
+      [accountId],
+    );
+    const cfg = payConfigFor(settings, own.rows[0] ? { provider: own.rows[0].provider, configurationName: own.rows[0].configuration_name } : null);
     const parameters = orderDetailsParameters(
-      { provider: settings.provider, configurationName: settings.configurationName, goodsType: settings.goodsType },
+      { provider: cfg.provider, configurationName: cfg.configurationName, goodsType: settings.goodsType },
       draft,
       { referenceId, expiresAt, receipt: referenceId },
     );
@@ -306,7 +316,7 @@ export async function requestPayment(pool: Pool, actor: Actor, contactId: string
                                         check_after, expires_at, created_by)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now() + interval '2 minutes', $17, $18)
        returning id`,
-      [actor.workspaceId, contactId, accountId, messageId, input.orderId ?? null, referenceId, settings.provider, settings.configurationName,
+      [actor.workspaceId, contactId, accountId, messageId, input.orderId ?? null, referenceId, cfg.provider, cfg.configurationName,
        sentAs, JSON.stringify(draft.items), draft.note ?? null, t.subtotalPaise, t.taxPaise, t.shippingPaise, t.discountPaise, t.totalPaise,
        expiresAt, actor.userId],
     );
@@ -345,13 +355,20 @@ export interface PayRequestRow {
   expiresAt: Date;
   paidAt: Date | null;
   createdAt: Date;
+  /** G12: the gateway's payment id (what a refund is made against). */
+  pgTransactionId: string | null;
+  reconcileResult: ReconcileResult | null;
+  refundedPaise: number;
+  refundStatus: 'pending' | 'processed' | 'failed' | null;
 }
 
 const ROW_SQL = `
   select r.id, r.reference_id, r.contact_id, nullif(trim(concat_ws(' ', c.first_name, c.last_name)), '') as contact_name, c.phone_e164 as contact_phone,
          r.items, r.note, r.subtotal_paise, r.tax_paise, r.shipping_paise, r.discount_paise, r.total_paise, r.status, r.order_status, r.sent_as,
          r.provider, r.method, r.transaction_id, r.last_error, r.failed_attempts, r.check_error, r.expires_at, r.paid_at, r.created_at,
-         a.provider as account_provider
+         a.provider as account_provider, r.pg_transaction_id, r.reconcile_result,
+         (select coalesce(sum(f.amount), 0)::text from payment_refunds f where f.wa_payment_request_id = r.id and f.status <> 'failed') as refunded,
+         (select f.status from payment_refunds f where f.wa_payment_request_id = r.id order by f.created_at desc limit 1) as refund_status
     from wa_payment_requests r
     left join contacts c on c.id = r.contact_id
     left join channel_accounts a on a.id = r.channel_account_id`;
@@ -362,6 +379,7 @@ interface RowDb {
   status: PayRequestRow['status']; order_status: OrderStatus; sent_as: PayRequestRow['sentAs']; provider: PayProvider; method: string | null;
   transaction_id: string | null; last_error: string | null; failed_attempts: number; check_error: string | null; expires_at: Date;
   paid_at: Date | null; created_at: Date; account_provider: string | null;
+  pg_transaction_id: string | null; reconcile_result: ReconcileResult | null; refunded: string | null; refund_status: 'pending' | 'processed' | 'failed' | null;
 }
 
 const toRow = (x: RowDb): PayRequestRow => ({
@@ -390,6 +408,10 @@ const toRow = (x: RowDb): PayRequestRow => ({
   expiresAt: x.expires_at,
   paidAt: x.paid_at,
   createdAt: x.created_at,
+  pgTransactionId: x.pg_transaction_id,
+  reconcileResult: x.reconcile_result,
+  refundedPaise: Math.round(Number(x.refunded ?? 0) * 100),
+  refundStatus: x.refund_status,
 });
 
 export async function listPaymentRequests(
@@ -716,4 +738,149 @@ async function audit(db: Queryable, actor: Actor, action: string, targetType: st
      values ($1, 'user', $2, (select email::text from users where id = $2), $3, $4, $5, $6)`,
     [actor.workspaceId, actor.userId, action, targetType, targetId, after],
   );
+}
+
+// ---------------------------------------------------------------------------
+// G12: payment configuration per WhatsApp number (WABA)
+// ---------------------------------------------------------------------------
+
+export interface PayConfigRow {
+  channelAccountId: string;
+  numberName: string;
+  phone: string | null;
+  sandbox: boolean;
+  /** The number's own configuration, or null (it uses the brand default). */
+  provider: PayProvider | null;
+  configurationName: string | null;
+  updatedAt: Date | null;
+}
+
+/** Every connected WhatsApp number with its own payment configuration, if any. */
+export async function listPayConfigs(pool: Pool, actor: Actor): Promise<PayConfigRow[]> {
+  assertCan(actor.role, 'workspace.settings.read');
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const r = await db.query<{ id: string; display_name: string; phone: string | null; provider_kind: string; provider: PayProvider | null; configuration_name: string | null; updated_at: Date | null }>(
+      `select a.id, a.display_name, a.phone_e164 as phone, a.provider as provider_kind, c.provider, c.configuration_name, c.updated_at
+         from channel_accounts a left join wa_pay_configs c on c.channel_account_id = a.id
+        where a.channel = 'whatsapp' and a.status <> 'disconnected' order by a.created_at`,
+    );
+    return r.rows.map((x) => ({
+      channelAccountId: x.id,
+      numberName: x.display_name,
+      phone: x.phone,
+      sandbox: isSandboxProvider(x.provider_kind),
+      provider: x.provider,
+      configurationName: x.configuration_name,
+      updatedAt: x.updated_at,
+    }));
+  });
+}
+
+/** Set (or, with an empty name, remove) a number's own payment configuration. */
+export async function savePayConfig(pool: Pool, actor: Actor, channelAccountId: string, input: { provider: string; configurationName: string }): Promise<void> {
+  assertCan(actor.role, 'channels.manage');
+  if (!isUuid(channelAccountId)) throw new PayRequestError('not_found', 'WhatsApp number not found.');
+  const name = input.configurationName.trim();
+  await withWorkspace(pool, ctx(actor), async (db) => {
+    const a = await db.query(`select 1 from channel_accounts where id = $1 and channel = 'whatsapp'`, [channelAccountId]);
+    if (!a.rowCount) throw new PayRequestError('not_found', 'WhatsApp number not found.');
+    if (!name) {
+      await db.query(`delete from wa_pay_configs where channel_account_id = $1`, [channelAccountId]);
+      await audit(db, actor, 'payments.whatsapp_number_config_removed', 'channel_accounts', channelAccountId, {});
+      return;
+    }
+    const errs = validatePayConfig({ provider: input.provider, configurationName: name });
+    if (errs.length) throw new PayRequestError('invalid', errs[0]!);
+    await db.query(
+      `insert into wa_pay_configs (workspace_id, channel_account_id, provider, configuration_name, updated_by, updated_at)
+       values ($1, $2, $3, $4, $5, now())
+       on conflict (workspace_id, channel_account_id) do update set provider = excluded.provider,
+         configuration_name = excluded.configuration_name, updated_by = excluded.updated_by, updated_at = now()`,
+      [actor.workspaceId, channelAccountId, input.provider, name, actor.userId],
+    );
+    await audit(db, actor, 'payments.whatsapp_number_config_saved', 'channel_accounts', channelAccountId, { provider: input.provider, configuration_name: name });
+  });
+}
+
+/** "Check now": look a pending payment up at the next worker pass (within a minute). */
+export async function checkPaymentNow(pool: Pool, actor: Actor, id: string): Promise<boolean> {
+  assertCan(actor.role, 'inbox.reply');
+  if (!isUuid(id)) return false;
+  return withWorkspace(pool, ctx(actor), async (db) => {
+    const r = await db.query(`update wa_payment_requests set check_after = now(), updated_at = now() where id = $1 and status = 'pending'`, [id]);
+    return (r.rowCount ?? 0) > 0;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// G12: daily reconciliation against Meta's lookup
+// ---------------------------------------------------------------------------
+
+export async function workspacesWithWaReconcileWork(pool: Pool, limit = 500): Promise<string[]> {
+  return withRole(pool, 'app_user', async (db) => {
+    const r = await db.query<{ out_workspace_id: string }>(`select out_workspace_id from app.workspaces_with_wa_reconcile_work($1)`, [limit]);
+    return r.rows.map((x) => x.out_workspace_id);
+  });
+}
+
+export interface WaReconcileSummary {
+  checked: number;
+  ok: number;
+  paidLate: number;
+  notPaid: number;
+  mismatch: number;
+  errors: number;
+}
+
+/**
+ * Once a day: every paid or expired in-chat payment from the last three days is looked up at Meta
+ * once more. A paid one must still be captured for the same amount (else it is flagged for the
+ * brand to check at the gateway); an expired one paid at the last minute becomes paid (with its
+ * domain event and order card update, as in the normal check).
+ */
+export async function reconcileWaPayments(
+  pool: Pool,
+  workspaceId: string,
+  lookup: PaymentLookupFn,
+  opts: { limit?: number; deadlineMs?: number } = {},
+): Promise<WaReconcileSummary> {
+  const sum: WaReconcileSummary = { checked: 0, ok: 0, paidLate: 0, notPaid: 0, mismatch: 0, errors: 0 };
+  const until = Date.now() + (opts.deadlineMs ?? 45_000);
+  const rows = await withWorkspace(pool, sys(workspaceId), (db) =>
+    db.query<WorkRow & { status: 'paid' | 'expired' }>(
+      `${WORK_SQL.replace('select r.id,', 'select r.status, r.id,')}
+        where r.reconciled_at is null and r.status in ('paid', 'expired')
+          and coalesce(r.paid_at, r.expires_at) between now() - interval '3 days' and now() - interval '30 minutes'
+        order by r.created_at limit $1`,
+      [Math.min(Math.max(opts.limit ?? 100, 1), 500)],
+    ),
+  );
+  for (const row of rows.rows) {
+    if (Date.now() > until) break;
+    sum.checked++;
+    let result: ReconcileResult;
+    let l: PaymentLookup | null = null;
+    try {
+      l = isSandboxProvider(row.account_provider) ? simulatedLookup(row) : await lookup({ channelAccountId: row.channel_account_id, configurationName: row.configuration_name, referenceId: row.reference_id });
+      result = reconcileResult({ status: row.status, referenceId: row.reference_id, totalPaise: Number(row.total_paise) }, l);
+    } catch {
+      result = 'error';
+    }
+    await withWorkspace(pool, sys(workspaceId), async (db) => {
+      if (result === 'paid_late') await verifyOne(db, row, async () => l);
+      await db.query(
+        `update wa_payment_requests set reconciled_at = case when $2 = 'error' then null else now() end, reconcile_result = $2,
+                check_error = case when $2 = 'mismatch' then 'Reconciliation: WhatsApp no longer reports this payment as captured for this amount. Check it at your gateway.' else check_error end,
+                updated_at = now()
+          where id = $1`,
+        [row.id, result],
+      );
+    });
+    if (result === 'ok') sum.ok++;
+    else if (result === 'paid_late') sum.paidLate++;
+    else if (result === 'not_paid') sum.notPaid++;
+    else if (result === 'mismatch') sum.mismatch++;
+    else sum.errors++;
+  }
+  return sum;
 }

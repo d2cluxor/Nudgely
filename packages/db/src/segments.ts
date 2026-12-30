@@ -72,6 +72,9 @@ export function compileSegment(g: SegmentGroup, params: unknown[]): string {
         return r.op === 'is' ? `c.rfm_segment = ${p(r.value)}` : `c.rfm_segment is distinct from ${p(r.value)}`;
       case 'churn_risk':
         return r.op === 'is' ? `c.churn_risk = ${p(r.value)}` : `c.churn_risk is distinct from ${p(r.value)}`;
+      case 'block_risk':
+        // Not scored yet (no marketing history) counts as low.
+        return `coalesce(c.block_risk_level, 'low') ${r.op === 'is' ? '=' : '<>'} ${p(r.value)}`;
       case 'predicted_value':
         return `c.predicted_value ${CMP[r.op]} ${p(r.value)}::numeric`;
       case 'next_order_on':

@@ -36,7 +36,9 @@ export type SegmentRule =
   | { field: 'rfm_segment'; op: 'is' | 'is_not'; value: string }
   // Predictions (C6, nightly): churn risk band, predicted value over the next year, next order date.
   | { field: 'churn_risk'; op: 'is' | 'is_not'; value: 'low' | 'medium' | 'high' }
-  | { field: 'next_order_on'; op: 'within_next_days'; value: number };
+  | { field: 'next_order_on'; op: 'within_next_days'; value: number }
+  // Block risk (G6, nightly): chance the contact blocks, reports or opts out. No score yet = low.
+  | { field: 'block_risk'; op: 'is' | 'is_not'; value: 'low' | 'medium' | 'high' };
 
 export interface SegmentGroup {
   match: 'all' | 'any';
@@ -108,6 +110,7 @@ export const SEGMENT_FIELDS: SegmentField[] = [
     kind: 'money',
   },
   { field: 'next_order_on', label: 'Next order predicted', group: 'Predictions', kind: 'due' },
+  { field: 'block_risk', label: 'Block risk', group: 'Predictions', kind: 'churn' },
 ];
 
 /** Fields filled by the nightly predictions run (segments using them refresh after it). */
@@ -148,6 +151,8 @@ export function defaultRule(field: SegmentRule['field']): SegmentRule {
       return { field, op: 'is', value: 'champions' };
     case 'churn_risk':
       return { field, op: 'is', value: 'high' };
+    case 'block_risk':
+      return { field, op: 'is_not', value: 'high' };
     case 'predicted_value':
       return { field, op: 'gte', value: 2000 };
     case 'next_order_on':
@@ -217,6 +222,13 @@ export function parseSegmentDefinition(
         )
           return 'Choose a churn risk.';
         return { field: 'churn_risk', op: op as 'is', value: r.value as 'high' };
+      case 'block_risk':
+        if (
+          !['is', 'is_not'].includes(op as string) ||
+          !(CHURN_VALUES as readonly unknown[]).includes(r.value)
+        )
+          return 'Choose a block risk.';
+        return { field: 'block_risk', op: op as 'is', value: r.value as 'high' };
       case 'next_order_on': {
         const days = num(r.value, 365);
         if (op !== 'within_next_days' || days === null || !Number.isInteger(days) || days < 1)
@@ -310,6 +322,7 @@ export function describeRule(r: SegmentRule): string {
     case 'rfm_segment':
       return `${f.label} ${r.op === 'is' ? 'is' : 'is not'} ${r.field === 'rfm_segment' ? (RFM_INFO[r.value as RfmCohort]?.label ?? r.value) : `“${r.value}”`}`;
     case 'churn_risk':
+    case 'block_risk':
       return `${f.label} ${r.op === 'is' ? 'is' : 'is not'} ${CHURN_WORD[r.value]}`;
     case 'next_order_on':
       return `${f.label} in the next ${r.value} days (or overdue)`;

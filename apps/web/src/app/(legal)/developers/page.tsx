@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { API_ENDPOINTS, SCOPE_GROUPS } from '@nudgely/core';
+import { API_ENDPOINTS, MCP_RATE_LIMIT, MCP_TOOLS, SCOPE_GROUPS } from '@nudgely/core';
 
 export const metadata: Metadata = { title: 'Developers: REST API' };
 export const dynamic = 'force-dynamic';
@@ -22,6 +22,7 @@ function Code({ children }: { children: string }) {
 export default function DevelopersPage() {
   const base = `${(process.env.BETTER_AUTH_URL ?? 'http://localhost:3000').replace(/\/$/, '')}/v1`;
   const tags = [...new Set(API_ENDPOINTS.map((e) => e.tag))];
+  const mcpUrl = base.replace(/\/v1$/, '/mcp');
   return (
     <>
       <h1>Nudgely REST API</h1>
@@ -108,6 +109,53 @@ export default function DevelopersPage() {
         proof), as India’s DPDP Act expects. <code>POST /messages</code> checks consent, the
         suppression list, frequency caps and quiet hours exactly like campaigns do, and returns{' '}
         <code>skipped</code> with the reason instead of sending.
+      </p>
+
+      <h2 id="mcp">AI assistants (MCP)</h2>
+      <p>
+        Nudgely is also a remote MCP server, so Claude, ChatGPT and other AI assistants can look up
+        contacts, segments, templates, results and recent chats, and prepare campaigns for you. The
+        address is <code>{mcpUrl}</code> (Streamable HTTP). It uses the same keys and permissions as
+        the REST API: make a key in <strong>Settings → Developer</strong> with only the permissions
+        the assistant needs, and send it as <code>Authorization: Bearer pk_live_…</code>.
+      </p>
+      <p>
+        <strong>An assistant never sends anything.</strong> <code>draft_campaign</code> makes a
+        draft, and <code>submit_campaign_for_approval</code> puts it in the approval queue. A
+        campaign made through MCP always waits for an owner or admin to approve it in Nudgely, even
+        if your brand has approvals switched off. Every change is in the activity log as “API key …
+        via MCP”. Each key may make {MCP_RATE_LIMIT.limit} MCP calls a minute, on top of the
+        workspace’s API limit. Without the <code>contacts:read</code> permission, names and numbers
+        in inbox results are masked and message text is hidden.
+      </p>
+      <ul>
+        {MCP_TOOLS.map((t) => (
+          <li key={t.name}>
+            <code>{t.name}</code> ({t.scopes.join(', ')}): {t.description}
+          </li>
+        ))}
+      </ul>
+      <h3 className="pt-2 text-h3 font-semibold">Claude</h3>
+      <p>
+        On claude.ai (Pro, Max, Team or Enterprise):{' '}
+        <strong>Settings → Connectors → Add custom connector</strong>, name it Nudgely and paste the
+        address. Custom connectors there sign in with OAuth, which Nudgely does not offer yet. Until
+        it does, use Claude Desktop or Claude Code with your key:
+      </p>
+      <Code>{`claude mcp add --transport http nudgely ${mcpUrl} \\\n  --header "Authorization: Bearer $NUDGELY_KEY"`}</Code>
+      <Code>{`// Claude Desktop: Settings → Developer → Edit config (claude_desktop_config.json)\n{\n  "mcpServers": {\n    "nudgely": {\n      "command": "npx",\n      "args": ["-y", "mcp-remote", "${mcpUrl}", "--header", "Authorization:Bearer \${NUDGELY_KEY}"],\n      "env": { "NUDGELY_KEY": "pk_live_…" }\n    }\n  }\n}`}</Code>
+      <h3 className="pt-2 text-h3 font-semibold">ChatGPT</h3>
+      <p>
+        Turn on <strong>Settings → Apps &amp; Connectors → Advanced → Developer mode</strong>, then{' '}
+        <strong>Create</strong> a connector with the address above. ChatGPT asks for OAuth or no
+        sign-in; until Nudgely offers OAuth, use the OpenAI Responses API or Agents SDK, which
+        accept a bearer key for a remote MCP server (<code>server_url</code> plus an{' '}
+        <code>authorization</code> header).
+      </p>
+      <p>
+        Test it with the MCP Inspector: <code>npx @modelcontextprotocol/inspector</code>, choose
+        Streamable HTTP, paste the address and add the Authorization header. Use a{' '}
+        <code>pk_test_</code> key while you try things: it stores nothing.
       </p>
 
       <h2 id="endpoints">Endpoints</h2>

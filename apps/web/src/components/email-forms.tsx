@@ -248,6 +248,7 @@ const BLOCK_LABELS: Record<EmailBlockType, string> = {
   image: 'Image',
   divider: 'Line',
   spacer: 'Space',
+  products: 'Products',
 };
 
 function newBlock(type: EmailBlockType): EmailBlock {
@@ -260,6 +261,8 @@ function newBlock(type: EmailBlockType): EmailBlock {
       return { type, text: 'Shop now', url: '{{shop_url}}' };
     case 'image':
       return { type, src: 'https://', alt: '' };
+    case 'products':
+      return { type, title: 'Picked for you', count: 3, button: 'Shop now' };
     default:
       return { type } as EmailBlock;
   }
@@ -485,6 +488,43 @@ export function EmailEditor({
                     disabled={!canWrite}
                     className={`${inputCls} mt-0`}
                   />
+                </div>
+              ) : b.type === 'products' ? (
+                <div className="grid gap-2 sm:grid-cols-3">
+                  <input
+                    aria-label="Products title"
+                    placeholder="Picked for you"
+                    value={b.title}
+                    onChange={(e) => update(i, { title: e.target.value })}
+                    disabled={!canWrite}
+                    className={`${inputCls} mt-0`}
+                  />
+                  <select
+                    aria-label="How many products"
+                    value={b.count}
+                    onChange={(e) => update(i, { count: Number(e.target.value) })}
+                    disabled={!canWrite}
+                    className={`${inputCls} mt-0`}
+                  >
+                    {[1, 2, 3, 4, 5, 6].map((n) => (
+                      <option key={n} value={n}>
+                        {n} {n === 1 ? 'product' : 'products'}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    aria-label="Link text on each product"
+                    placeholder="Shop now"
+                    value={b.button}
+                    onChange={(e) => update(i, { button: e.target.value })}
+                    disabled={!canWrite}
+                    className={`${inputCls} mt-0`}
+                  />
+                  <p className="text-xs text-muted sm:col-span-3">
+                    Each person sees products picked for them: often bought with what they bought,
+                    what they looked at, or bestsellers. Out-of-stock and already bought products
+                    are left out.
+                  </p>
                 </div>
               ) : null}
             </div>

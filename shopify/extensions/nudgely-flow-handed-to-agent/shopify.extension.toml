@@ -1,0 +1,19 @@
+# Shopify Flow trigger: "Conversation handed to agent (Nudgely)". See packages/core/src/shopify-extensions.ts.
+[[extensions]]
+name = "Chat handed to a person (Nudgely)"
+type = "flow_trigger"
+handle = "nudgely-conversation-handed-to-agent"
+description = "Nudgely's AI assistant handed this customer's WhatsApp chat to your team."
+
+[settings]
+
+  [[settings.fields]]
+  type = "customer_reference"
+
+  [[settings.fields]]
+  type = "single_line_text_field"
+  key = "Reason"
+
+  [[settings.fields]]
+  type = "url"
+  key = "Inbox link"

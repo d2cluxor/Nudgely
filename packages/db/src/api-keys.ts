@@ -127,6 +127,8 @@ export interface ApiPrincipal {
   scopes: ApiScope[];
   environment: ApiEnvironment;
   prefix: string;
+  /** Set when the call comes through the MCP server (/mcp): audit labels say "via MCP". */
+  via?: 'mcp';
 }
 
 /** Bearer key → principal, or an ApiError (401). */

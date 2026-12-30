@@ -100,6 +100,13 @@ const PAGES: PalettePage[] = [
   },
   {
     group: 'Go to',
+    label: 'Conversation analytics',
+    path: '/ai/insights',
+    keywords: 'ai resolution handover topics sentiment unanswered questions copilot',
+    perms: ['analytics.read'],
+  },
+  {
+    group: 'Go to',
     label: 'Blue tick guide',
     path: '/settings/channels/blue-tick',
     keywords: 'green tick official business account oba verified badge',

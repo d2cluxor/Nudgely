@@ -1,8 +1,15 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { Bot, BookOpen, Brain, Hand, Sparkles } from 'lucide-react';
+import { BarChart3, Bot, BookOpen, Brain, Hand, Sparkles } from 'lucide-react';
 import { can, estimateAiCostUsd } from '@nudgely/core';
-import { aiStats, getAiSettings, listKnowledge } from '@nudgely/db';
+import {
+  aiStats,
+  copilotUsage,
+  getAiSettings,
+  getCopilotSettings,
+  listKnowledge,
+} from '@nudgely/db';
 import {
   addStarterKnowledgeAction,
   deleteKnowledgeAction,
@@ -11,6 +18,8 @@ import {
   saveKnowledgeAction,
 } from '@/app/ai-actions';
 import { AiSettingsForm, RunButton, KnowledgeForm, TryItForm } from '@/components/ai-forms';
+import { saveCopilotSettingsAction } from '@/app/copilot-actions';
+import { CopilotSettingsForm } from '@/components/copilot';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
@@ -25,10 +34,12 @@ export default async function AiAssistantPage({ params }: { params: Promise<{ sl
   const { user, membership } = await requireMembership(slug);
   if (!can(membership.role, 'workspace.settings.read')) notFound();
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
-  const [settings, knowledge, stats] = await Promise.all([
+  const [settings, knowledge, stats, copilot, usage] = await Promise.all([
     getAiSettings(appPool(), actor),
     listKnowledge(appPool(), actor),
     aiStats(appPool(), actor, 30),
+    getCopilotSettings(appPool(), actor),
+    can(membership.role, 'timeline.read') ? copilotUsage(appPool(), actor) : Promise.resolve(null),
   ]);
   const canEdit = can(membership.role, 'ai.manage');
   const liveAi = Boolean(process.env.ANTHROPIC_API_KEY);
@@ -126,6 +137,46 @@ export default async function AiAssistantPage({ params }: { params: Promise<{ sl
             )}
           </section>
         </div>
+
+        <section
+          aria-labelledby="ai-copilot"
+          className="rounded-lg border border-border bg-surface p-5"
+          data-testid="copilot-settings"
+        >
+          <div className="mb-3 flex flex-wrap items-center gap-3">
+            <h2 id="ai-copilot" className="flex-1 font-semibold">
+              <Sparkles aria-hidden className="mr-2 inline size-5" />
+              Copilot and conversation analytics
+            </h2>
+            {can(membership.role, 'analytics.read') ? (
+              <Link
+                href={`/w/${slug}/ai/insights`}
+                className="inline-flex items-center gap-1 text-sm text-primary hover:underline"
+              >
+                <BarChart3 aria-hidden className="size-4" /> Conversation analytics
+              </Link>
+            ) : null}
+          </div>
+          {usage ? (
+            <p className="mb-4 text-sm text-fg-muted" data-testid="copilot-usage-summary">
+              Today: {usage.usedToday.toLocaleString('en-IN')} of{' '}
+              {usage.dailyCap.toLocaleString('en-IN')} copilot actions used. Last 30 days:{' '}
+              {usage.byAction.draft ?? 0} drafts, {usage.byAction.summarise ?? 0} summaries,{' '}
+              {(usage.byAction.translate_in ?? 0) + (usage.byAction.translate_out ?? 0)}{' '}
+              translations, {usage.byAction.improve ?? 0} edits,{' '}
+              {usage.byAction.template_check ?? 0} template checks
+              {usage.tokens30d.input + usage.tokens30d.output > 0
+                ? ` (about $${estimateAiCostUsd({ ...usage.tokens30d, cached: 0 }).toFixed(2)})`
+                : ''}
+              .
+            </p>
+          ) : null}
+          <CopilotSettingsForm
+            action={saveCopilotSettingsAction.bind(null, slug)}
+            current={copilot}
+            canEdit={canEdit}
+          />
+        </section>
 
         <section aria-labelledby="ai-kb" className="rounded-lg border border-border bg-surface p-5">
           <div className="mb-4 flex flex-wrap items-center gap-3">

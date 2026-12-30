@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { can } from '@nudgely/core';
-import { getJourneyEditor } from '@nudgely/db';
+import { getJourneyEditor, usableDiscountPools } from '@nudgely/db';
 import {
   discardJourneyDraftAction,
   publishJourneyAction,
@@ -37,6 +37,14 @@ export default async function JourneyEditPage({
     Number.isInteger(version) && version > 0 ? { version } : {},
   );
   if (!e) notFound();
+  // G2: code pools a send step can use.
+  const discountPools = can(membership.role, 'campaigns.read')
+    ? (await usableDiscountPools(appPool(), actor)).map(({ id: poolId, name, description }) => ({
+        id: poolId,
+        name,
+        description,
+      }))
+    : [];
 
   return (
     <>
@@ -66,6 +74,7 @@ export default async function JourneyEditPage({
           emailTemplates: e.emailTemplates,
           smsTemplates: e.smsTemplates,
           triggers: e.triggers,
+          discountPools,
           media: e.media.map((m) => ({
             id: m.id,
             kind: m.kind,

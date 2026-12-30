@@ -4,7 +4,9 @@ import { revalidatePath } from 'next/cache';
 import type { OrderStatus, PayItem } from '@nudgely/core';
 import {
   PayRequestError,
+  checkPaymentNow,
   requestPayment,
+  savePayConfig,
   savePaySettings,
   simulatePayment,
   updateOrderStatus,
@@ -133,6 +135,46 @@ export async function simulatePaymentAction(
     await simulatePayment(appPool(), actor, id, outcome);
     refresh(slug);
     return { ok: true };
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
+}
+
+/** G12: a WhatsApp number's own payment configuration (an empty name goes back to the default). */
+export async function savePayConfigAction(
+  slug: string,
+  channelAccountId: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const actor = await actorFor(slug);
+  const values = {
+    provider: String(form.get('provider') ?? ''),
+    configurationName: String(form.get('configurationName') ?? ''),
+  };
+  try {
+    await savePayConfig(appPool(), actor, channelAccountId, values);
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg, values };
+    throw err;
+  }
+  revalidatePath(`/w/${slug}/settings/payments`);
+  return { ok: true, values };
+}
+
+/** "Check now": ask WhatsApp about a waiting payment at the next pass. */
+export async function checkPaymentNowAction(
+  slug: string,
+  id: string,
+): Promise<{ ok?: boolean; error?: string }> {
+  const actor = await actorFor(slug);
+  try {
+    const queued = await checkPaymentNow(appPool(), actor, id);
+    refresh(slug);
+    return queued ? { ok: true } : { error: 'This request is no longer waiting for payment.' };
   } catch (err) {
     const msg = friendly(err);
     if (msg) return { error: msg };

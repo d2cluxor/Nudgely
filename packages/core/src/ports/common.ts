@@ -81,7 +81,24 @@ export type NormalizedEvent =
       occurredAt: Date;
       errorCode?: string;
       /** What Meta says it charged: category (marketing, utility, service...), type (regular, free_customer_service, free_entry_point...). */
-      pricing?: { category: string; billable: boolean; type?: string };
+      pricing?: {
+        category: string;
+        billable: boolean;
+        type?: string;
+        /** Max price sends (G11): what Meta says the delivered/read message cost, in rupees. */
+        cost?: { amount: number; currency: string };
+      };
+    }
+  | {
+      /** A Marketing Messages API link click or landing page view (A6). */
+      kind: 'link_action';
+      action: 'click' | 'landing_page_view';
+      occurredAt: Date;
+      dedupeKey: string;
+      trackingToken?: string;
+      clickId?: string;
+      clickComponent?: string;
+      productId?: string;
     }
   | {
       kind: 'inbound_message';

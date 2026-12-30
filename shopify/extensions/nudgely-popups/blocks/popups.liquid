@@ -1,0 +1,41 @@
+{%- comment -%}
+  Nudgely sign-up pop-ups (app embed). Loads the brand's pop-up script from Nudgely ingress and
+  gives it what the page knows: whether the logged-in customer already accepts marketing (to
+  hide pop-ups from subscribers) and, on product pages, the variants and which are sold out (for
+  "back in stock"). The data is JSON, not a script, so it works with a strict CSP.
+{%- endcomment -%}
+{%- if block.settings.token != blank -%}
+  <script type="application/json" id="nudgely-context">
+    {
+      "customer": {% if customer %}{ "subscribed": {{ customer.accepts_marketing | json }} }{% else %}null{% endif %},
+      "product": {% if template.name == 'product' and product %}{
+        "id": {{ product.id | json }},
+        "selected": {{ product.selected_or_first_available_variant.id | json }},
+        "variants": [{% for v in product.variants %}{ "id": {{ v.id | json }}, "available": {{ v.available | json }} }{% unless forloop.last %},{% endunless %}{% endfor %}]
+      }{% else %}null{% endif %}
+    }
+  </script>
+  <script src="{{ block.settings.endpoint | default: 'https://go.example.com' | split: '?' | first }}/popups/{{ block.settings.token | strip }}.js" async></script>
+{%- endif -%}
+
+{% schema %}
+{
+  "name": "Nudgely pop-ups",
+  "target": "body",
+  "settings": [
+    {
+      "type": "text",
+      "id": "token",
+      "label": "Pop-up key",
+      "info": "Copy it from Nudgely: Settings → Get subscribers → Pop-ups."
+    },
+    {
+      "type": "text",
+      "id": "endpoint",
+      "label": "Nudgely address",
+      "default": "https://go.example.com",
+      "info": "Leave as it is unless Nudgely support asks you to change it."
+    }
+  ]
+}
+{% endschema %}

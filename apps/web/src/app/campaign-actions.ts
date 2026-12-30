@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import {
+  recordApprovalScore,
   CampaignError,
   ChannelError,
   addSandboxWhatsApp,
@@ -223,6 +224,8 @@ export async function approveCampaignAction(
     await approveCampaign(appPool(), actor, id, {
       confirm: Number.isFinite(confirm) ? confirm : null,
     });
+    // Keep the pre-send score the approver saw with the approval (A4); never fail the approval.
+    await recordApprovalScore(appPool(), actor, id).catch(() => null);
   } catch (err) {
     const msg = friendly(err);
     if (msg) return { error: msg };

@@ -4,7 +4,7 @@ import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { MARKETING_TTL_OPTIONS, can } from '@nudgely/core';
 import { TEMPLATE_LANGUAGES } from '@nudgely/core/templates';
-import { getTemplate, listChannelAccounts, publishedForms } from '@nudgely/db';
+import { getTemplate, listChannelAccounts, publishedForms, templatePrecheck } from '@nudgely/db';
 import {
   addLanguageAction,
   deleteTemplateAction,
@@ -14,11 +14,14 @@ import {
   submitTemplateAction,
 } from '@/app/template-actions';
 import { ActionButton } from '@/components/forms';
+import { TemplatePrecheckPanel } from '@/components/campaign-score';
+import { runTemplatePrecheckAction } from '@/app/copilot-actions';
 import { AddLanguageForm, TemplateTtlSelect } from '@/components/template-forms';
 import { TemplateBuilder } from '@/components/template-builder';
 import { TemplateStatusBadge } from '@/components/template-status';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
+import { LinkOpensPanel } from '@/components/campaign-cost-links';
 import { linkBase } from '@/lib/links';
 import { requireMembership } from '@/lib/session';
 
@@ -48,6 +51,8 @@ export default async function TemplatePage({
       )
     : undefined;
   const forms = canWrite ? await publishedForms(appPool(), actor) : [];
+  // Rule checks and the AI check of the saved version (A4).
+  const precheck = await templatePrecheck(appPool(), actor, id).catch(() => null);
   const otherLanguages = TEMPLATE_LANGUAGES.filter((l) => l.code !== t.draft.language);
 
   return (
@@ -147,6 +152,25 @@ export default async function TemplatePage({
           formsHref={`/w/${slug}/templates/forms`}
         />
 
+        {precheck ? (
+          <TemplatePrecheckPanel
+            rules={precheck.rules}
+            ai={precheck.ai}
+            checkedAt={precheck.checkedAt}
+            runAiCheck={
+              canWrite
+                ? runTemplatePrecheckAction.bind(
+                    null,
+                    slug,
+                    t.id,
+                    false,
+                    `/w/${slug}/templates/${t.id}`,
+                  )
+                : undefined
+            }
+          />
+        ) : null}
+
         <div className="grid gap-6 md:grid-cols-2">
           <section
             aria-labelledby="versions-title"
@@ -203,6 +227,7 @@ export default async function TemplatePage({
             </section>
           ) : null}
         </div>
+        <LinkOpensPanel actor={actor} by={{ templateId: t.id, days: 30 }} />
       </main>
     </>
   );

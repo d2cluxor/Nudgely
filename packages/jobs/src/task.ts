@@ -1,4 +1,9 @@
-import type { AdapterContext, AiResponder, PaymentGatewayProvider } from '@nudgely/core/ports';
+import type {
+  AdapterContext,
+  AiCopilot,
+  AiResponder,
+  PaymentGatewayProvider,
+} from '@nudgely/core/ports';
 import type { CredentialVault, IdentityHasher, Pool, WebhookTransport } from '@nudgely/db';
 
 /**
@@ -34,6 +39,8 @@ export interface TaskServices {
   webhookTransport?: WebhookTransport;
   /** Writes AI replies; defaults to Claude when ANTHROPIC_API_KEY is set, else the demo responder. */
   ai?: AiResponder;
+  /** Copilot tasks (conversation tags); defaults to Claude when ANTHROPIC_API_KEY is set, else the demo copilot. */
+  copilot?: AiCopilot;
   /** Tests swap in a fake; the worker uses each brand's gateway (Razorpay, Cashfree or PayU). */
   paymentGateway?: PaymentGatewayProvider;
   /** Tests swap in a fake Web Push sender; the worker reads VAPID keys from its environment. */

@@ -32,6 +32,10 @@ import { applyEntryPoint, matchEntryPoint, prepareEntryContact, type EntryOutcom
 import type { IdentityHasher } from './identity-hasher';
 import { handleMenuInbound, type MenuOutcome } from './chat-menu';
 import { applyFormReply, latestFormSentTo, prepareFormReply } from './forms';
+import { confirmPopupOptIn } from './popups';
+import { startQuizByKeyword } from './quizzes';
+import { handleReviewForm, handleReviewInbound } from './reviews';
+import { handleSubscriptionInbound } from './subscriptions';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -220,6 +224,14 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
         contextProviderMessageId: msg.contextProviderMessageId ?? null, to: replyTo, receivedAt: msg.receivedAt,
         providerMessageId: msg.providerMessageId, ...(formPrepared ? { prepared: formPrepared } : {}),
       });
+    // G7: a reply to a pop-up's double opt-in message confirms the WhatsApp sign-up.
+    let popupConfirmed = false;
+    if (contactId && msg.contextProviderMessageId && !cls.action && !msg.flowReply)
+      popupConfirmed = await confirmPopupOptIn(db, workspaceId, {
+        contactId, contextProviderMessageId: msg.contextProviderMessageId, text: msg.text ?? null,
+        tapped: msg.type === 'button' || msg.type === 'interactive' || Boolean(msg.payload),
+        inboundId: id, providerMessageId: msg.providerMessageId, receivedAt: msg.receivedAt,
+      });
     if (msg.simulatedFile)
       await attachSimulatedMedia(db, workspaceId, { inboundId: id, contactId, channelAccountId: msg.channelAccountId, ...msg.simulatedFile });
 
@@ -270,7 +282,7 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
     // change of consent is confirmed to the customer once (FR-INB-003, AC-07-02).
     let confirmationQueued = false;
     let journeysEnded = 0;
-    if (entryPoint?.optedIn && contactId && replyTo) {
+    if ((entryPoint?.optedIn || popupConfirmed) && contactId && replyTo) {
       confirmationQueued = await queueConfirmation(db, workspaceId, { inboundId: id, contactId, to: replyTo, channelAccountId: msg.channelAccountId, action: 'optin_marketing' });
       consentChanged = true;
     }
@@ -282,8 +294,19 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
     }
     // Doc 08 §11 routing order: opt-out/opt-in keywords first (above), then the chat menu
     // (its own list choices, and "hi"/"menu"), then journey replies, then the AI assistant.
+    // G8 reviews and G10 subscriptions: their own buttons, star replies, photos and SUBSCRIBE codes.
+    let commerce: string | null = null;
+    if (contactId && !cls.action && !popupConfirmed) {
+      if (form) commerce = (await handleReviewForm(db, workspaceId, { contactId, formId: form.formId, answers: form.answers, channelAccountId: msg.channelAccountId, to: replyTo })) ? 'review_form' : null;
+      else if (!msg.flowReply) {
+        const m = { contactId, channelAccountId: msg.channelAccountId, to: replyTo, type: msg.type, payload: msg.payload ?? null, text: msg.text ?? null, contextProviderMessageId: msg.contextProviderMessageId ?? null };
+        commerce = await handleSubscriptionInbound(db, workspaceId, m);
+        commerce ??= await handleReviewInbound(db, workspaceId, { ...m, inboundId: id, mediaFileId });
+      }
+      if (commerce) await db.query(`update inbound_messages set payload = payload || jsonb_build_object('handled_by', $2::text) where id = $1`, [id, commerce]);
+    }
     let menu: MenuOutcome = null;
-    if (contactId && !cls.action && replyTo && !msg.flowReply)
+    if (contactId && !cls.action && replyTo && !msg.flowReply && !popupConfirmed && !commerce)
       menu = await handleMenuInbound(db, workspaceId, {
         inboundId: id, contactId, to: replyTo, channelAccountId: msg.channelAccountId, text: msg.text ?? null, payload: msg.payload ?? null,
       });
@@ -292,7 +315,11 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
         id, menu.kind === 'answered' ? menu.action : 'opened',
       ]);
     let journey: { enrollmentId: string; choice: string } | null = null;
-    if (contactId && !cls.action && !menu) {
+    // G9: a live quiz's keyword sends the quiz form.
+    let quiz: Awaited<ReturnType<typeof startQuizByKeyword>> = null;
+    if (contactId && !cls.action && !menu && !commerce && !popupConfirmed && replyTo && !msg.flowReply && msg.text)
+      quiz = await startQuizByKeyword(db, workspaceId, { contactId, to: replyTo, channelAccountId: msg.channelAccountId, text: msg.text, inboundId: id });
+    if (contactId && !cls.action && !menu && !quiz && !commerce && !popupConfirmed) {
       journey = await routeJourneyReply(db, contactId, { payload: msg.payload, text: msg.text, intent: cls.intent });
       if (journey)
         await db.query(
@@ -303,7 +330,7 @@ export async function processInboundMessage(pool: Pool, workspaceId: string, msg
     // Free text no keyword or journey handled: the AI assistant may answer it (if switched on).
     let aiQueued = false;
     // A cart is for the team (or a flow), not a question for the assistant.
-    if (contactId && !msg.order && !msg.flowReply && !cls.action && !journey && !menu && !entryPoint?.optedIn && msg.text?.trim() && (cls.intent === 'free_text' || cls.intent === 'other'))
+    if (contactId && !msg.order && !msg.flowReply && !cls.action && !journey && !menu && !quiz && !commerce && !popupConfirmed && !entryPoint?.optedIn && msg.text?.trim() && (cls.intent === 'free_text' || cls.intent === 'other'))
       aiQueued = await queueAiTask(db, workspaceId, { inboundId: id, contactId, channelAccountId: msg.channelAccountId, receivedAt: msg.receivedAt });
     // For outbound webhooks ("customer replied"): one event per inbound message.
     const eventType = form

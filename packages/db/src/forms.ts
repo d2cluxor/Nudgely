@@ -26,6 +26,7 @@ import {
 } from '@nudgely/core';
 import { ProviderError, type AdapterContext, type FlowValidationError, type WhatsAppProvider } from '@nudgely/core/ports';
 import { InboxError, windowFor } from './conversations';
+import { applyQuizResult } from './quizzes';
 import type { IdentityHasher } from './identity-hasher';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 
@@ -760,6 +761,11 @@ export async function applyFormReply(
     );
     thankYouQueued = (r.rowCount ?? 0) > 0;
   }
+  // G9: a product-finder quiz built on this form scores the answers and sends the picks.
+  await applyQuizResult(db, workspaceId, {
+    formId, contactId: m.contactId, values: values as Record<string, FormValue>, responseId: ins.rows[0]?.id ?? null,
+    to: m.to, channelAccountId: m.channelAccountId, inboundId: m.inboundId,
+  });
   return { formId, responseId: ins.rows[0]?.id ?? null, preview, answers, optedIn, thankYouQueued };
 }
 

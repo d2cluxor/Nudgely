@@ -6,6 +6,7 @@ import { ChannelError, channelAccountById, type ChannelAccount } from './channel
 import { applyCoexistenceSlice } from './embedded-signup';
 import { applyFlowStatus } from './forms';
 import { applyPaymentWebhook } from './wa-payments';
+import { mapLinkEvents, recordLinkActionIn } from './link-events';
 import { activateReadyJourneys } from './journeys';
 import { requestHealthCheck } from './health-alerts';
 import { processInboundMessage, type InboundOptions } from './replies';
@@ -282,6 +283,7 @@ const PENDING = `provider = 'meta_whatsapp' and (status = 'received' or (status 
  */
 export async function processWhatsAppEvents(pool: Pool, workspaceId: string, limit = 200, opts: InboundOptions = {}): Promise<WhatsAppProcessSummary> {
   const sum: WhatsAppProcessSummary = { processed: 0, ignored: 0, failed: 0 };
+  let linkEvents = 0;
   const events = await withWorkspace(pool, sys(workspaceId), (db) =>
     db.query<{ id: string; topic: string; external_account_id: string; payload: unknown; attempts: number }>(
       // Call webhooks are applied by the inbox's own poll within seconds; the worker takes what is left.
@@ -348,6 +350,14 @@ export async function processWhatsAppEvents(pool: Pool, workspaceId: string, lim
               note = 'template not found';
             }
           });
+        } else if (p.kind === 'link_action') {
+          // A6: Meta's link click / landing page view; stored once, mapped to our message below.
+          const acc = await accountByPhoneNumberId(pool, workspaceId, ev.external_account_id);
+          const fresh = await withWorkspace(pool, sys(workspaceId), (db) => recordLinkActionIn(db, workspaceId, acc, p));
+          if (!fresh) {
+            status = 'ignored';
+            note = 'duplicate link event';
+          } else linkEvents++;
         } else if (p.kind === 'payment_status') {
           const hit = await withWorkspace(pool, sys(workspaceId), (db) => applyPaymentWebhook(db, p));
           if (!hit) {
@@ -409,6 +419,7 @@ export async function processWhatsAppEvents(pool: Pool, workspaceId: string, lim
     );
     sum[status]++;
   }
+  if (linkEvents) await mapLinkEvents(pool, workspaceId);
   return sum;
 }
 

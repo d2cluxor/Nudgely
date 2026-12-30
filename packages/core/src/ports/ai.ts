@@ -77,3 +77,41 @@ export interface MarketingPlanner {
   readonly name: string;
   plan(req: MarketingPlanRequest): Promise<MarketingPlanResult>;
 }
+
+// ---------------------------------------------------------------------------
+// Copilot (A1, A2, A4): one-shot text tasks for agents and marketers: draft a reply, summarise,
+// translate, improve, classify a conversation, check a template. The prompt builders in
+// core/ai-copilot.ts, core/conversation-insights.ts and core/campaign-score.ts make the request;
+// the adapter only runs it and returns the JSON. Nothing a copilot returns is ever sent by itself.
+// ---------------------------------------------------------------------------
+export const COPILOT_TASKS = [
+  'draft',
+  'summarise',
+  'translate',
+  'improve',
+  'classify',
+  'template_check',
+] as const;
+export type CopilotTask = (typeof COPILOT_TASKS)[number];
+
+export interface CopilotRequest {
+  task: CopilotTask;
+  /** Stable instructions for the task (cached by the provider). */
+  system: string;
+  /** The data for this request: already stripped of phone numbers and emails. */
+  input: string;
+  /** JSON schema the answer must match (structured output). */
+  schema: Record<string, unknown>;
+}
+
+export interface CopilotResult {
+  /** Raw JSON; the caller validates it with the task's parse function. */
+  output: unknown;
+  model: string;
+  usage: { input: number; output: number; cached: number };
+}
+
+export interface AiCopilot {
+  readonly name: string;
+  run(req: CopilotRequest): Promise<CopilotResult>;
+}

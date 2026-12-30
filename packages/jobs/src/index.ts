@@ -4,6 +4,7 @@ export * from './local-runner';
 export * from './tasks/segments';
 export * from './tasks/rfm';
 export * from './tasks/predictions';
+export * from './tasks/engagement-scores';
 export * from './tasks/campaigns';
 export * from './tasks/attribution';
 export * from './tasks/shopify';
@@ -14,11 +15,13 @@ export * from './tasks/erasure';
 export * from './tasks/whatsapp';
 export * from './tasks/shopify-app';
 export * from './tasks/ai';
+export * from './tasks/conversation-insights';
 export * from './tasks/payments';
 export * from './tasks/media';
 export * from './tasks/email';
 export * from './tasks/billing';
 export * from './tasks/shopify-billing';
+export * from './tasks/shopify-flow';
 export * from './tasks/instagram';
 export * from './tasks/sms';
 export * from './tasks/release-notes';
@@ -42,6 +45,7 @@ import { catalogSync, catalogSyncSweep } from './tasks/catalog';
 import { journeysAdvance, journeysSweep } from './tasks/journeys';
 import { rfmCompute, rfmNightly } from './tasks/rfm';
 import { predictionsCompute, predictionsNightly } from './tasks/predictions';
+import { engagementScoresCompute, engagementScoresNightly } from './tasks/engagement-scores';
 import { segmentRefresh, segmentsDueSweep } from './tasks/segments';
 import { webhooksDeliver, webhooksSweep } from './tasks/webhooks';
 import {
@@ -63,10 +67,17 @@ import {
 import { shopifyStoreSync, shopifyStoresSweep } from './tasks/shopify-app';
 import { aiReplies, aiRepliesSweep } from './tasks/ai';
 import {
+  conversationInsightsNightly,
+  conversationInsightsRun,
+  conversationInsightsSweep,
+} from './tasks/conversation-insights';
+import {
   paymentLinksSweep,
   paymentLinksWork,
   waPaymentsSweep,
   waPaymentsWork,
+  waPaymentsReconcile,
+  waPaymentsReconcileNightly,
 } from './tasks/payments';
 import { mediaDownload, mediaSweep } from './tasks/media';
 import { pushNotify, pushNotifySweep } from './tasks/push';
@@ -89,6 +100,7 @@ import {
   billingPaymentsSweep,
 } from './tasks/billing';
 import { shopifyBillingCheck, shopifyBillingSweep } from './tasks/shopify-billing';
+import { shopifyFlowSweep, shopifyFlowTriggers } from './tasks/shopify-flow';
 import { releaseNotesNotify, releaseNotesSweep } from './tasks/release-notes';
 import { dpdpMailSend, dpdpSweep } from './tasks/dpdp';
 import { exportImportRun, exportImportSweep } from './tasks/export-import';
@@ -101,10 +113,33 @@ import {
   walletRefundsWork,
 } from './tasks/fair-billing';
 
+import { popupsApply, popupsSweep } from './tasks/popups';
+export * from './tasks/popups';
+
+import {
+  commerceLearn,
+  commerceLearnNightly,
+  discountPoolsSweep,
+  discountPoolsSync,
+  reorderRemindersRun,
+  reorderRemindersSweep,
+} from './tasks/commerce-offers';
+export * from './tasks/commerce-offers';
+
+import {
+  reviewsSweep,
+  reviewsWork,
+  subscriptionOrders,
+  subscriptionsSweep,
+  subscriptionsWork,
+} from './tasks/reviews-subscriptions';
+export * from './tasks/reviews-subscriptions';
+
 export const ALL_TASKS: AnyTask[] = [
   segmentRefresh,
   rfmCompute,
   predictionsCompute,
+  engagementScoresCompute,
   campaignStart,
   campaignSend,
   linkClicksProcess,
@@ -122,6 +157,7 @@ export const ALL_TASKS: AnyTask[] = [
   aiReplies,
   paymentLinksWork,
   waPaymentsWork,
+  waPaymentsReconcile,
   mediaDownload,
   pushNotify,
   emailEventsProcess,
@@ -145,11 +181,21 @@ export const ALL_TASKS: AnyTask[] = [
   smartRetriesWork,
   fairBillingPriceNotice,
   walletRefundsWork,
+  shopifyFlowTriggers,
+  conversationInsightsRun,
+  popupsApply,
+  discountPoolsSync,
+  reorderRemindersRun,
+  commerceLearn,
+  reviewsWork,
+  subscriptionsWork,
+  subscriptionOrders,
 ];
 export const ALL_SCHEDULES: ScheduleDef[] = [
   segmentsDueSweep,
   rfmNightly,
   predictionsNightly,
+  engagementScoresNightly,
   campaignsDueSweep,
   linkClicksSweep,
   attributionSweep,
@@ -174,6 +220,7 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   aiRepliesSweep,
   paymentLinksSweep,
   waPaymentsSweep,
+  waPaymentsReconcileNightly,
   mediaSweep,
   pushNotifySweep,
   instagramEventsSweep,
@@ -189,6 +236,15 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   smartRetriesSweep,
   fairBillingPriceSweep,
   walletRefundsSweep,
+  shopifyFlowSweep,
+  conversationInsightsSweep,
+  conversationInsightsNightly,
+  popupsSweep,
+  discountPoolsSweep,
+  reorderRemindersSweep,
+  commerceLearnNightly,
+  reviewsSweep,
+  subscriptionsSweep,
 ];
 /** Local concurrency per queue (doc 04 §7 lists the hosted limits). */
 export const DEFAULT_QUEUES: Record<string, number> = {

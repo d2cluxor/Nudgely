@@ -14,6 +14,14 @@ export interface ReasonInfo {
 }
 
 const SKIPS: Record<string, ReasonInfo> = {
+  held_out: {
+    label: 'In the holdout group',
+    fix: 'Nothing to fix: this person is held out on purpose so the lift report can show what your messages add.',
+  },
+  block_risk: {
+    label: 'Likely to block',
+    fix: 'Left out to protect your quality rating. Turn off “Leave out people likely to block” to include them.',
+  },
   not_indian_number: {
     label: 'Not an Indian mobile',
     fix: 'SMS go only to Indian mobile numbers (DLT). Use WhatsApp or email for this customer.',
@@ -45,6 +53,10 @@ const SKIPS: Record<string, ReasonInfo> = {
   invalid_recipient: {
     label: 'No WhatsApp number',
     fix: 'The contact has no valid mobile number. Ask for a phone number at checkout.',
+  },
+  max_price_unavailable: {
+    label: 'Max price not offered in their country',
+    fix: 'WhatsApp does not offer max-price delivery in this customer’s country, and you chose to skip them. To reach them, choose “Send at the normal rate” in Settings → Sending rules → Max price.',
   },
   frequency_cap: {
     label: 'Message limit reached',

@@ -110,8 +110,22 @@ export interface WhatsAppProvider {
       clientReference: string; // our message id
       /** Our stored template category; marketing goes to the Marketing Messages API. */
       category?: string;
+      /**
+       * Max price (G11): bid_spec.per_message_bid_multiplier, scaling the template's cap. Sent
+       * only on the Marketing Messages API route, never on the plain Cloud API.
+       */
+      bidMultiplier?: number;
     },
   ): Promise<SendResult>;
+  /**
+   * Max price (G11): set the template's cap (optimization_spec bid_amount, paise per 1,000
+   * deliveries) or, with null, return it to the rate card. Takes up to an hour to apply at Meta.
+   */
+  setTemplateMaxPrice?(
+    ctx: AdapterContext,
+    externalTemplateId: string,
+    bidAmount: number | null,
+  ): Promise<void>;
   /** Only inside the customer service window [EXT-VERIFY 24h]. */
   sendSessionMessage(
     ctx: AdapterContext,

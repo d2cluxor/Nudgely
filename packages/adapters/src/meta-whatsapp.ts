@@ -14,6 +14,8 @@ import {
   isPayReferenceId,
   parsePaymentLookup,
   type PaymentLookup,
+  bidSpecFor,
+  optimizationSpec,
 } from '@nudgely/core';
 import {
   ProviderError,
@@ -421,6 +423,17 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
     };
   }
 
+  /** Max price (G11): POST /<template id> with optimization_spec (null = back to the rate card). */
+  async setTemplateMaxPrice(
+    ctx: AdapterContext,
+    externalTemplateId: string,
+    bidAmount: number | null,
+  ): Promise<void> {
+    if (!/^\d{1,32}$/.test(externalTemplateId))
+      throw new ProviderError('bad_request', false, 'template_id');
+    await this.#call(ctx, 'POST', `/${externalTemplateId}`, optimizationSpec(bidAmount));
+  }
+
   async deleteTemplate(ctx: AdapterContext, name: string): Promise<void> {
     await this.#call(
       ctx,
@@ -440,6 +453,7 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
       components: unknown[];
       clientReference: string;
       category?: string;
+      bidMultiplier?: number;
     },
   ): Promise<SendResult> {
     const body: Json = {
@@ -464,12 +478,12 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
     // 13 Apr 2027 and ignored from 13 Oct 2027: see effectiveMarketingRoute). It sends on
     // /messages, and when the brand has switched marketing off there (131063) sends once more
     // on the MM API.
+    // Max price (G11): the per-message multiplier goes only to /marketing_messages; the Cloud API
+    // refuses capped templates (131061), so it is never added to the /messages body.
+    const mmBody: Json = { ...body, product_policy: 'STRICT', ...bidSpecFor(msg.bidMultiplier) };
     if (msg.category === 'marketing' && ctx.account?.marketingRoute !== 'cloud_api') {
       try {
-        const r = await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/marketing_messages`, {
-          ...body,
-          product_policy: 'STRICT',
-        });
+        const r = await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/marketing_messages`, mmBody);
         return { providerMessageId: firstMessageId(r), acceptedAt: new Date(), route: 'mm_api' };
       } catch (err) {
         if (
@@ -490,10 +504,7 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
         err.providerCode !== '131063'
       )
         throw err;
-      const r = await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/marketing_messages`, {
-        ...body,
-        product_policy: 'STRICT',
-      });
+      const r = await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/marketing_messages`, mmBody);
       return { providerMessageId: firstMessageId(r), acceptedAt: new Date(), route: 'mm_api' };
     }
   }

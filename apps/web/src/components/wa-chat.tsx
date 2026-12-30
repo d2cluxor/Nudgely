@@ -596,7 +596,12 @@ export function WaConversation({
   noteActions,
   sentActions,
   channelLabel = 'WhatsApp',
+  translations,
+  translationLabel = 'Translated',
 }: {
+  /** AI copilot (A1): inbound message id -> translation in the agent's language (shown under it). */
+  translations?: Record<string, string>;
+  translationLabel?: string;
   /** Shown in the banner: "WhatsApp", or "Instagram and WhatsApp". */
   channelLabel?: string;
   items: TimelineItem[];
@@ -701,6 +706,17 @@ export function WaConversation({
           footer={it.keyword ? `Keyword “${it.keyword}”` : undefined}
         >
           {it.media && !it.text ? null : content}
+          {translations?.[it.id] && !it.hidden ? (
+            <span
+              className="mt-1 block border-t border-black/10 pt-1 text-[0.8125rem] text-wa-meta dark:border-white/10"
+              data-testid="wa-translation"
+            >
+              <span className="mr-1 text-[0.6875rem] font-medium uppercase">
+                {translationLabel}:
+              </span>
+              {translations[it.id]}
+            </span>
+          ) : null}
         </WaBubble>,
       );
       lastSide = 'in';

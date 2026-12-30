@@ -9,6 +9,7 @@ import {
   invalid,
   isLinkDestination,
   lintTemplate,
+  mcpActorLabel,
   notFound,
   parseDraft,
   parseSegmentDefinition,
@@ -100,10 +101,12 @@ async function auditApi(db: Queryable, p: ApiPrincipal, action: string, targetTy
   await db.query(
     `insert into audit_logs (workspace_id, actor_type, actor_id, actor_label, action, target_type, target_id, after)
      values ($1, 'api_key', $2, $3, $4, $5, $6, $7)`,
-    [p.workspaceId, p.apiKeyId, `API key ${p.prefix}`, action, targetType, targetId, after],
+    [p.workspaceId, p.apiKeyId, keyLabel(p), action, targetType, targetId, p.via ? { ...after, via: p.via } : after],
   );
 }
-const keyWho = (p: ApiPrincipal): CampaignWho => ({ workspaceId: p.workspaceId, userId: null, role: null, apiKeyId: p.apiKeyId, label: `API key ${p.prefix}` });
+/** "API key pk_live_ab12cd34", or "… via MCP" for calls through the MCP server. */
+const keyLabel = (p: ApiPrincipal) => (p.via === 'mcp' ? mcpActorLabel(p.prefix) : `API key ${p.prefix}`);
+const keyWho = (p: ApiPrincipal): CampaignWho => ({ workspaceId: p.workspaceId, userId: null, role: null, apiKeyId: p.apiKeyId, label: keyLabel(p) });
 
 function campaignError(err: unknown): never {
   if (err instanceof CampaignError) {
@@ -382,12 +385,12 @@ export async function apiCreateCampaign(pool: Pool, p: ApiPrincipal, rid: string
       if (!e.rowCount) throw new ApiError('not_found', 'template_not_found', 'No email with that id.', { param: 'email_template_id' });
     }
     const r = await db.query<{ id: string }>(
-      `insert into campaigns (workspace_id, name, channel, segment_id, template_id, email_template_id, link_url, scheduled_at)
-       values ($1, $2, $3::channel_type, $4, $5, $6, $7, $8) returning id`,
-      [p.workspaceId, name, channel, segmentId, channel === 'whatsapp' ? templateId : null, channel === 'email' ? emailTemplateId : null, linkUrl, sendAt],
+      `insert into campaigns (workspace_id, name, channel, segment_id, template_id, email_template_id, link_url, scheduled_at, requires_human_approval)
+       values ($1, $2, $3::channel_type, $4, $5, $6, $7, $8, $9) returning id`,
+      [p.workspaceId, name, channel, segmentId, channel === 'whatsapp' ? templateId : null, channel === 'email' ? emailTemplateId : null, linkUrl, sendAt, p.via === 'mcp'],
     );
     const id = r.rows[0]!.id;
-    await auditApi(db, p, 'campaign.created', 'campaigns', id, { name, channel });
+    await auditApi(db, p, 'campaign.created', 'campaigns', id, { name, channel, ...(p.via === 'mcp' ? { requires_human_approval: true } : {}) });
     return { status: 201, body: { ...campaignJson((await campaignById(db, id))!), ...mode(p) } };
   });
 }
@@ -429,6 +432,38 @@ export async function apiScheduleCampaign(pool: Pool, p: ApiPrincipal, rid: stri
         status: 200,
         body: { ...campaignJson(row), recipients: res.sendable, deferred_for_quiet_hours: res.deferred, approval_required: res.status === 'pending_approval', ...mode(p) },
       };
+    } catch (err) {
+      return campaignError(err);
+    }
+  });
+}
+
+/**
+ * Put a draft in the approval queue (the MCP server's submit_campaign_for_approval). It never
+ * schedules or sends: the review checks run, then the campaign waits for an owner or admin to
+ * approve it in Nudgely, whatever the brand's approval setting. Needs campaigns:write only, since
+ * a person still decides. A large send's typed confirmation is left to the approver.
+ */
+export async function apiRequestCampaignApproval(pool: Pool, p: ApiPrincipal, rid: string, id: string, body: unknown) {
+  requireScope(p, 'campaigns:write');
+  if (!isUuid(id)) throw notFound('Campaign');
+  const o = body === undefined ? {} : obj(body);
+  const hasSendAt = o.send_at !== undefined;
+  const sendAt = scheduleTime(o.send_at);
+  return write(pool, p, rid, async (db) => {
+    try {
+      const c = await db.query<{ status: string; kind: string }>(`select status, kind from campaigns where id = $1 for update`, [id]);
+      if (!c.rows[0]) throw notFound('Campaign');
+      if (c.rows[0].status !== 'draft')
+        throw new ApiError('conflict', 'campaign_locked', c.rows[0].status === 'pending_approval' ? 'This campaign is already waiting for approval.' : 'Only a draft can be sent for approval.');
+      if (hasSendAt) {
+        if (c.rows[0].kind === 'recurring') throw invalid('This campaign repeats on its own schedule; leave out send_at.', 'send_at');
+        await db.query(`update campaigns set scheduled_at = $2, updated_at = now() where id = $1`, [id, sendAt]);
+      }
+      const res = await scheduleCampaignIn(db, keyWho(p), id, { requireApproval: true });
+      if (res.status !== 'pending_approval') throw new Error('approval was not requested'); // never send from here
+      const row = (await campaignById(db, id))!;
+      return { status: 200, body: { ...campaignJson(row), recipients: res.sendable, deferred_for_quiet_hours: res.deferred, approval_required: true, ...mode(p) } };
     } catch (err) {
       return campaignError(err);
     }

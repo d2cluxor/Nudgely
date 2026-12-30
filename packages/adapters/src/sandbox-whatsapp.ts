@@ -99,6 +99,15 @@ export class SandboxWhatsAppProvider implements WhatsAppProvider {
       pricingHint: { category: 'marketing', billable: true },
     };
   }
+  /** Max price (G11): the test number has no Meta template; remember what was asked. */
+  readonly templateMaxPrices = new Map<string, number | null>();
+  async setTemplateMaxPrice(
+    _ctx: AdapterContext,
+    externalTemplateId: string,
+    bidAmount: number | null,
+  ): Promise<void> {
+    this.templateMaxPrices.set(externalTemplateId, bidAmount);
+  }
   /** Free-form text inside the 24-hour window (the caller checks the window). */
   async sendSessionMessage(
     ctx: AdapterContext,

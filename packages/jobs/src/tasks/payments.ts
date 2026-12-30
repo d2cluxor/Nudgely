@@ -6,13 +6,15 @@ import {
 } from '@nudgely/adapters';
 import { ProviderError, type AdapterContext } from '@nudgely/core/ports';
 import {
+  reconcileWaPayments,
   runPaymentLinkWork,
   runWaPaymentWork,
+  workspacesWithWaReconcileWork,
   sendAccount,
   workspacesWithPaymentWork,
   workspacesWithWaPaymentWork,
 } from '@nudgely/db';
-import { defineTask, uuidPayload, type ScheduleDef } from '../task';
+import { defineTask, uuidPayload, type ScheduleDef, type TaskContext } from '../task';
 import { journeysAdvance } from './journeys';
 
 const linkBase = () => (process.env.LINK_BASE_URL ?? 'https://go.nudgely.app').replace(/\/+$/, '');
@@ -111,5 +113,76 @@ export const waPaymentsSweep: ScheduleDef = {
   async run({ pool, enqueue }) {
     for (const workspaceId of await workspacesWithWaPaymentWork(pool, 1000))
       enqueue(waPaymentsWork, { workspaceId });
+  },
+};
+
+/** Meta's payment lookup for one workspace (the sandbox simulates it in the db layer). */
+function metaPaymentLookup(
+  workspaceId: string,
+  { pool, services }: Pick<TaskContext, 'pool' | 'services'>,
+) {
+  return async ({
+    channelAccountId,
+    configurationName,
+    referenceId,
+  }: {
+    channelAccountId: string;
+    configurationName: string;
+    referenceId: string;
+  }) => {
+    if (!services.vault) throw new Error('wa-payments-reconcile needs the credential vault');
+    const a = await sendAccount(pool, services.vault, workspaceId, channelAccountId);
+    if (!a) return null;
+    const ctx: AdapterContext = isSandbox(a.provider)
+      ? {
+          workspaceId,
+          channelAccountId,
+          requestId: crypto.randomUUID(),
+          credentials: NO_CREDENTIALS,
+        }
+      : contextForAccount(workspaceId, a);
+    return whatsAppProviderFor(a.provider).getPayment(ctx, configurationName, referenceId);
+  };
+}
+
+/**
+ * `wa-payments-reconcile` (G12): once a day, look every paid or expired in-chat payment of the
+ * last three days up at Meta again: late payments on expired requests become paid (and the order
+ * card moves on), and paid ones Meta no longer reports for that amount are flagged.
+ */
+export const waPaymentsReconcile = defineTask<{ workspaceId: string }>({
+  name: 'wa-payments-reconcile',
+  queue: 'commerce',
+  retries: 1,
+  concurrencyKey: (p) => `wa-payments:${p.workspaceId}`,
+  idempotencyKey: (p) => `wa-payments-reconcile:${p.workspaceId}`,
+  parse: uuidPayload('workspaceId'),
+  async run(p, { pool, log, services }) {
+    const sum = await reconcileWaPayments(
+      pool,
+      p.workspaceId,
+      metaPaymentLookup(p.workspaceId, { pool, services }),
+      {
+        limit: 200,
+        deadlineMs: 45_000,
+      },
+    );
+    if (sum.checked)
+      log(sum.mismatch || sum.errors ? 'warn' : 'info', 'whatsapp payments reconciled', {
+        workspaceId: p.workspaceId,
+        ...sum,
+      });
+  },
+});
+
+/** Daily at 02:47 IST: brands with in-chat payments to reconcile. */
+export const waPaymentsReconcileNightly: ScheduleDef = {
+  name: 'wa-payments-reconcile-nightly',
+  cron: '17 21 * * *',
+  offsetMinutes: 0,
+  catchUpMinutes: 180,
+  async run({ pool, enqueue }) {
+    for (const workspaceId of await workspacesWithWaReconcileWork(pool, 1000))
+      enqueue(waPaymentsReconcile, { workspaceId });
   },
 };

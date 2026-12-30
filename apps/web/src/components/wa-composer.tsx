@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { startTransition, useActionState, useEffect, useRef, useState } from 'react';
 import type { FormState } from '@/app/actions';
+import { CopilotBar, type CopilotActions } from './copilot';
 import { FormPicker, type FormPickerActions } from './form-picker';
 import { ProductPicker, type ProductActions } from './product-picker';
 
@@ -69,7 +70,10 @@ export function WaComposer({
   firstName,
   products,
   forms,
+  copilot,
 }: {
+  /** AI copilot (A1): draft, summarise, translate, improve. Results go into the text box only. */
+  copilot?: CopilotActions;
   /** Catalog products (search + send); shows the shopping-bag button when given. */
   products?: ProductActions;
   /** Published forms to send; shows the form button when given. */
@@ -255,10 +259,32 @@ export function WaComposer({
     </div>
   ) : null;
 
+  const copilotBar = (m: 'reply' | 'note' | 'locked') =>
+    copilot ? (
+      <CopilotBar
+        copilot={copilot}
+        mode={m}
+        text={text}
+        onText={(t) => {
+          setText(t);
+          setSavedId(null);
+          ref.current?.focus();
+        }}
+        onNote={(t) => {
+          if (noteAction) {
+            setMode('note');
+            setLast('note');
+          }
+          setText(t);
+        }}
+      />
+    ) : null;
+
   if (locked && mode === 'reply')
     return (
       <div className="bg-wa-panel px-3 py-2">
         {tabs}
+        {copilotBar('locked')}
         <div className="flex items-center justify-center gap-2 px-1 py-1 text-center text-sm text-wa-meta">
           <Lock aria-hidden className="size-4 shrink-0" />
           {locked}
@@ -269,6 +295,7 @@ export function WaComposer({
   return (
     <div className={`px-3 py-2 ${mode === 'note' ? 'bg-warning-bg/60' : 'bg-wa-panel'}`}>
       {tabs}
+      {copilotBar(mode)}
       {localError || state.error ? (
         <p role="alert" className="mb-2 rounded-md bg-danger-bg px-3 py-2 text-sm text-danger">
           {localError ?? state.error}

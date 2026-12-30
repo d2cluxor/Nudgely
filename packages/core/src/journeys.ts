@@ -144,6 +144,7 @@ export const TRIGGER_LABELS: Record<string, string> = {
   address_check_needed: 'COD order with an incomplete address',
   order_due: 'Their predicted next order date arrived',
   call_missed: 'They called on WhatsApp and nobody answered',
+  reorder_due: 'A product they bought is due for reorder',
 };
 
 /** Domain event type (outbox) → journey trigger type. */
@@ -184,6 +185,8 @@ export const EVENT_TRIGGERS: Record<string, string> = {
   'order.address_check_needed': 'address_check_needed',
   // WhatsApp calling (C8): a customer call nobody answered (or the team declined).
   'call.missed': 'call_missed',
+  // Replenishment (G3): N days before a product they bought runs out.
+  'product.reorder_due': 'reorder_due',
 };
 
 /**

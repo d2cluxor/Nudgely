@@ -702,6 +702,51 @@ export const TEMPLATE_LIBRARY: LibraryTemplate[] = [
       variables: { 'body.1': { sample: '482913', binding: 'static', fallback: '000000' } },
     },
   ),
+  // ---- Replenishment and recommendations (G3, G4) -----------------------------
+  t(
+    'product_reorder',
+    'Time to reorder (one tap)',
+    'Sent a few days before a product they bought runs out. The button opens checkout with the product in the cart (and their code applied, if you chose a code pool).',
+    'retention',
+    'journey',
+    {
+      name: 'product_reorder',
+      category: 'marketing',
+      language: 'en',
+      body: 'Hi {{1}}, your {{2}} from {{3}} should be running low soon 🛒\n\nReorder in one tap: your cart is ready.',
+      buttons: [{ type: 'url', text: 'Reorder now', url: TRACKED }],
+      variables: {
+        'body.1': name1,
+        'body.2': {
+          sample: 'Rosemary Hair Oil',
+          binding: 'reorder.product',
+          fallback: 'favourite product',
+        },
+        'body.3': shop,
+        'button.0.1': { sample: 'a1b2c3', binding: 'reorder.url' },
+      },
+    },
+  ),
+  t(
+    'picked_for_you',
+    'Picked for you (recommendations)',
+    'Three products picked for each person: often bought with what they bought, what they looked at, or bestsellers.',
+    'retention',
+    'journey',
+    {
+      name: 'picked_for_you',
+      category: 'marketing',
+      language: 'en',
+      body: 'Hi {{1}}, picked for you at {{2}} ✨\n\n1. {{3}}\n2. {{4}}\n3. {{5}}\n\nReply with a number and we will send you the link.',
+      variables: {
+        'body.1': name1,
+        'body.2': shop,
+        'body.3': { sample: 'Aloe Face Gel', binding: 'rec.1.title', fallback: 'our bestsellers' },
+        'body.4': { sample: 'Vitamin C Serum', binding: 'rec.2.title', fallback: 'new arrivals' },
+        'body.5': { sample: 'Lip Balm Duo', binding: 'rec.3.title', fallback: 'gift sets' },
+      },
+    },
+  ),
 ];
 
 export function libraryTemplate(key: string): LibraryTemplate | undefined {

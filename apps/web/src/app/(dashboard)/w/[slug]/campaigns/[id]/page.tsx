@@ -2,6 +2,8 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
+import { campaignDiscountPool, usableDiscountPools } from '@nudgely/db';
+import { setCampaignDiscountPoolAction } from '@/app/commerce-offer-actions';
 import { AB_METRIC_LABELS, DRIP_RULE_LABELS, can, failureInfo, skipInfo } from '@nudgely/core';
 import {
   APPROVAL_NOTE_MAX,
@@ -10,6 +12,8 @@ import {
   campaignApproval,
   campaignOptions,
   campaignResults,
+  campaignPreSendScore,
+  campaignTemplateId,
   campaignRetrySettings,
   campaignRetryStats,
   followUpCounts,
@@ -18,6 +22,7 @@ import {
   needsApproval,
   resendToFailedCounts,
   reviewCampaign,
+  getCampaignAudienceOptions,
   type CampaignDetail,
   type CampaignResults,
   type CampaignReview,
@@ -36,11 +41,16 @@ import {
 } from '@/app/campaign-actions';
 import { resendToFailedAction, saveCampaignRetryAction } from '@/app/smart-retry-actions';
 import { ApprovalDecision } from '@/components/campaign-approval';
+import { CampaignScorePanel } from '@/components/campaign-score';
+import { runTemplatePrecheckAction } from '@/app/copilot-actions';
 import { AutoRefresh, CampaignEditor, ScheduleForm } from '@/components/campaign-forms';
 import { CampaignStatusBadge } from '@/components/campaign-status';
 import { SafetyBrakePanel } from '@/components/safety-brake-panel';
+import { CampaignMaxPricePanel, LinkOpensPanel } from '@/components/campaign-cost-links';
 import { ActionButton } from '@/components/forms';
 import { CampaignRetryResults, CampaignRetrySettingsPanel } from '@/components/smart-retry-panels';
+import { BestHourChart, CampaignAudienceOptionsPanel } from '@/components/engagement-panels';
+import { saveCampaignAudienceOptionsAction } from '@/app/engagement-actions';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { isoToIstLocal } from '@/lib/ist';
@@ -91,6 +101,30 @@ export default async function CampaignPage({
       ? resendToFailedCounts(appPool(), actor, id)
       : Promise.resolve(null),
   ]);
+  // G5/G6: best-time sending and leaving out people likely to block.
+  const audienceOptions =
+    whatsapp && (isDraft || waiting)
+      ? await getCampaignAudienceOptions(appPool(), actor, id)
+      : null;
+  // Pre-send score and AI template check (A4): on the review and in the approval step.
+  const [score, scoreTemplateId] =
+    review && (isDraft || waiting)
+      ? await Promise.all([
+          campaignPreSendScore(appPool(), actor, id).catch(() => null),
+          campaignTemplateId(appPool(), actor, id),
+        ])
+      : [null, null];
+  const runAiCheck =
+    score && !score.aiChecked && scoreTemplateId && can(membership.role, 'templates.write')
+      ? runTemplatePrecheckAction.bind(
+          null,
+          slug,
+          scoreTemplateId,
+          true,
+          `/w/${slug}/campaigns/${id}`,
+        )
+      : undefined;
+  const scorePanel = score ? <CampaignScorePanel score={score} runAiCheck={runAiCheck} /> : null;
   const asksApproval =
     !!review && !!approvalRule && needsApproval(approvalRule, membership.role, review.sendable);
   const live = c.status === 'running' || c.status === 'scheduled';
@@ -157,6 +191,7 @@ export default async function CampaignPage({
                 </ul>
               </div>
             ) : null}
+            {scorePanel}
             {approval?.canDecide && review ? (
               <ApprovalDecision
                 approve={approveCampaignAction.bind(null, slug, c.id)}
@@ -222,7 +257,7 @@ export default async function CampaignPage({
               />
             </section>
             {review ? (
-              <ReviewPanel review={review}>
+              <ReviewPanel review={review} score={scorePanel}>
                 {canSend && review.problems.length === 0 ? (
                   <>
                     {asksApproval ? (
@@ -347,6 +382,18 @@ export default async function CampaignPage({
         {c.run && results ? (
           <Results results={results} sent={c.run.sent} linkUrl={c.linkUrl} />
         ) : null}
+        {audienceOptions &&
+        audienceOptions.channel === 'whatsapp' &&
+        audienceOptions.editable &&
+        canWrite ? (
+          <CampaignAudienceOptionsPanel
+            options={audienceOptions}
+            action={saveCampaignAudienceOptionsAction.bind(null, slug, c.id)}
+          />
+        ) : null}
+        {(isDraft || c.status === 'scheduled') && canWrite ? (
+          <CampaignDiscountPoolPanel slug={slug} actor={actor} campaignId={c.id} />
+        ) : null}
         {retrySettings && retrySettings.editable.autoRetry ? (
           <CampaignRetrySettingsPanel
             settings={retrySettings}
@@ -364,6 +411,16 @@ export default async function CampaignPage({
             }
           />
         ) : null}
+        {whatsapp ? (
+          <CampaignMaxPricePanel
+            slug={slug}
+            actor={actor}
+            campaignId={c.id}
+            sendable={review?.sendable ?? c.estimatedAudience ?? 0}
+            editable={isDraft || c.status === 'scheduled' || c.status === 'paused'}
+          />
+        ) : null}
+        {whatsapp && c.run ? <LinkOpensPanel actor={actor} by={{ campaignId: c.id }} /> : null}
         {followUps ? (
           <section
             aria-labelledby="followup-title"
@@ -437,7 +494,15 @@ export default async function CampaignPage({
   );
 }
 
-function ReviewPanel({ review, children }: { review: CampaignReview; children: React.ReactNode }) {
+function ReviewPanel({
+  review,
+  score,
+  children,
+}: {
+  review: CampaignReview;
+  score?: React.ReactNode;
+  children: React.ReactNode;
+}) {
   const ex = review.excluded;
   return (
     <section
@@ -464,6 +529,20 @@ function ReviewPanel({ review, children }: { review: CampaignReview; children: R
           Message limit ({review.frequencyCap} a day, {review.weeklyCap} a week)
         </dt>
         <dd className="text-right tabular-nums text-fg-muted">−{num(ex.frequencyCap)}</dd>
+        {review.heldOut ? (
+          <>
+            <dt className="pl-3 text-fg-muted">In your holdout group (on purpose)</dt>
+            <dd className="text-right tabular-nums text-fg-muted">−{num(review.heldOut)}</dd>
+          </>
+        ) : null}
+        {review.blockRisk ? (
+          <>
+            <dt className="pl-3 text-fg-muted">Likely to block (left out)</dt>
+            <dd className="text-right tabular-nums text-fg-muted">
+              −{num(review.blockRisk.leftOut)}
+            </dd>
+          </>
+        ) : null}
         <dt className="font-semibold">Will receive it</dt>
         <dd className="text-right font-semibold tabular-nums">{num(review.sendable)}</dd>
       </dl>
@@ -483,6 +562,13 @@ function ReviewPanel({ review, children }: { review: CampaignReview; children: R
       ) : null}
       {review.deferredTo ? (
         <p className="text-sm">Sending starts {timeFmt.format(review.deferredTo)}.</p>
+      ) : null}
+      {review.sendTime ? (
+        <BestHourChart
+          distribution={review.sendTime.distribution}
+          brandBestHour={review.sendTime.brandBestHour}
+          ownData={review.sendTime.ownData}
+        />
       ) : null}
       {review.plan.length ? (
         <ul
@@ -511,6 +597,7 @@ function ReviewPanel({ review, children }: { review: CampaignReview; children: R
           ))}
         </ul>
       ) : null}
+      {score}
       {children}
     </section>
   );
@@ -838,6 +925,61 @@ function RunHistory({ runs }: { runs: CampaignDetail['runs'] }) {
           ))}
         </tbody>
       </table>
+    </section>
+  );
+}
+
+/** G2: give every recipient their own code from a pool ({{discount_code}} / copy-code button). */
+async function CampaignDiscountPoolPanel({
+  slug,
+  actor,
+  campaignId,
+}: {
+  slug: string;
+  actor: Parameters<typeof usableDiscountPools>[1];
+  campaignId: string;
+}) {
+  const [pools, current] = await Promise.all([
+    usableDiscountPools(appPool(), actor),
+    campaignDiscountPool(appPool(), actor, campaignId),
+  ]);
+  return (
+    <section
+      aria-labelledby="pool-title"
+      className="rounded-lg border border-border bg-surface p-5"
+    >
+      <h2 id="pool-title" className="font-semibold">
+        Unique discount codes
+      </h2>
+      <p className="mt-1 text-sm text-fg-muted">
+        If the message uses the unique code (the &ldquo;Offer: their unique code&rdquo; variable, a
+        copy-code button, or {'{{discount_code}}'} in an email), each person gets their own code
+        from this pool.{' '}
+        <Link href={`/w/${slug}/settings/offers`} className="text-primary hover:underline">
+          Manage code pools
+        </Link>
+      </p>
+      <form
+        action={setCampaignDiscountPoolAction.bind(null, slug, campaignId)}
+        className="mt-3 flex flex-wrap gap-2"
+      >
+        <select
+          name="discountPoolId"
+          defaultValue={current ?? ''}
+          aria-label="Code pool"
+          className="min-h-10 rounded-md border border-border-input bg-bg px-3 text-sm"
+        >
+          <option value="">No unique codes</option>
+          {pools.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name} ({p.description})
+            </option>
+          ))}
+        </select>
+        <button type="submit" className="min-h-10 rounded-md border border-border px-4 text-sm">
+          Save
+        </button>
+      </form>
     </section>
   );
 }

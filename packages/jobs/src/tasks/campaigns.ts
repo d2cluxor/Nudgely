@@ -30,8 +30,11 @@ import {
   type SendOutcome,
   type SendRequest,
   templateMediaForSend,
+  markTemplateBid,
+  maxPriceUnavailable,
+  runTemplateCapChanges,
 } from '@nudgely/db';
-import { defineTask, uuidPayload, type ScheduleDef } from '../task';
+import { defineTask, uuidPayload, type Logger, type ScheduleDef } from '../task';
 import { brakeAfterBatch } from './health-alerts';
 
 /** How long one campaign-send run keeps sending before handing back to the sweep. */
@@ -130,14 +133,37 @@ export function providerSend(workspaceId: string, deps?: SendDeps) {
           }),
         );
       }
-      const r = await p.sendTemplate(ctx, {
+      const msg = {
         to: req.to,
         templateName: req.templateName,
         language: req.language,
         components,
         clientReference: req.messageId,
         ...(req.category ? { category: req.category } : {}),
-      });
+      };
+      let r;
+      try {
+        r = await p.sendTemplate(ctx, {
+          ...msg,
+          ...(req.bidMultiplier ? { bidMultiplier: req.bidMultiplier } : {}),
+        });
+      } catch (err) {
+        // G11: Meta does not offer max price in this customer's country (131065).
+        if (!(err instanceof ProviderError) || err.providerCode !== '131065' || !deps?.pool)
+          throw err;
+        const u = await maxPriceUnavailable(deps.pool, workspaceId, req.messageId);
+        if (
+          u.action !== 'send_uncapped' ||
+          !u.templateId ||
+          !u.externalTemplateId ||
+          !p.setTemplateMaxPrice
+        )
+          throw err;
+        // The brand chose the normal rate: take the cap off the template, then try once more.
+        await p.setTemplateMaxPrice(ctx, u.externalTemplateId, null);
+        await markTemplateBid(deps.pool, workspaceId, u.templateId, null);
+        r = await p.sendTemplate(ctx, msg);
+      }
       return {
         ok: true,
         providerMessageId: r.providerMessageId,
@@ -151,6 +177,45 @@ export function providerSend(workspaceId: string, deps?: SendDeps) {
 }
 
 const sandbox = new SandboxWhatsAppProvider();
+
+/**
+ * G11 max price: before a run sends, set (or clear) the cap on its templates at Meta. A refusal
+ * (account not enrolled in max price, template not eligible) is logged and the run sends at the
+ * normal rate: no message carries a multiplier unless the template has a cap.
+ */
+export async function syncRunTemplateCaps(
+  pool: Pool,
+  workspaceId: string,
+  runId: string,
+  vault: CredentialVault | undefined,
+  log: Logger,
+): Promise<number> {
+  let changed = 0;
+  for (const c of await runTemplateCapChanges(pool, workspaceId, runId)) {
+    try {
+      if (!vault) break;
+      const a = await sendAccount(pool, vault, workspaceId, c.channelAccountId);
+      if (!a || isSandbox(a.provider)) continue;
+      const prov = whatsAppProviderFor(a.provider);
+      if (!prov.setTemplateMaxPrice) continue;
+      await prov.setTemplateMaxPrice(
+        contextForAccount(workspaceId, a),
+        c.externalTemplateId,
+        c.bidAmount,
+      );
+      await markTemplateBid(pool, workspaceId, c.templateId, c.bidAmount);
+      changed++;
+    } catch (err) {
+      log('warn', 'template max price not set', {
+        workspaceId,
+        runId,
+        templateId: c.templateId,
+        error: err instanceof ProviderError ? (err.providerCode ?? err.kind) : 'error',
+      });
+    }
+  }
+  return changed;
+}
 
 /** `campaign-start` (doc 04 §7): freeze the audience into queued messages, then start sending. */
 export const campaignStart = defineTask<{ workspaceId: string; campaignId: string }>({
@@ -221,6 +286,7 @@ export const campaignSend = defineTask<{ workspaceId: string; runId: string }>({
       return;
     }
     const send = providerSend(p.workspaceId, { pool, vault: services.vault });
+    await syncRunTemplateCaps(pool, p.workspaceId, p.runId, services.vault, log);
     const totals = { sent: 0, failed: 0, skipped: 0 };
     let last = '';
     let concurrency = 4; // raised to the number's speed once the first batch names the provider

@@ -37,6 +37,8 @@ export const SHOPIFY_SCOPES = [
   'read_fulfillments',
   'write_pixels',
   'read_customer_events',
+  // G2: one discount per code pool, with unique codes added in bulk.
+  'write_discounts',
 ] as const;
 
 /** Webhook topics we subscribe to through the API. Privacy (compliance) topics are set in shopify.app.toml. */
@@ -134,7 +136,7 @@ export const ORDERS_QUERY = `query Orders($first: Int!, $after: String, $query: 
     nodes {
       id name email phone createdAt processedAt updatedAt cancelledAt test currencyCode
       displayFinancialStatus displayFulfillmentStatus paymentGatewayNames sourceName statusPageUrl
-      customerAcceptsMarketing
+      customerAcceptsMarketing discountCodes
       totalPriceSet { ${MONEY} } subtotalPriceSet { ${MONEY} } totalDiscountsSet { ${MONEY} }
       totalTaxSet { ${MONEY} } totalShippingPriceSet { ${MONEY} }
       customer { ${CUSTOMER_FIELDS} }
@@ -266,6 +268,9 @@ export function orderToRest(v: unknown): Obj {
     total_price: amount(n.totalPriceSet),
     subtotal_price: amount(n.subtotalPriceSet),
     total_discounts: amount(n.totalDiscountsSet),
+    discount_codes: Array.isArray(n.discountCodes)
+      ? n.discountCodes.filter((c): c is string => typeof c === 'string').map((code) => ({ code }))
+      : [],
     total_tax: amount(n.totalTaxSet),
     total_shipping_price_set: { shop_money: { amount: amount(n.totalShippingPriceSet) } },
     customer: Object.keys(o(n.customer)).length ? customerToRest(n.customer) : null,

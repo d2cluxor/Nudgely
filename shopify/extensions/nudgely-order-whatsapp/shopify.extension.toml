@@ -1,0 +1,14 @@
+# Admin action on the order details page: More actions → "Send WhatsApp message" (A5). Pick an
+# approved template, see a preview, send through Nudgely. Nudgely checks the customer's WhatsApp
+# consent, opt-outs, caps and sending hours; a blocked message is shown as not sent, with why.
+# fetch() to the app URL carries Shopify's session token automatically.
+api_version = "2026-10"
+
+[[extensions]]
+type = "ui_extension"
+name = "Send WhatsApp message"
+handle = "nudgely-order-whatsapp"
+
+  [[extensions.targeting]]
+  target = "admin.order-details.action.render"
+  module = "./src/ActionExtension.jsx"

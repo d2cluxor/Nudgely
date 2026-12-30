@@ -1,8 +1,15 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { can } from '@nudgely/core';
-import { getApprovalSettings, getRetrySettings, getSendingRules } from '@nudgely/db';
+import { MAX_PRICE_UNAVAILABLE_OPTIONS, can } from '@nudgely/core';
+import {
+  getApprovalSettings,
+  getMaxPriceSettings,
+  getRetrySettings,
+  getSendingRules,
+} from '@nudgely/db';
+import { saveMaxPriceSettingsAction } from '@/app/max-price-actions';
+import { MaxPriceSettingsForm } from '@/components/max-price-forms';
 import { saveApprovalSettingsAction } from '@/app/campaign-actions';
 import { saveSendingRulesAction } from '@/app/sending-rules-actions';
 import { saveRetrySettingsAction } from '@/app/smart-retry-actions';
@@ -28,10 +35,11 @@ export default async function SendingRulesPage({ params }: { params: Promise<{ s
   const { user, membership } = await requireMembership(slug);
   if (!can(membership.role, 'workspace.settings.read')) notFound();
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
-  const [s, approval, retry] = await Promise.all([
+  const [s, approval, retry, maxPrice] = await Promise.all([
     getSendingRules(appPool(), actor),
     getApprovalSettings(appPool(), actor),
     getRetrySettings(appPool(), actor),
+    getMaxPriceSettings(appPool(), actor),
   ]);
   const canEdit = can(membership.role, 'workspace.settings.edit');
   const held = s.heldBack;
@@ -79,6 +87,30 @@ export default async function SendingRulesPage({ params }: { params: Promise<{ s
           <RetrySettingsForm
             action={saveRetrySettingsAction.bind(null, slug)}
             current={retry.autoRetryHours}
+            canEdit={canEdit}
+          />
+        </section>
+        <section
+          aria-labelledby="maxprice-title"
+          className="rounded-lg border border-border bg-surface p-5"
+        >
+          <h2 id="maxprice-title" className="font-semibold">
+            Max price for marketing messages
+          </h2>
+          <p className="mb-4 text-sm text-fg-muted">
+            WhatsApp can charge less than its normal marketing rate (about ₹0.86 a delivered message
+            in India) if you set the most you will pay. Meta then delivers to the people it can
+            reach at that price or less; a lower cap can mean fewer deliveries. Customers likely to
+            order soon can get a higher cap. This works only on the Marketing Messages API, and your
+            WhatsApp Business Account must first be enrolled in max price by Meta.
+            {maxPrice.unsupportedCountries.length
+              ? ` Not offered yet for: ${maxPrice.unsupportedCountries.join(', ')}.`
+              : ''}
+          </p>
+          <MaxPriceSettingsForm
+            action={saveMaxPriceSettingsAction.bind(null, slug)}
+            current={maxPrice}
+            options={MAX_PRICE_UNAVAILABLE_OPTIONS}
             canEdit={canEdit}
           />
         </section>

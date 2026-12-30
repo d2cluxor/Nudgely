@@ -1,0 +1,21 @@
+# Shopify Flow action: "Start Nudgely journey". Starts the journey (switched on) whose start is
+# "Custom event" with this event name. Handle and keys: packages/core/src/shopify-extensions.ts.
+[[extensions]]
+name = "Start Nudgely journey"
+type = "flow_action"
+handle = "nudgely-start-journey"
+description = "Start a Nudgely journey for this customer. In Nudgely, give the journey the Custom event start with the same event name."
+runtime_url = "/api/shopify/flow/action"
+
+[settings]
+
+  [[settings.fields]]
+  type = "customer_reference"
+  required = true
+
+  [[settings.fields]]
+  type = "single_line_text_field"
+  key = "event_name"
+  name = "Event name"
+  description = "Lowercase letters, digits, _ or . e.g. vip.welcome"
+  required = true

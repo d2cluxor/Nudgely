@@ -1,5 +1,6 @@
 import {
   ACTIVE_SUBSCRIPTIONS_QUERY,
+  FLOW_TRIGGER_RECEIVE_MUTATION,
   APP_SUBSCRIPTION_CANCEL_MUTATION,
   APP_SUBSCRIPTION_CREATE_MUTATION,
   ORDER_MARK_PAID_MUTATION,
@@ -12,6 +13,13 @@ import {
   TAGS_ADD_MUTATION,
   WEBHOOK_CREATE_MUTATION,
   WEB_PIXEL_CREATE_MUTATION,
+  DISCOUNT_BULK_CREATION_QUERY,
+  DISCOUNT_CODE_BASIC_CREATE_MUTATION,
+  DISCOUNT_CODE_DEACTIVATE_MUTATION,
+  DISCOUNT_REDEEM_CODE_BULK_ADD_MUTATION,
+  readBulkJob,
+  type BulkJobStatus,
+  type DiscountCodeProvider,
   isShopDomain,
   orderGid,
   readActiveSubscriptions,
@@ -254,6 +262,84 @@ export class ShopifyAdminClient {
   }
 
   // -------------------------------------------------------------------------
+  // Discount code pools (G2)
+  // -------------------------------------------------------------------------
+
+  /** discountCodeBasicCreate: one amount-off discount, created with its first code. */
+  async createCodeDiscount(
+    shop: string,
+    token: string,
+    basicCodeDiscount: Record<string, unknown>,
+  ): Promise<{ discountId: string }> {
+    const d = await this.graphql<{
+      discountCodeBasicCreate: { codeDiscountNode: { id: string } | null; userErrors: Json[] };
+    }>(shop, token, DISCOUNT_CODE_BASIC_CREATE_MUTATION, { basicCodeDiscount });
+    const e = d.discountCodeBasicCreate?.userErrors?.[0];
+    if (e) throw new ProviderError('bad_request', false, String(e.message).slice(0, 120));
+    const id = d.discountCodeBasicCreate?.codeDiscountNode?.id;
+    if (!id) throw new ProviderError('provider_unavailable', true, 'no_discount_id');
+    return { discountId: id };
+  }
+
+  /** discountRedeemCodeBulkAdd: queues up to 250 codes; Shopify adds them asynchronously. */
+  async bulkAddCodes(
+    shop: string,
+    token: string,
+    discountId: string,
+    codes: string[],
+  ): Promise<{ jobId: string }> {
+    if (!codes.length || codes.length > 250)
+      throw new ProviderError('bad_request', false, 'codes_1_to_250');
+    const d = await this.graphql<{
+      discountRedeemCodeBulkAdd: { bulkCreation: { id: string } | null; userErrors: Json[] };
+    }>(shop, token, DISCOUNT_REDEEM_CODE_BULK_ADD_MUTATION, {
+      discountId,
+      codes: codes.map((code) => ({ code })),
+    });
+    const e = d.discountRedeemCodeBulkAdd?.userErrors?.[0];
+    if (e) throw new ProviderError('bad_request', false, String(e.message).slice(0, 120));
+    const id = d.discountRedeemCodeBulkAdd?.bulkCreation?.id;
+    if (!id) throw new ProviderError('provider_unavailable', true, 'no_bulk_job');
+    return { jobId: id };
+  }
+
+  /** discountRedeemCodeBulkCreation: is the bulk add done, and which codes failed? */
+  async bulkCodesStatus(shop: string, token: string, jobId: string): Promise<BulkJobStatus> {
+    const d = await this.graphql<{ discountRedeemCodeBulkCreation: unknown }>(
+      shop,
+      token,
+      DISCOUNT_BULK_CREATION_QUERY,
+      { id: jobId },
+    );
+    if (!d.discountRedeemCodeBulkCreation)
+      throw new ProviderError('bad_request', false, 'bulk_job_not_found');
+    return readBulkJob(d.discountRedeemCodeBulkCreation);
+  }
+
+  async deactivateCodeDiscount(shop: string, token: string, discountId: string): Promise<void> {
+    const d = await this.graphql<{ discountCodeDeactivate: { userErrors: Json[] } }>(
+      shop,
+      token,
+      DISCOUNT_CODE_DEACTIVATE_MUTATION,
+      { id: discountId },
+    );
+    const e = d.discountCodeDeactivate?.userErrors?.[0];
+    if (e && !/already|not active|expired/i.test(String(e.message)))
+      throw new ProviderError('bad_request', false, String(e.message).slice(0, 120));
+  }
+
+  /** The pool provider for one shop. */
+  discountProvider(shop: string, token: string): DiscountCodeProvider {
+    return {
+      sandbox: false,
+      createDiscount: (input) => this.createCodeDiscount(shop, token, input),
+      addCodes: (discountId, codes) => this.bulkAddCodes(shop, token, discountId, codes),
+      jobStatus: (jobId) => this.bulkCodesStatus(shop, token, jobId),
+      deactivate: (discountId) => this.deactivateCodeDiscount(shop, token, discountId),
+    };
+  }
+
+  // -------------------------------------------------------------------------
   // Shopify Billing
   // -------------------------------------------------------------------------
 
@@ -314,6 +400,65 @@ export class ShopifyAdminClient {
   /** The app's live charges on this shop (Shopify allows one plan charge at a time). */
   async activeAppSubscriptions(shop: string, token: string): Promise<ShopifyAppSubscription[]> {
     return readActiveSubscriptions(await this.graphql(shop, token, ACTIVE_SUBSCRIPTIONS_QUERY));
+  }
+
+  /**
+   * Starts the Shopify Flow workflows that use one of our trigger extensions (A5). The handle and
+   * payload keys must match the trigger's shopify.extension.toml; a user error is not retried.
+   */
+  async flowTriggerReceive(
+    shop: string,
+    token: string,
+    handle: string,
+    payload: Record<string, string | number>,
+  ): Promise<void> {
+    const d = await this.graphql<{ flowTriggerReceive: { userErrors: Json[] } }>(
+      shop,
+      token,
+      FLOW_TRIGGER_RECEIVE_MUTATION,
+      { handle, payload },
+    );
+    const e = d.flowTriggerReceive?.userErrors?.[0];
+    if (e) throw new ProviderError('bad_request', false, String(e.message).slice(0, 160));
+  }
+}
+
+/**
+ * Code pools without Shopify (the test store, local runs without keys): every code is accepted
+ * at once. Codes a test marks as refused (`refuse`) come back as failed, like a Shopify
+ * duplicate.
+ */
+export class SandboxDiscountProvider implements DiscountCodeProvider {
+  readonly sandbox = true;
+  readonly calls: Array<{ op: string; n?: number }> = [];
+  readonly #jobs = new Map<string, string[]>();
+  #seq = 0;
+  constructor(private readonly refuse: ReadonlySet<string> = new Set()) {}
+
+  async createDiscount(): Promise<{ discountId: string }> {
+    this.calls.push({ op: 'create' });
+    return { discountId: `gid://shopify/DiscountCodeNode/sandbox-${++this.#seq}` };
+  }
+  async addCodes(_discountId: string, codes: string[]): Promise<{ jobId: string }> {
+    this.calls.push({ op: 'add', n: codes.length });
+    const id = `gid://shopify/DiscountRedeemCodeBulkCreation/sandbox-${++this.#seq}`;
+    this.#jobs.set(id, codes);
+    return { jobId: id };
+  }
+  async jobStatus(jobId: string): Promise<BulkJobStatus> {
+    this.calls.push({ op: 'status' });
+    // A job this instance never saw (a new worker): treat it as done with nothing refused.
+    const codes = this.#jobs.get(jobId) ?? [];
+    const failedCodes = codes.filter((c) => this.refuse.has(c));
+    return {
+      done: true,
+      imported: codes.length - failedCodes.length,
+      failed: failedCodes.length,
+      failedCodes,
+    };
+  }
+  async deactivate(): Promise<void> {
+    this.calls.push({ op: 'deactivate' });
   }
 }
 

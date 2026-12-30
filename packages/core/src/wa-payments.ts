@@ -429,3 +429,161 @@ export function friendlyPaymentError(
 
 /** Test numbers (provider "sandbox") cannot reach Meta: their payments are simulated. */
 export const isSandboxProvider = (provider: string): boolean => provider === 'sandbox';
+
+// ---------------------------------------------------------------------------
+// G12: gateways Meta supports, configurations per WhatsApp number, refunds, reconciliation
+// ---------------------------------------------------------------------------
+
+/**
+ * How each gateway can take a WhatsApp payment (Meta "Payments API India" overview and payment
+ * gateway pages, read 30 Dec 2026):
+ * - 'in_chat': Payment Gateway deep integration ("Currently supported for Razorpay, PayU,
+ *   Billdesk, and Zaakpay only"): the order card's "Review and pay" opens the gateway inside
+ *   WhatsApp. Linked once per WhatsApp Business Account as a payment configuration.
+ * - 'upi': the brand's own UPI ID as a payment configuration.
+ * - 'payment_link': not on Meta's in-chat list. Cashfree is listed only for Enhanced Payment Links
+ *   (a link in a template; Meta allowlisting needed), so we send our own payment link (E1) instead.
+ */
+export type WaPayMode = 'in_chat' | 'upi' | 'payment_link';
+export interface WaPayGateway {
+  value: string;
+  label: string;
+  mode: WaPayMode;
+  /** Refunds through the brand's connected gateway keys (E1) are possible. */
+  refundViaGateway: boolean;
+  note: string;
+}
+export const WA_PAY_GATEWAYS: readonly WaPayGateway[] = [
+  {
+    value: 'razorpay',
+    label: 'Razorpay',
+    mode: 'in_chat',
+    refundViaGateway: true,
+    note: 'Pays inside WhatsApp. Refunds from Nudgely when Razorpay is connected below.',
+  },
+  {
+    value: 'payu',
+    label: 'PayU',
+    mode: 'in_chat',
+    refundViaGateway: true,
+    note: 'Pays inside WhatsApp. Refunds from Nudgely when PayU is connected below.',
+  },
+  {
+    value: 'billdesk',
+    label: 'BillDesk',
+    mode: 'in_chat',
+    refundViaGateway: false,
+    note: 'Pays inside WhatsApp. Refund from your BillDesk dashboard.',
+  },
+  {
+    value: 'zaakpay',
+    label: 'Zaakpay',
+    mode: 'in_chat',
+    refundViaGateway: false,
+    note: 'Pays inside WhatsApp. Refund from your Zaakpay dashboard.',
+  },
+  {
+    value: 'upi',
+    label: 'UPI (your own UPI ID)',
+    mode: 'upi',
+    refundViaGateway: false,
+    note: 'Pays by UPI inside WhatsApp. Refund from your bank or UPI app.',
+  },
+  {
+    value: 'cashfree',
+    label: 'Cashfree',
+    mode: 'payment_link',
+    refundViaGateway: true,
+    note: 'Not on Meta’s list for in-chat payments: customers get a Cashfree payment link instead (connect Cashfree below).',
+  },
+];
+export const waPayGateway = (provider: string): WaPayGateway | undefined =>
+  WA_PAY_GATEWAYS.find((g) => g.value === provider);
+
+/**
+ * Where a brand makes the payment configuration: WhatsApp Manager in Meta Business Suite, then
+ * Payment configurations [EXT-VERIFY the menu path; Meta's doc says only "Meta Business Suite"].
+ */
+export const META_PAYMENT_CONFIG_URL = 'https://business.facebook.com/wa/manage/home/';
+/** Meta's setup guide for the payment gateway integration. */
+export const META_PAYMENTS_DOC_URL =
+  'https://developers.facebook.com/documentation/business-messaging/whatsapp/payments/payments-in/pg';
+
+/** Problems with a payment configuration (brand default or per number); empty when fine. */
+export function validatePayConfig(c: { provider: string; configurationName: string }): string[] {
+  const errs: string[] = [];
+  const g = waPayGateway(c.provider);
+  const name = c.configurationName.trim();
+  if (!g) errs.push('Choose how you are paid.');
+  else if (g.mode === 'payment_link')
+    errs.push(
+      `${g.label} is not on Meta’s list for payments inside WhatsApp. Pick Razorpay, PayU, BillDesk, Zaakpay or UPI, or send ${g.label} payment links instead.`,
+    );
+  if (!name) errs.push('Add the payment configuration name from WhatsApp Manager.');
+  else if (name.length > PAY_LIMITS.configName)
+    errs.push(`The configuration name is at most ${PAY_LIMITS.configName} characters.`);
+  else if (!/^[A-Za-z0-9 _.-]+$/.test(name))
+    errs.push(
+      'Copy the configuration name exactly as WhatsApp Manager shows it (letters, digits, spaces, - _ .).',
+    );
+  return errs;
+}
+
+/** The configuration a payment request uses: the number's own, else the brand default. */
+export function payConfigFor(
+  brand: { provider: PayProvider; configurationName: string },
+  perNumber: { provider: string; configurationName: string } | null | undefined,
+): { provider: PayProvider; configurationName: string; source: 'number' | 'brand' } {
+  if (perNumber && PAY_PROVIDER_SET.has(perNumber.provider) && perNumber.configurationName.trim())
+    return {
+      provider: perNumber.provider as PayProvider,
+      configurationName: perNumber.configurationName.trim(),
+      source: 'number',
+    };
+  return { ...brand, source: 'brand' };
+}
+
+/**
+ * Can this paid in-chat request be refunded from Nudgely? Only through the brand's connected
+ * gateway (E1) when it is the same gateway that took the payment and Meta told us the gateway's
+ * payment id. Null when it can; otherwise why not, in plain words.
+ */
+export function chatRefundBlock(input: {
+  provider: string;
+  status: string;
+  pgTransactionId: string | null;
+  connectedGateway: string | null;
+  sandbox: boolean;
+}): string | null {
+  const g = waPayGateway(input.provider);
+  if (input.sandbox) return 'This was a test payment on the test number: no money was taken.';
+  if (input.status !== 'paid') return 'Only paid requests can be refunded.';
+  if (!g?.refundViaGateway)
+    return `Refund this payment from your ${g?.label ?? 'payment'} dashboard.`;
+  if (input.connectedGateway !== input.provider)
+    return `Connect ${g.label} below (the same account that took the payment) to refund from here.`;
+  if (!input.pgTransactionId || !/^[A-Za-z0-9_-]{1,64}$/.test(input.pgTransactionId))
+    return `WhatsApp did not tell us ${g.label}’s payment id for this payment. Refund it from your ${g.label} dashboard.`;
+  return null;
+}
+
+export type ReconcileResult = 'ok' | 'paid_late' | 'not_paid' | 'mismatch' | 'error';
+
+/**
+ * The daily reconciliation of one request against Meta's lookup: a paid request must still be
+ * captured for the same amount; an expired one may have been paid at the last minute.
+ */
+export function reconcileResult(
+  ours: {
+    status: 'paid' | 'expired' | 'pending' | 'canceled';
+    referenceId: string;
+    totalPaise: number;
+  },
+  lookup: PaymentLookup | null,
+): ReconcileResult {
+  if (!lookup) return ours.status === 'paid' ? 'mismatch' : 'not_paid';
+  const v = paymentVerdict(lookup, { referenceId: ours.referenceId, totalPaise: ours.totalPaise });
+  if (v.kind === 'mismatch') return 'mismatch';
+  if (ours.status === 'paid') return v.kind === 'paid' ? 'ok' : 'mismatch';
+  return v.kind === 'paid' ? 'paid_late' : 'not_paid';
+}

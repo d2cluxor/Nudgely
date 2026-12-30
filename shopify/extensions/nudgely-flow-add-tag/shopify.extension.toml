@@ -1,0 +1,20 @@
+# Shopify Flow action: "Add contact tag in Nudgely". Handle and keys: packages/core/src/shopify-extensions.ts.
+[[extensions]]
+name = "Add contact tag in Nudgely"
+type = "flow_action"
+handle = "nudgely-add-contact-tag"
+description = "Add a tag to this customer's Nudgely contact, for segments and journeys."
+runtime_url = "/api/shopify/flow/action"
+
+[settings]
+
+  [[settings.fields]]
+  type = "customer_reference"
+  required = true
+
+  [[settings.fields]]
+  type = "single_line_text_field"
+  key = "tag"
+  name = "Tag"
+  description = "Up to 40 letters, digits, spaces, - _ . or :"
+  required = true

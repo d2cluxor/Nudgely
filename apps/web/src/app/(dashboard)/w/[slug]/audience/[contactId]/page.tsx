@@ -2,17 +2,20 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft, Download, TriangleAlert } from 'lucide-react';
-import { CHURN_RISK_INFO, can, formatPoints } from '@nudgely/core';
+import { CHURN_RISK_INFO, can, formatPoints, hourLabel } from '@nudgely/core';
+import { REC_STRATEGIES, REC_STRATEGY_LABELS, type RecStrategy } from '@nudgely/core';
 import {
   importedChatHistory,
   contactLoyalty,
   contactPrediction,
+  contactEngagement,
   contactFormResponses,
   contactTimeline,
   getContact,
   listContactOrders,
   listErasureRequests,
 } from '@nudgely/db';
+import { previewRecommendations } from '@nudgely/db';
 import { changeConsentAction, setBirthdayAction } from '@/app/contact-actions';
 import { requestErasureAction } from '@/app/erasure-actions';
 import { BirthdayField, ConsentChangeForm } from '@/components/contact-forms';
@@ -116,10 +119,10 @@ export default async function ContactPage({
   searchParams,
 }: {
   params: Promise<{ slug: string; contactId: string }>;
-  searchParams: Promise<{ notice?: string; before?: string; view?: string }>;
+  searchParams: Promise<{ notice?: string; before?: string; view?: string; recs?: string }>;
 }) {
   const { slug, contactId } = await params;
-  const { notice, before, view } = await searchParams;
+  const { notice, before, view, recs } = await searchParams;
   const listView = view === 'list' || Boolean(before);
   const { user, membership } = await requireMembership(slug);
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
@@ -130,6 +133,7 @@ export default async function ContactPage({
     : [];
   const loyalty = await contactLoyalty(appPool(), actor, contactId);
   const prediction = await contactPrediction(appPool(), actor, contactId);
+  const engagement = await contactEngagement(appPool(), actor, contactId);
   const timeline = await contactTimeline(appPool(), actor, contactId, { before, limit: 40 });
   const imported = can(membership.role, 'timeline.read')
     ? await importedChatHistory(appPool(), actor, contactId)
@@ -137,6 +141,13 @@ export default async function ContactPage({
   const formAnswers = can(membership.role, 'contacts.read_pii')
     ? await contactFormResponses(appPool(), actor, contactId)
     : [];
+  // G4: what a "Recommend products" step would pick for this person.
+  const recStrategy: RecStrategy = (REC_STRATEGIES as readonly string[]).includes(recs ?? '')
+    ? (recs as RecStrategy)
+    : 'auto';
+  const recPreview = can(membership.role, 'contacts.read')
+    ? await previewRecommendations(appPool(), actor, contactId, recStrategy, 3)
+    : null;
   const canErase = can(membership.role, 'erasure.create');
   const erasures = canErase
     ? await listErasureRequests(appPool(), actor, { contactId: contact.id })
@@ -308,6 +319,73 @@ export default async function ContactPage({
           </section>
         ) : null}
 
+        {engagement ? (
+          <section
+            aria-labelledby="engagement-title"
+            data-testid="contact-engagement"
+            className="rounded-lg border border-border bg-surface p-4"
+          >
+            <div className="flex flex-wrap items-baseline gap-2">
+              <h2 id="engagement-title" className="flex-1 text-h3 font-semibold">
+                Best time and block risk
+              </h2>
+              {engagement.scoredAt ? (
+                <span className="text-xs text-fg-subtle">
+                  Worked out {timeAgo(engagement.scoredAt.toISOString())}
+                </span>
+              ) : null}
+            </div>
+            <dl className="mt-3 grid gap-4 text-sm sm:grid-cols-2">
+              <div>
+                <dt className="text-fg-muted">Best time to message (India time)</dt>
+                <dd className="mt-1 font-semibold">
+                  {hourLabel(engagement.bestHour ?? engagement.brandBestHour)}
+                </dd>
+                <dd className="text-xs text-fg-muted">
+                  {engagement.source === 'contact'
+                    ? `From ${engagement.events} reads, taps and replies in the last 90 days.`
+                    : 'Not enough history yet, so your store’s best hour is used.'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-fg-muted">Chance they block or opt out</dt>
+                {engagement.blockRisk ? (
+                  <>
+                    <dd className="mt-1">
+                      <span
+                        className={`rounded-full px-2 text-xs leading-5 font-medium ${RISK_BADGE[engagement.blockRisk.level]}`}
+                      >
+                        {engagement.blockRisk.label} ·{' '}
+                        {Math.round(engagement.blockRisk.score * 100)}%
+                      </span>
+                      <span className="mt-1 block text-xs text-fg-muted">
+                        {engagement.blockRisk.hint}
+                      </span>
+                    </dd>
+                    {engagement.blockRisk.factors.length ? (
+                      <dd className="mt-2">
+                        <ul className="space-y-0.5 text-xs">
+                          {engagement.blockRisk.factors.map((f) => (
+                            <li key={f.key}>
+                              <span aria-hidden>{f.weight > 0 ? '▲' : '▼'}</span>{' '}
+                              <span className="sr-only">
+                                {f.weight > 0 ? 'Raises risk:' : 'Lowers risk:'}
+                              </span>
+                              {f.label}
+                            </li>
+                          ))}
+                        </ul>
+                      </dd>
+                    ) : null}
+                  </>
+                ) : (
+                  <dd className="mt-1 text-fg-muted">Low (no marketing history yet)</dd>
+                )}
+              </div>
+            </dl>
+          </section>
+        ) : null}
+
         <section aria-labelledby="consent-title">
           <div className="flex items-center gap-3">
             <h2 id="consent-title" className="flex-1 text-h3 font-semibold">
@@ -397,6 +475,70 @@ export default async function ContactPage({
                 </li>
               ))}
             </ul>
+          </section>
+        ) : null}
+
+        {recPreview ? (
+          <section aria-labelledby="recs-title" className="space-y-3">
+            <h2 id="recs-title" className="text-h3 font-semibold">
+              Recommended products
+            </h2>
+            <form method="get" className="flex flex-wrap items-center gap-2 text-sm">
+              <label htmlFor="recs-strategy" className="text-fg-muted">
+                Pick by
+              </label>
+              <select
+                id="recs-strategy"
+                name="recs"
+                defaultValue={recStrategy}
+                className="min-h-9 rounded-md border border-border-input bg-bg px-2"
+              >
+                {REC_STRATEGIES.map((s) => (
+                  <option key={s} value={s}>
+                    {REC_STRATEGY_LABELS[s]}
+                  </option>
+                ))}
+              </select>
+              <button type="submit" className="text-primary hover:underline">
+                Show
+              </button>
+            </form>
+            {recPreview.items.length ? (
+              <ul className="grid gap-3 sm:grid-cols-3" data-testid="rec-preview">
+                {recPreview.items.map((r) => (
+                  <li key={r.id} className="rounded-lg border border-border bg-surface p-3 text-sm">
+                    {r.imageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={r.imageUrl}
+                        alt=""
+                        className="mb-2 aspect-square w-full rounded object-cover"
+                      />
+                    ) : null}
+                    <span className="block font-medium">{r.title}</span>
+                    <span className="block text-xs text-fg-muted">
+                      {r.price != null ? `₹${r.price.toLocaleString('en-IN')} · ` : ''}
+                      {r.source === 'bought_together'
+                        ? 'Often bought together'
+                        : r.source === 'browsed'
+                          ? 'Looked at recently'
+                          : r.source === 'top_in_category'
+                            ? 'Top in category'
+                            : 'Bestseller'}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-fg-muted">
+                Nothing to recommend yet (no in-stock products they have not bought).
+              </p>
+            )}
+            <p className="text-xs text-fg-muted">
+              {recPreview.pairs
+                ? `${recPreview.pairs.toLocaleString('en-IN')} bought-together pairs found in your orders.`
+                : 'Bought-together pairs are worked out every night once there are enough orders.'}
+            </p>
           </section>
         ) : null}
 
