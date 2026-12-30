@@ -4,7 +4,7 @@ import { shopifyManagedPricingOptions } from '@nudgely/core';
 import { confirmShopifyBilling } from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { credentialVault } from '@/lib/keys';
-import { requireMembership } from '@/lib/session';
+import { requireRealMembership as requireMembership } from '@/lib/session';
 import { appBaseUrl } from '@/lib/shopify';
 
 export const dynamic = 'force-dynamic';

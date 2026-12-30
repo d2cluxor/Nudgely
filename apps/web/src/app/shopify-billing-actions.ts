@@ -12,7 +12,7 @@ import {
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { credentialVault } from '@/lib/keys';
-import { requireMembership, verificationBlock } from '@/lib/session';
+import { requireRealMembership as requireMembership, verificationBlock } from '@/lib/session';
 import { appBaseUrl } from '@/lib/shopify';
 import type { FormState } from './actions';
 

@@ -3,15 +3,24 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { CheckCircle2, Circle, CircleDot } from 'lucide-react';
 import { SETUP_STEP_SHORT, SETUP_STEPS, type SetupStepKey } from '@nudgely/core';
-import { brandDetail, brandSetupProgress, listStaff, type BrandSetup } from '@nudgely/db';
+import {
+  brandDetail,
+  brandSetupProgress,
+  currentViewAs,
+  listStaff,
+  viewAsBrandHistory,
+  type BrandSetup,
+} from '@nudgely/db';
 import {
   assignBrandAction,
   leaveBrandAction,
   openBrandAction,
   openBrandSetupAction,
   setSuspendedAction,
+  startViewAsAction,
   unassignBrandAction,
 } from '@/app/staff-actions';
+import { ViewAsCard } from './view-as-card';
 import { BrandStatus, Card, PageHead, Stat, fmtDate, fmtTime, inr } from '@/components/admin-ui';
 import { ActionButton } from '@/components/forms';
 import { AssignForm, ReasonForm } from '@/components/staff-forms';
@@ -28,14 +37,28 @@ const ACTION_LABEL: Record<string, string> = {
   'brand.reactivate': 'Reactivated',
   'brand.assign': 'Sales person assigned',
   'brand.unassign': 'Sales person removed',
+  'brand.view_as_start': 'Started viewing as the brand',
+  'brand.view_as_end': 'Stopped viewing as the brand',
+  'brand.view_as_page': 'Viewed a page as the brand',
+  'brand.view_as_action': 'Used an action as the brand',
+  'brand.view_as_write': 'Changed data as the brand',
 };
 
-export default async function BrandPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function BrandPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ viewAs?: string }>;
+}) {
   const { id } = await params;
+  const { viewAs: viewAsParam } = await searchParams;
   const { user, staff } = await requireStaff();
-  const [b, setup] = await Promise.all([
+  const [b, setup, viewAsHistory, myViewAs] = await Promise.all([
     brandDetail(appPool(), user.id, id),
     brandSetupProgress(appPool(), user.id, id),
+    viewAsBrandHistory(appPool(), user.id, id),
+    currentViewAs(appPool(), user.id),
   ]);
   if (!b || !setup) notFound();
   const sales = can.assign(staff.level)
@@ -186,6 +209,17 @@ export default async function BrandPage({ params }: { params: Promise<{ id: stri
             ) : null}
           </Card>
         </div>
+
+        <ViewAsCard
+          workspaceId={b.id}
+          joined={b.joined}
+          level={staff.level}
+          allowChanges={viewAsHistory.allowChanges}
+          sessions={viewAsHistory.sessions}
+          mine={myViewAs}
+          ended={viewAsParam === 'ended'}
+          start={startViewAsAction.bind(null, b.id)}
+        />
 
         {can.openBrand(staff.level) ? (
           <Card title={b.joined ? 'You are in this brand' : 'Open this brand’s dashboard'}>

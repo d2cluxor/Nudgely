@@ -12,7 +12,7 @@ import {
 import { appPool } from '@/lib/db';
 import { helpdeskSandboxEnabled } from '@/lib/flags';
 import { credentialVault } from '@/lib/keys';
-import { requireMembership, verificationBlock } from '@/lib/session';
+import { requireRealMembership as requireMembership, verificationBlock } from '@/lib/session';
 import type { FormState } from './actions';
 
 export type HelpdeskConnectState = FormState & { webhookKey?: string; token?: string };

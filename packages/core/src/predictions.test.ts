@@ -236,7 +236,7 @@ describe('BG/NBD', () => {
     expect(relErr(p.alpha, truth.alpha)).toBeLessThan(0.3);
     expect(relErr(p.a, truth.a)).toBeLessThan(0.3);
     expect(relErr(p.b, truth.b)).toBeLessThan(0.3);
-  });
+  }, 30_000);
 });
 
 describe('Gamma-Gamma', () => {

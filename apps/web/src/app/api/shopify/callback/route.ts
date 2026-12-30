@@ -5,7 +5,7 @@ import { verifyShopifyQueryHmac } from '@nudgely/crypto';
 import { connectShopifyStore, recordShopifySetup, StoreError } from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { credentialVault } from '@/lib/keys';
-import { requireMembership } from '@/lib/session';
+import { requireRealMembership as requireMembership } from '@/lib/session';
 import {
   appBaseUrl,
   readState,

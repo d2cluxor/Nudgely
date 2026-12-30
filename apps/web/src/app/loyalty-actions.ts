@@ -3,7 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { LoyaltyError, connectNector, disconnectLoyalty } from '@nudgely/db';
 import { appPool } from '@/lib/db';
-import { requireMembership } from '@/lib/session';
+import { requireRealMembership as requireMembership } from '@/lib/session';
 import type { FormState } from './actions';
 
 export type ConnectState = FormState & { secret?: string; webhookKey?: string };

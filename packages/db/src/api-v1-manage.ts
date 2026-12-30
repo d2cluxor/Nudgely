@@ -106,8 +106,11 @@ async function auditApi(db: Queryable, p: ApiPrincipal, action: string, targetTy
 }
 /** "API key pk_live_ab12cd34", or "… via MCP" for calls through the MCP server. */
 const keyLabel = (p: ApiPrincipal) => p.label ?? (p.via === 'mcp' ? mcpActorLabel(p.prefix) : `API key ${p.prefix}`);
-// OAuth callers carry a grant id, not an API key id (approval_requested_key references api_keys).
-const keyWho = (p: ApiPrincipal): CampaignWho => ({ workspaceId: p.workspaceId, userId: null, role: null, apiKeyId: p.oauthGrantId ? null : p.apiKeyId, label: keyLabel(p) });
+// OAuth callers carry a grant id, not an API key id: it goes to approval_requested_grant (oauth_grants), never
+// approval_requested_key (api_keys).
+const keyWho = (p: ApiPrincipal): CampaignWho => ({
+  workspaceId: p.workspaceId, userId: null, role: null, apiKeyId: p.oauthGrantId ? null : p.apiKeyId, oauthGrantId: p.oauthGrantId ?? null, label: keyLabel(p),
+});
 
 function campaignError(err: unknown): never {
   if (err instanceof CampaignError) {

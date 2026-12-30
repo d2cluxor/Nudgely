@@ -183,6 +183,20 @@ export function summarise(action: string, before: Record<string, unknown> | null
       return `Credential stored for ${a.provider}`;
     case 'provider_credentials.update':
       return a.revoked_at && !b.revoked_at ? `Credential revoked for ${a.provider}` : `Credential updated for ${a.provider}`;
+    case 'support_view.started':
+      return `Nudgely support viewed your workspace (${a.mode === 'write' ? 'could make changes' : 'view only'}): ${a.reason ?? ''}${a.ticket ? ` (ticket #${a.ticket})` : ''}`;
+    case 'support_view.ended': {
+      const why: Record<string, string> = { ended: 'ended', expired: 'ran out of time', ended_by_brand: 'ended by your team', staff_removed: 'ended' };
+      return `Nudgely support session ${why[String(a.end_reason)] ?? 'ended'} (${a.page_views ?? 0} pages, ${a.writes ?? 0} changes)`;
+    }
+    case 'support_view.page':
+      return `Nudgely support opened ${a.path ?? 'a page'}`;
+    case 'support_view.action':
+      return `Nudgely support used an action on ${a.path ?? 'a page'}`;
+    case 'support_view.change':
+      return `Nudgely support changed ${String(a.table ?? 'data').replace(/_/g, ' ')} (${a.op ?? 'change'})`;
+    case 'support_access.changed':
+      return a.allow_changes ? 'Allowed Nudgely support to make changes' : 'Stopped Nudgely support making changes';
     default:
       return action.replace(/_/g, ' ').replace('.', ': ');
   }

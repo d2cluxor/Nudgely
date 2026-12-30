@@ -250,7 +250,7 @@ export async function saveCampaignAudienceOptions(
     if (c.send_time_mode === input.sendTimeMode && c.skip_block_risk === skip) return;
     await db.query(
       `update campaigns set send_time_mode = $2, skip_block_risk = $3,
-              status = 'draft', approval_requested_by = null, approval_requested_key = null, approval_requested_at = null, updated_at = now()
+              status = 'draft', approval_requested_by = null, approval_requested_key = null, approval_requested_grant = null, approval_requested_at = null, updated_at = now()
         where id = $1`,
       [campaignId, input.sendTimeMode, skip],
     );

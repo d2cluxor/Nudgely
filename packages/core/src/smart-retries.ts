@@ -257,6 +257,7 @@ export const RETRY_SKIP_LABELS: Record<string, string> = {
   missing_variable: 'A value the template needs was missing',
   already_reached: 'The customer was reached another way',
   outcome_unknown: 'Interrupted while sending (not resent to avoid a duplicate)',
+  held_out: 'The customer is in the holdout group',
 };
 export const retrySkipLabel = (r: string) => RETRY_SKIP_LABELS[r] ?? r.replace(/_/g, ' ');
 

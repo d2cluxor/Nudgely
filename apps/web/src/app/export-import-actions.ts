@@ -26,7 +26,7 @@ import { contextForAccount, metaProvider } from '@nudgely/adapters';
 import { ProviderError } from '@nudgely/core/ports';
 import { appPool } from '@/lib/db';
 import { credentialVault } from '@/lib/keys';
-import { requireMembership } from '@/lib/session';
+import { requireRealMembership as requireMembership } from '@/lib/session';
 
 async function actorFor(slug: string) {
   const { user, membership } = await requireMembership(slug);

@@ -21,6 +21,7 @@ import {
   type WorkspaceRole,
 } from '@nudgely/core';
 import type { CredentialVault } from './credentials';
+import { marketingHeldOut } from './holdouts';
 import { MAX_INBOUND_ATTEMPTS } from './shopify-sync';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
@@ -400,6 +401,8 @@ export async function queueSms(
   if (t.purpose === 'marketing' && !sender.sms_promo_header) return { ok: false, reason: 'no_promo_header' };
   const gate = await smsGate(db, input.contactId, t.purpose);
   if (gate.reason) return { ok: false, reason: gate.reason };
+  // G1: promotional SMS/RCS (journey steps and fallbacks, campaign backups) skip the holdout.
+  if (t.purpose === 'marketing' && (await marketingHeldOut(db, input.contactId, input.journeyId ?? null))) return { ok: false, reason: 'held_out' };
   const brand = await db.query<{ name: string }>(`select name from workspaces where id = $1`, [workspaceId]);
   const values: SmsValues = { brand_name: brand.rows[0]?.name.slice(0, 30) ?? null, first_name: gate.firstName, ...input.values };
   const filled = fillSms(t.body, values);

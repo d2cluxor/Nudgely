@@ -159,7 +159,6 @@ describe.skipIf(!url)('journeys against Postgres', () => {
       'review_request',
       'nps_feedback',
       'cross_sell',
-      'replenishment',
       'win_back',
       'back_in_stock',
       'price_drop',

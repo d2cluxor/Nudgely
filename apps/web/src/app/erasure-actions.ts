@@ -3,7 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { ErasureError, decideErasure, requestErasure } from '@nudgely/db';
 import { appPool } from '@/lib/db';
-import { requireMembership } from '@/lib/session';
+import { requireRealMembership as requireMembership } from '@/lib/session';
 import type { FormState } from './actions';
 
 async function actorFor(slug: string) {

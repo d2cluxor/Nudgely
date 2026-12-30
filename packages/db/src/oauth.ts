@@ -420,7 +420,7 @@ export async function revokeOAuthToken(pool: Pool, client: OAuthClient, token: s
 /**
  * An OAuth caller as an ApiPrincipal, so every API v1 / MCP function works unchanged. apiKeyId
  * carries the grant id (a uuid: audit rows and the MCP rate limit key on it); keyWho() in
- * api-v1-manage leaves approval_requested_key empty for OAuth callers.
+ * api-v1-manage stores the grant (approval_requested_grant), never approval_requested_key, for OAuth callers.
  */
 export interface OAuthPrincipal extends ApiPrincipal {
   via: 'mcp';

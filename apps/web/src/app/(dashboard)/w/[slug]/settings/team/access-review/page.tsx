@@ -9,6 +9,7 @@ import {
 } from '@/app/team-review-actions';
 import { AccessDecisionForm, CompleteReviewForm, RunButton } from '@/components/security-forms';
 import { DecisionBadge, TwoStepBadge, nowMs } from '@/components/security-ui';
+import { SupportAccessSection } from '@/components/support-access';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
@@ -229,6 +230,12 @@ export default async function TeamAccessReviewPage({
               </tbody>
             </table>
           </section>
+        ) : null}
+        {membership.role === 'owner' || membership.role === 'admin' ? (
+          <SupportAccessSection
+            slug={slug}
+            actor={{ workspaceId: membership.workspaceId, userId: user.id, role: membership.role }}
+          />
         ) : null}
       </main>
     </>

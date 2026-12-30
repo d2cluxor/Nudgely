@@ -226,6 +226,16 @@ export function describeNotification(
         tone: 'info',
       };
     }
+    case 'support_view_started': {
+      const minutes = Number(payload.minutes) || 30;
+      const write = payload.mode === 'write';
+      return {
+        title: `Nudgely support (${str(payload.staff) ?? 'staff'}) is viewing your workspace`,
+        body: `${str(payload.reason) ?? 'Support request'}${typeof payload.ticket === 'number' ? ` (ticket #${payload.ticket})` : ''}. ${write ? 'They may make changes' : 'View only'}, for up to ${minutes} minutes. You can end it in Settings.`,
+        href: '/settings/team/access-review#support-access-title',
+        tone: write ? 'warning' : 'info',
+      };
+    }
     default:
       return {
         title: type.replace(/[_.]/g, ' ').replace(/^./, (c) => c.toUpperCase()),

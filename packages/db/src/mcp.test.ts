@@ -9,6 +9,7 @@ import {
   apiRequestCampaignApproval,
   apiScheduleCampaign,
   approveCampaign,
+  campaignApproval,
   authenticateApiKey,
   changeConsentManually,
   consumeMcpRateLimit,
@@ -22,6 +23,8 @@ import {
   mcpFindContacts,
   mcpInboxRecent,
   mcpPrincipal,
+  pendingApprovals,
+  rejectCampaign,
   saveTemplate,
   scheduleCampaign,
   submitTemplate,
@@ -156,5 +159,41 @@ describe.skipIf(!url)('MCP server data (A3) against Postgres', () => {
     for (let i = 0; i < 60; i++) last = await consumeMcpRateLimit(pool, a);
     expect(last.allowed).toBe(false);
     expect((await consumeMcpRateLimit(pool, b)).allowed).toBe(true);
+  });
+
+  it('a draft sent for approval by an app signed in with OAuth shows the app and who connected it', async () => {
+    await pool.query(`update users set name = 'Meera Owner' where id = $1`, [owner.id]);
+    const grantId = (
+      await pool.query<{ id: string }>(
+        `insert into oauth_grants (workspace_id, client_ref, client_name, user_id, scopes, resource)
+         values ($1, $2, 'Claude', $3, $4, 'https://app.nudgely.test/mcp') returning id`,
+        [ws.workspaceId, randomUUID(), owner.id, ['campaigns:read', 'campaigns:write', 'segments:read', 'templates:read']],
+      )
+    ).rows[0]!.id;
+    const base = await key(ALL);
+    // What verifyOAuthAccessToken returns for this grant (apiKeyId carries the grant id).
+    const p = { ...base, apiKeyId: grantId, prefix: 'oauth', label: 'Claude via MCP', keyId: null, oauthGrantId: grantId } as ApiPrincipal;
+    const id = await draft(p, 'Signed-in MCP draft');
+    await apiRequestCampaignApproval(pool, p, 'r', id, {});
+    const row = await pool.query<{ key: string | null; grant: string | null; by: string | null }>(
+      `select approval_requested_key as key, approval_requested_grant as grant, approval_requested_by as by from campaigns where id = $1`,
+      [id],
+    );
+    expect(row.rows[0]).toEqual({ key: null, grant: grantId, by: null });
+    const label = 'Claude via MCP, connected by Meera Owner';
+    expect((await pendingApprovals(pool, O())).find((x) => x.id === id)).toMatchObject({ requestedBy: label, mine: false });
+    expect(await campaignApproval(pool, O(), id)).toMatchObject({ requestedBy: label, requestedByMe: false });
+    const note = await pool.query<{ by: string }>(
+      `select payload->>'by' as by from notifications where workspace_id = $1 and type = 'campaign_approval_requested' and payload->>'campaign_id' = $2`,
+      [ws.workspaceId, id],
+    );
+    expect(note.rows.map((n) => n.by)).toEqual([label]);
+    // A key-made request still shows the key; rejecting clears the grant.
+    await rejectCampaign(pool, O(), id, 'Change the offer');
+    expect((await pool.query(`select approval_requested_grant from campaigns where id = $1`, [id])).rows[0]).toEqual({ approval_requested_grant: null });
+    const k = await key(ALL);
+    const id2 = await draft(k, 'Key MCP draft');
+    await apiRequestCampaignApproval(pool, k, 'r', id2, {});
+    expect((await pendingApprovals(pool, O())).find((x) => x.id === id2)?.requestedBy).toBe(`API key ${k.prefix}`);
   });
 });

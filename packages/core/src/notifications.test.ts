@@ -75,4 +75,20 @@ describe('describeNotification', () => {
       tone: 'warning',
     });
   });
+
+  it('tells owners and admins that Nudgely support started viewing', () => {
+    const v = describeNotification('support_view_started', {
+      staff: 'Priya',
+      reason: 'COD confirmations stopped',
+      mode: 'read',
+      minutes: 30,
+      ticket: 1042,
+    });
+    expect(v.title).toBe('Nudgely support (Priya) is viewing your workspace');
+    expect(v.body).toBe(
+      'COD confirmations stopped (ticket #1042). View only, for up to 30 minutes. You can end it in Settings.',
+    );
+    expect(v.href).toBe('/settings/team/access-review#support-access-title');
+    expect(describeNotification('support_view_started', { mode: 'write' }).tone).toBe('warning');
+  });
 });

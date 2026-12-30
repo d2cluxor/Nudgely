@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState } from 'react';
+import { useActionState, useEffect } from 'react';
 import type { FormState } from '@/app/actions';
 
 type Action = (prev: FormState, form: FormData) => Promise<FormState>;
@@ -166,6 +166,85 @@ export function AssignForm({
           {state.error}
         </p>
       ) : null}
+    </form>
+  );
+}
+
+/** "View as brand" (migration 103): reason, optional ticket, read only or make changes, how long. */
+export function ViewAsForm({
+  action,
+  canWrite,
+  writeNote,
+}: {
+  action: Action;
+  /** Owner/developer staff and the brand allows changes. */
+  canWrite: boolean;
+  /** Why "make changes" is off, shown under the choice. */
+  writeNote: string | null;
+}) {
+  const [state, formAction, pending] = useActionState(action, {});
+  const open = state.ok ? state.values?.open : undefined;
+  useEffect(() => {
+    if (open?.startsWith('/w/')) window.location.assign(open);
+  }, [open]);
+  return (
+    <form action={formAction} className="space-y-3" data-testid="view-as-form">
+      <Alerts state={state} />
+      <label className="block text-sm font-medium">
+        Reason
+        <input
+          name="reason"
+          required
+          minLength={8}
+          maxLength={300}
+          placeholder="e.g. Brand says COD confirmations stopped yesterday"
+          defaultValue={state.values?.reason ?? ''}
+          className={inputCls}
+        />
+      </label>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="block text-sm font-medium">
+          Support ticket (optional)
+          <input
+            name="ticket"
+            inputMode="numeric"
+            placeholder="#1042"
+            maxLength={13}
+            defaultValue={state.values?.ticket ?? ''}
+            className={inputCls}
+          />
+        </label>
+        <label className="block text-sm font-medium">
+          For
+          <select name="minutes" defaultValue="30" className={inputCls}>
+            <option value="15">15 minutes</option>
+            <option value="30">30 minutes</option>
+            <option value="60">60 minutes</option>
+          </select>
+        </label>
+      </div>
+      <fieldset className="space-y-1 text-sm">
+        <legend className="font-medium">Access</legend>
+        <label className="flex items-center gap-2">
+          <input type="radio" name="mode" value="read" defaultChecked /> Read only
+        </label>
+        <label className={`flex items-center gap-2 ${canWrite ? '' : 'text-fg-subtle'}`}>
+          <input type="radio" name="mode" value="write" disabled={!canWrite} /> Make changes
+        </label>
+        {writeNote ? <p className="text-fg-muted">{writeNote}</p> : null}
+      </fieldset>
+      <p className="text-sm text-fg-muted">
+        You stay yourself: no brand user is used. The brand&apos;s owners and admins are notified,
+        and every page you open is in their audit log with your name and reason. Billing, payment
+        and API credentials, team, exports, erasure and sending are never available.
+      </p>
+      <button
+        type="submit"
+        disabled={pending}
+        className="inline-flex min-h-11 items-center rounded-md bg-primary px-4 font-medium text-primary-fg hover:bg-primary-hover disabled:opacity-60"
+      >
+        {pending ? '…' : 'View as brand'}
+      </button>
     </form>
   );
 }

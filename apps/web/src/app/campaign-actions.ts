@@ -23,7 +23,7 @@ import {
 } from '@nudgely/db';
 import type { AbMetric, DripRule, RecurrenceFreq } from '@nudgely/core/campaign-plans';
 import { appPool } from '@/lib/db';
-import { requireMembership, verificationBlock } from '@/lib/session';
+import { requireRealMembership as requireMembership, verificationBlock } from '@/lib/session';
 import { sandboxChannelEnabled } from '@/lib/flags';
 import { istLocalToIso } from '@/lib/ist';
 import type { FormState } from './actions';

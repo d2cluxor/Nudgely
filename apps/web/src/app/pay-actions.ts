@@ -13,7 +13,7 @@ import {
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { sandboxChannelEnabled } from '@/lib/flags';
-import { requireMembership, verificationBlock } from '@/lib/session';
+import { requireRealMembership as requireMembership, verificationBlock } from '@/lib/session';
 import type { FormState } from './actions';
 
 async function actorFor(slug: string) {

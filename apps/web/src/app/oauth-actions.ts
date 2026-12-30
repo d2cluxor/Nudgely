@@ -5,7 +5,7 @@ import { OAuthError, revokeOAuthGrant } from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { oauthEndpoints } from '@/lib/oauth';
 import { approveConsent, consentKey, denyConsent } from '@/lib/oauth-consent';
-import { getSession, requireMembership } from '@/lib/session';
+import { getSession, requireRealMembership as requireMembership } from '@/lib/session';
 
 /**
  * Allow or Cancel on /oauth/authorize, and Disconnect in Settings → Developer → Connected apps.

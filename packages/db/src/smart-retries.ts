@@ -38,6 +38,7 @@ import {
   senderHeaders,
   type EmailSendRequest,
 } from './email';
+import { accountHeldOutSql, marketingHeldOut } from './holdouts';
 import { queueSms } from './sms';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
@@ -395,13 +396,14 @@ export interface ResendCounts {
 
 async function resendCandidates(db: Queryable, campaignId: string): Promise<{ counts: ResendCounts; contactIds: string[] }> {
   // Each contact's best outcome in this campaign (any run, automatic resends included).
-  const r = await db.query<{ contact_id: string; status: string; error_code: string | null; error_message: string | null; skip_reason: string | null; backup: boolean }>(
+  const r = await db.query<{ contact_id: string; status: string; error_code: string | null; error_message: string | null; skip_reason: string | null; backup: boolean; held_out: boolean }>(
     `with last as (
        select distinct on (m.contact_id) m.contact_id, m.status::text as status, m.error_code, m.error_message, m.skip_reason
          from messages m join contacts c on c.id = m.contact_id and c.deleted_at is null and c.pseudonymised_at is null
         where m.campaign_id = $1 and m.channel = 'whatsapp' and m.contact_id is not null
         order by m.contact_id, (m.status in ('sent', 'delivered', 'read')) desc, (m.status in ('queued', 'sending')) desc, m.created_at desc)
-     select l.*, exists (select 1 from campaign_fallbacks f where f.campaign_id = $1 and f.contact_id = l.contact_id and f.status in ('queued', 'sent')) as backup
+     select l.*, exists (select 1 from campaign_fallbacks f where f.campaign_id = $1 and f.contact_id = l.contact_id and f.status in ('queued', 'sent')) as backup,
+            ${accountHeldOutSql('l.contact_id')} as held_out
        from last l where l.status in ('failed', 'skipped')`,
     [campaignId],
   );
@@ -409,6 +411,13 @@ async function resendCandidates(db: Queryable, campaignId: string): Promise<{ co
   const exc = new Map<string, { code: string; label: string; cls: FailureClass; n: number }>();
   const contactIds: string[] = [];
   for (const x of r.rows) {
+    // G1: someone in the account holdout now is left out of the resend (whatever the first outcome).
+    if (x.held_out && !x.backup) {
+      const e = exc.get('held_out') ?? { code: 'held_out', label: skipInfo('held_out').label, cls: failureClass('held_out'), n: 0 };
+      e.n++;
+      exc.set('held_out', e);
+      continue;
+    }
     const code = x.status === 'failed' ? (LIMIT_CODES.includes(x.error_message ?? '') ? x.error_message! : (x.error_code ?? 'unknown')) : (x.skip_reason ?? 'other');
     const cls = x.status === 'failed' ? failureClass(x.error_code, x.error_message) : failureClass(x.skip_reason);
     const label = x.backup ? 'Reached by the SMS or email backup' : x.status === 'failed' ? failureInfo(code).label : skipInfo(code).label;
@@ -594,11 +603,11 @@ export async function sendDueRetries(
       );
     const r = await db.query<{
       id: string; deadline: Date | null; contact_id: string | null; campaign_id: string | null; orig_id: string; orig_template_id: string | null; orig_sent_at: Date;
-      retry_message_id: string | null; campaign_status: string | null; quiet_hours_override: boolean; link_url: string | null; campaign_name: string | null;
+      orig_journey_id: string | null; retry_message_id: string | null; campaign_status: string | null; quiet_hours_override: boolean; link_url: string | null; campaign_name: string | null;
       account_id: string | null; account_status: string | null; provider: string | null; reached: boolean;
     }>(
       `select r.id, r.deadline, r.contact_id, r.campaign_id, m.id as orig_id, m.template_id as orig_template_id, coalesce(m.sent_at, m.created_at) as orig_sent_at,
-              r.retry_message_id, c.status as campaign_status, coalesce(c.quiet_hours_override, false) as quiet_hours_override, c.link_url, c.name as campaign_name,
+              m.journey_id as orig_journey_id, r.retry_message_id, c.status as campaign_status, coalesce(c.quiet_hours_override, false) as quiet_hours_override, c.link_url, c.name as campaign_name,
               c.channel_account_id as account_id, a.status::text as account_status, a.provider,
               exists (select 1 from messages x where x.campaign_id = r.campaign_id and x.contact_id = r.contact_id and x.channel = 'whatsapp'
                         and x.status in ('sent', 'delivered', 'read') and x.created_at > m.created_at
@@ -663,6 +672,11 @@ export async function sendDueRetries(
       const gate = await whatsappMarketingGate(db, x.contact_id, pol);
       if (gate.reason) {
         await skip(x.id, gate.reason);
+        continue;
+      }
+      // G1: the resend is marketing, so the account holdout (and the journey's) applies like the original.
+      if (await marketingHeldOut(db, x.contact_id, x.orig_journey_id)) {
+        await skip(x.id, 'held_out');
         continue;
       }
       // The resend is a new message of the campaign (outside any run), claimed for sending now.
@@ -858,6 +872,12 @@ export async function processCampaignFallbacks(
     const out: Array<{ fallbackId: string; req: EmailSendRequest }> = [];
     for (const f of pending.rows) {
       const reasons: string[] = [];
+      // G1: the backup is marketing too; someone in the account holdout gets nothing.
+      if (await marketingHeldOut(db, f.contact_id)) {
+        await db.query(`update campaign_fallbacks set status = 'skipped', skip_reason = 'held_out' where id = $1`, [f.id]);
+        res.skipped++;
+        continue;
+      }
       if (f.sms_template_id) {
         const q = await queueSms(db, workspaceId, { contactId: f.contact_id, templateId: f.sms_template_id, values: {}, key: `cfb:${f.id}` });
         if (q.ok) {
@@ -994,6 +1014,7 @@ interface FailedRow {
   template_id: string | null;
   template_version_id: string | null;
   campaign_id: string | null;
+  journey_id: string | null;
   status: string;
   error_code: string | null;
   error_message: string | null;
@@ -1003,7 +1024,7 @@ interface FailedRow {
 }
 
 const FAILED_COLS = `m.id, m.created_at, m.contact_id, m.channel_account_id, m.to_address, m.purpose::text as purpose, m.template_id, m.template_version_id,
-  m.campaign_id, m.status::text as status, m.error_code, m.error_message, m.rendered, m.pricing_category,
+  m.campaign_id, m.journey_id, m.status::text as status, m.error_code, m.error_message, m.rendered, m.pricing_category,
   exists (select 1 from message_retries r where r.original_message_id = m.id) as retried`;
 
 function messageKind(m: FailedRow): 'session' | 'template' | 'other' {
@@ -1086,6 +1107,9 @@ export async function retryInboxMessage(pool: Pool, actor: Actor, messageId: str
       if (!x.account_ok) throw new SmartRetryError('not_allowed', 'The WhatsApp number it was sent from is not connected.');
       if (x.suppressed) throw new SmartRetryError('not_allowed', 'The customer opted out.');
       if (category === 'marketing' && x.marketing !== 'granted') throw new SmartRetryError('not_allowed', 'The customer has no marketing consent now.');
+      // G1: a marketing template is held back from someone in the holdout (the journey's too).
+      if (category === 'marketing' && (await marketingHeldOut(db, m.contact_id, m.journey_id)))
+        throw new SmartRetryError('not_allowed', 'The customer is in the holdout group, so marketing is not sent to them.');
       if (category !== 'marketing' && x.transactional === 'withdrawn') throw new SmartRetryError('not_allowed', 'They opted out of all WhatsApp messages.');
       to = x.phone;
     }

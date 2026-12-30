@@ -102,3 +102,4 @@ export * from './recommendations';
 export * from './commerce-values';
 export * from './reviews';
 export * from './subscriptions';
+export * from './view-as';

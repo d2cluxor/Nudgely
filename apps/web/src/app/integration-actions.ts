@@ -3,7 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { IntegrationError, connectIntegration, disconnectIntegration } from '@nudgely/db';
 import { appPool } from '@/lib/db';
-import { requireMembership } from '@/lib/session';
+import { requireRealMembership as requireMembership } from '@/lib/session';
 import type { FormState } from './actions';
 
 export type IntegrationConnectState = FormState & { webhookKey?: string; token?: string | null };

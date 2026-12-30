@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { ApiKeyError, createApiKey, revokeApiKey } from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { apiKeyPepper } from '@/lib/keys';
-import { requireMembership } from '@/lib/session';
+import { requireRealMembership as requireMembership } from '@/lib/session';
 
 async function actorFor(slug: string) {
   const { user, membership } = await requireMembership(slug);

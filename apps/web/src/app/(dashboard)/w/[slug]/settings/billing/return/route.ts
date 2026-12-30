@@ -3,7 +3,7 @@ import { settlePayment } from '@nudgely/db';
 import { platformBilling } from '@/lib/billing';
 import { appPool } from '@/lib/db';
 import { appBaseUrl } from '@/lib/shopify';
-import { requireMembership } from '@/lib/session';
+import { requireRealMembership as requireMembership } from '@/lib/session';
 
 export const dynamic = 'force-dynamic';
 

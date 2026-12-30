@@ -38,6 +38,7 @@ import { approvedTemplate } from './campaigns';
 import { windowFor } from './conversations';
 import type { CredentialVault } from './credentials';
 import { assignDiscountCode } from './discount-pools';
+import { marketingHeldOut } from './holdouts';
 import { autoAssignConversation } from './team-inbox';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
@@ -384,6 +385,8 @@ async function askOne(db: Queryable, workspaceId: string, s: ReviewSettings, o: 
   } else {
     const t = await approvedTemplate(db, s.templateId);
     if (t?.approved?.category === 'marketing' && !(await marketingOk(db, o.contact_id))) reason = 'no_marketing_consent';
+    // G1: a review ask on a marketing template is marketing, so the account holdout applies.
+    else if (t?.approved?.category === 'marketing' && (await marketingHeldOut(db, o.contact_id))) reason = 'held_out';
     else {
       const q = await queueTemplateMessage(db, workspaceId, {
         templateId: s.templateId, channelAccountId: accountId, contactId: o.contact_id, to, key: `review:${reqId}`, purpose: 'transactional',

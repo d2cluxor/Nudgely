@@ -99,7 +99,12 @@ const sys = (workspaceId: string) => ({ workspaceId, actorType: 'system' as cons
 const isUuid = (v: unknown): v is string =>
   typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 
-/** Playbooks this release can install (both run on WhatsApp with the test store). */
+/**
+ * Playbooks this release can install (both run on WhatsApp with the test store).
+ * 'replenishment' (30 days after shipping, any product) was merged into 'product_reorder' (per-product
+ * intervals, one-tap reorder cart): migration 102 moves installed journeys over (they keep running
+ * and are offered the update) and gives those workspaces a 30-day default interval.
+ */
 export const INSTALLABLE_PLAYBOOKS = [
   'abandoned_cart_3_step',
   'browse_abandonment',
@@ -115,7 +120,6 @@ export const INSTALLABLE_PLAYBOOKS = [
   'review_request',
   'nps_feedback',
   'cross_sell',
-  'replenishment',
   'win_back',
   'back_in_stock',
   'price_drop',

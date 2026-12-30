@@ -2,6 +2,8 @@ import Link from 'next/link';
 import { Suspense } from 'react';
 import { can } from '@nudgely/core';
 import { resendVerificationAction } from '@/app/actions';
+import { endViewAsAction } from '@/app/staff-actions';
+import { ViewAsBanner } from '@/components/view-as-banner';
 import { CallBar } from '@/components/call-bar';
 import { MobileNav } from '@/components/mobile-nav';
 import { ServiceWorkerRegister } from '@/components/pwa';
@@ -24,7 +26,7 @@ export default async function WorkspaceLayout({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const { user, membership } = await requireMembership(slug);
+  const { user, membership, viewAs } = await requireMembership(slug);
   const daysLeft = trialDaysLeft(membership.trialEndsAt);
   const [staff, standing, agency, whatsNew] = await Promise.all([
     staffMe(appPool(), user.id),
@@ -47,7 +49,14 @@ export default async function WorkspaceLayout({
         whatsNewUnread={whatsNew.unread}
       />
       <div className="flex min-w-0 flex-1 flex-col">
-        {staff ? (
+        {viewAs ? (
+          <ViewAsBanner
+            brand={viewAs.brandName}
+            mode={viewAs.mode}
+            expiresAt={viewAs.expiresAt}
+            end={endViewAsAction.bind(null, membership.workspaceId)}
+          />
+        ) : staff ? (
           <div
             data-testid="staff-banner"
             className="border-b border-slate-800 bg-slate-900 px-4 py-1.5 text-center text-sm text-slate-100 lg:px-6"

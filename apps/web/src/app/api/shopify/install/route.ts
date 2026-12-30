@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { can, normalizeShopDomain, SHOPIFY_SCOPES, shopifyInstallUrl } from '@nudgely/core';
-import { requireMembership } from '@/lib/session';
+import { requireRealMembership as requireMembership } from '@/lib/session';
 import {
   appBaseUrl,
   newState,

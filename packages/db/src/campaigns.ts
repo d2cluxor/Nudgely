@@ -335,7 +335,7 @@ export async function updateCampaign(pool: Pool, actor: Actor, id: string, input
               kind = $10, recurrence_rule = $11, recur_once_per_contact = $12,
               variant_template_id = (select id from templates where id = $13 and channel = 'whatsapp'),
               ab_test_percent = $14, ab_metric = $15, ab_wait_hours = $16, drip_steps = $17,
-              status = 'draft', approval_requested_by = null, approval_requested_key = null, approval_requested_at = null,
+              status = 'draft', approval_requested_by = null, approval_requested_key = null, approval_requested_grant = null, approval_requested_at = null,
               updated_at = now()
         where id = $1`,
       [
@@ -771,8 +771,27 @@ export interface CampaignWho {
   userId: string | null;
   role: WorkspaceRole | null;
   apiKeyId?: string | null;
+  /** An MCP app signed in with OAuth (oauth_grants.id): stored as who asked for approval. */
+  oauthGrantId?: string | null;
   /** Shown in the audit log for a key, e.g. "API key pk_live_ab12cd34". */
   label?: string | null;
+}
+
+/**
+ * Who asked for approval, in plain words: the member, "<App> via MCP, connected by <person>" for
+ * an app signed in with OAuth, or "API key pk_…". Columns: by_user, by_key, grant_app, grant_person.
+ */
+const REQUESTER_COLS = `coalesce(u.name, u.email::text) as by_user, k.key_prefix as by_key, og.client_name as grant_app,
+  coalesce(gu.name, gu.email::text) as grant_person`;
+const REQUESTER_JOINS = `left join users u on u.id = c.approval_requested_by
+  left join api_keys k on k.id = c.approval_requested_key
+  left join oauth_grants og on og.id = c.approval_requested_grant
+  left join users gu on gu.id = og.user_id`;
+type RequesterRow = { by_user: string | null; by_key: string | null; grant_app: string | null; grant_person: string | null };
+export function requesterLabel(x: RequesterRow): string | null {
+  if (x.by_user) return x.by_user;
+  if (x.grant_app) return `${x.grant_app} via MCP${x.grant_person ? `, connected by ${x.grant_person}` : ''}`;
+  return x.by_key ? `API key ${x.by_key}` : null;
 }
 const whoOf = (a: Actor): CampaignWho => ({ workspaceId: a.workspaceId, userId: a.userId, role: a.role });
 const isApprover = (role: WorkspaceRole | null) => role === 'owner' || role === 'admin';
@@ -855,9 +874,12 @@ export async function scheduleCampaignIn(
     // Keep the requested time (null = now); it is worked out again when approved.
     await db.query(
       `update campaigns set status = 'pending_approval', channel_account_id = $2, estimated_audience = $3, estimated_cost = $4,
-              confirmed_audience = $5, approval_requested_by = $6, approval_requested_key = $7, approval_requested_at = now(),
+              confirmed_audience = $5, approval_requested_by = $6, approval_requested_key = $7, approval_requested_grant = $8, approval_requested_at = now(),
               status_reason = null, updated_at = now() where id = $1`,
-      [id, review.account!.id, review.sendable, review.estimatedCost, review.largeSend && confirmed ? review.sendable : null, who.userId, who.userId ? null : (who.apiKeyId ?? null)],
+      [
+        id, review.account!.id, review.sendable, review.estimatedCost, review.largeSend && confirmed ? review.sendable : null, who.userId,
+        who.userId || who.oauthGrantId ? null : (who.apiKeyId ?? null), who.userId ? null : (who.oauthGrantId ?? null),
+      ],
     );
     await auditWho(db, who, 'campaign.approval_requested', id, {
       name: c.name,
@@ -865,7 +887,14 @@ export async function scheduleCampaignIn(
       send_at: requestedAt ? requestedAt.toISOString() : 'now',
       ...(forced ? { human_approval_required: true } : {}),
     });
-    const by = who.userId ? (await db.query<{ e: string | null }>(`select coalesce(name, email::text) as e from users where id = $1`, [who.userId])).rows[0]?.e : who.label;
+    const by = who.userId
+      ? (await db.query<{ e: string | null }>(`select coalesce(name, email::text) as e from users where id = $1`, [who.userId])).rows[0]?.e
+      : who.oauthGrantId
+        ? requesterLabel(
+            (await db.query<RequesterRow>(`select ${REQUESTER_COLS} from campaigns c ${REQUESTER_JOINS} where c.id = $1`, [id])).rows[0] ??
+              { by_user: null, by_key: null, grant_app: null, grant_person: null },
+          ) ?? who.label
+        : who.label;
     await db.query(
       `insert into notifications (workspace_id, user_id, type, payload)
        select workspace_id, user_id, 'campaign_approval_requested', $2 from workspace_members
@@ -878,7 +907,7 @@ export async function scheduleCampaignIn(
   await db.query(
     `update campaigns set status = 'scheduled', scheduled_at = $2, channel_account_id = $3, estimated_audience = $4,
             estimated_cost = $5, confirmed_audience = $6, status_reason = null,
-            approval_requested_by = null, approval_requested_key = null, approval_requested_at = null, updated_at = now() where id = $1`,
+            approval_requested_by = null, approval_requested_key = null, approval_requested_grant = null, approval_requested_at = null, updated_at = now() where id = $1`,
     [id, scheduledAt, review.account!.id, review.sendable, review.estimatedCost, review.largeSend ? review.sendable : null],
   );
   await auditWho(db, who, 'campaign.scheduled', id, {
@@ -973,16 +1002,16 @@ export async function saveApprovalSettings(pool: Pool, actor: Actor, input: Appr
 export async function pendingApprovals(pool: Pool, actor: Actor): Promise<Array<{ id: string; name: string; requestedBy: string | null; requestedAt: Date; recipients: number | null; mine: boolean }>> {
   assertCan(actor.role, 'campaigns.read');
   return withWorkspace(pool, ctx(actor), async (db) => {
-    const r = await db.query<{ id: string; name: string; by_user: string | null; by_key: string | null; at: Date; n: number | null; by_id: string | null }>(
-      `select c.id, c.name, coalesce(u.name, u.email::text) as by_user, k.key_prefix as by_key, c.approval_requested_at as at,
+    const r = await db.query<RequesterRow & { id: string; name: string; at: Date; n: number | null; by_id: string | null }>(
+      `select c.id, c.name, ${REQUESTER_COLS}, c.approval_requested_at as at,
               c.estimated_audience as n, c.approval_requested_by as by_id
-         from campaigns c left join users u on u.id = c.approval_requested_by left join api_keys k on k.id = c.approval_requested_key
+         from campaigns c ${REQUESTER_JOINS}
         where c.status = 'pending_approval' order by c.approval_requested_at limit 100`,
     );
     return r.rows.map((x) => ({
       id: x.id,
       name: x.name,
-      requestedBy: x.by_user ?? (x.by_key ? `API key ${x.by_key}` : null),
+      requestedBy: requesterLabel(x),
       requestedAt: x.at,
       recipients: x.n,
       mine: x.by_id === actor.userId,
@@ -1009,7 +1038,7 @@ export async function rejectCampaign(pool: Pool, actor: Actor, id: string, note:
     if (c.status !== 'pending_approval') throw new CampaignError('locked', 'This campaign is not waiting for approval.');
     if (!isApprover(actor.role)) throw new CampaignError('forbidden', 'Only an owner or admin can approve or reject campaigns.');
     await db.query(
-      `update campaigns set status = 'draft', status_reason = $2, approval_requested_by = null, approval_requested_key = null,
+      `update campaigns set status = 'draft', status_reason = $2, approval_requested_by = null, approval_requested_key = null, approval_requested_grant = null,
               approval_requested_at = null, updated_at = now() where id = $1`,
       [id, `Not approved: ${clean}`],
     );
@@ -1031,11 +1060,9 @@ export async function campaignApproval(pool: Pool, actor: Actor, id: string): Pr
   assertCan(actor.role, 'campaigns.read');
   if (!isUuid(id)) return null;
   return withWorkspace(pool, ctx(actor), async (db) => {
-    const r = await db.query<{ by_user: string | null; by_label: string | null; at: Date; approval_requested_by: string | null }>(
-      `select coalesce(u.name, u.email::text) as by_user, k.key_prefix as by_label, c.approval_requested_at as at, c.approval_requested_by
-         from campaigns c
-         left join users u on u.id = c.approval_requested_by
-         left join api_keys k on k.id = c.approval_requested_key
+    const r = await db.query<RequesterRow & { at: Date; approval_requested_by: string | null }>(
+      `select ${REQUESTER_COLS}, c.approval_requested_at as at, c.approval_requested_by
+         from campaigns c ${REQUESTER_JOINS}
         where c.id = $1 and c.status = 'pending_approval'`,
       [id],
     );
@@ -1048,7 +1075,7 @@ export async function campaignApproval(pool: Pool, actor: Actor, id: string): Pr
       canDecide = false;
     }
     return {
-      requestedBy: x.by_user ?? (x.by_label ? `API key ${x.by_label}` : null),
+      requestedBy: requesterLabel(x),
       requestedAt: x.at,
       requestedByMe: x.approval_requested_by === actor.userId,
       canDecide,
@@ -1088,7 +1115,7 @@ export async function changeCampaignStateIn(db: Queryable, who: CampaignWho, id:
     throw new CampaignError('locked', `A ${STATUS_WORDS[c.status] ?? c.status} campaign cannot be ${PAST[action].replace('approval_withdrawn', 'withdrawn')}.`);
   await db.query(
     `update campaigns set status = $2, status_reason = null, approval_requested_by = null, approval_requested_key = null,
-            approval_requested_at = null, updated_at = now() where id = $1`,
+            approval_requested_grant = null, approval_requested_at = null, updated_at = now() where id = $1`,
     [id, t.to],
   );
   let cancelled = 0;

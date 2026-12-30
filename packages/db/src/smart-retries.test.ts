@@ -17,15 +17,18 @@ import {
   createSegment,
   createTemplate,
   createWorkspace,
+  emailGate,
   getRetrySettings,
   inboxRetryStates,
   planMarketingLimitRetries,
   processCampaignFallbacks,
+  queueSms,
   recordMessageStatus,
   resendToFailedCounts,
   retryInboxMessage,
   saveCampaignRetrySettings,
   saveEmailTemplate,
+  saveHoldout,
   saveRetrySettings,
   saveSmsTemplate,
   saveTemplate,
@@ -36,6 +39,7 @@ import {
   submitTemplate,
   updateCampaign,
   upsertContact,
+  withWorkspace,
   workspacesWithSmartRetryWork,
   type EmailSendRequest,
   type Membership,
@@ -420,5 +424,80 @@ describe.skipIf(!url)('smart retries against Postgres', () => {
     const r = await pool.query(`select status, skip_reason from message_retries where campaign_id = $1`, [id]);
     expect(r.rows).toEqual([{ status: 'skipped', skip_reason: 'off' }]);
     await changeCampaignState(pool, as(), id, 'cancel').catch(() => undefined);
+  });
+
+  it('G1: automatic resends, backups, resend to failed and promotional SMS leave out the holdout', async () => {
+    const smsTpl = (await pool.query<{ id: string }>(`select id from sms_templates where workspace_id = $1 and name = 'Diwali SMS'`, [ws.workspaceId])).rows[0]!.id;
+    const add = async (k: string, phone: string) => {
+      c[k] = (await upsertContact(pool, hasher, as(), { firstName: k, phone, email: `${k}@example.com`, tags: ['g1'], source: 'manual' })).contactId;
+      for (const channel of ['whatsapp', 'sms', 'email'] as const)
+        await changeConsentManually(pool, as(), c[k]!, { channel, purpose: 'marketing', action: 'grant', note: 'Signed up in store' });
+    };
+    await add('held', '9876543220');
+    await add('heldbad', '9811110000'); // not on WhatsApp: gets the SMS backup unless held out
+    await add('free', '9876543221');
+    const seg = (await createSegment(pool, as(), { name: 'G1', kind: 'dynamic', definition: { match: 'all', rules: [{ field: 'tag', op: 'has', value: 'g1' }] } })).id;
+    const id = await sendCampaign('Holdout resend', seg);
+    await saveCampaignRetrySettings(pool, as(), id, { autoRetryHours: 24, offerEndsAt: null, fallbackSmsTemplateId: smsTpl });
+    await go(id); // no holdout yet: all three were tried
+    const held = await msgOf(id, c.held!);
+    const free = await msgOf(id, c.free!);
+    await limitFail(held.id);
+    await limitFail(free.id);
+    await planMarketingLimitRetries(pool, ws.workspaceId);
+
+    // The brand turns on the account holdout; two of them land in it.
+    const h = await saveHoldout(pool, as(), { scope: 'account', enabled: true, percent: 0 });
+    await pool.query(
+      `insert into holdout_assignments (workspace_id, holdout_id, contact_id, held_out, bucket, percent)
+       select $1, $2, x, true, 0, 0 from unnest($3::uuid[]) x
+       on conflict (workspace_id, holdout_id, contact_id) do update set held_out = true`,
+      [ws.workspaceId, h.id, [c.held, c.heldbad]],
+    );
+
+    // Resend to failed counts them as left out.
+    const counts = await resendToFailedCounts(pool, as(), id);
+    expect(counts.excluded.find((x) => x.code === 'held_out')?.n).toBe(2); // held (limit) and heldbad (not on WhatsApp)
+    expect(counts.included.reduce((n, x) => n + x.n, 0)).toBe(1); // only "free"
+
+    // The automatic resend: held out → skipped; the other one goes.
+    await pool.query(`update message_retries set due_at = now() - interval '1 minute' where campaign_id = $1`, [id]);
+    sent.length = 0;
+    await sendDueRetries(pool, ws.workspaceId, fakeSend);
+    expect(sent.map((x) => x.to)).toEqual(['+919876543221']);
+    const rs = await pool.query<{ status: string; skip_reason: string | null }>(`select status, skip_reason from message_retries where original_message_id = $1`, [held.id]);
+    expect(rs.rows[0]).toEqual({ status: 'skipped', skip_reason: 'held_out' });
+
+    // The SMS backup for the failed WhatsApp message is held out too.
+    await processCampaignFallbacks(pool, ws.workspaceId, null);
+    const fb = await pool.query<{ status: string; skip_reason: string | null }>(`select status, skip_reason from campaign_fallbacks where campaign_id = $1 and contact_id = $2`, [
+      id, c.heldbad,
+    ]);
+    expect(fb.rows[0]).toEqual({ status: 'skipped', skip_reason: 'held_out' });
+    expect((await campaignRetryStats(pool, as(), id))!.resend.skipped).toMatchObject({ held_out: 1 });
+
+    // Promotional SMS anywhere (journey steps and their fallbacks) skip the holdout; others not.
+    const promo = await withWorkspace(pool, { workspaceId: ws.workspaceId, actorType: 'system' }, (db) =>
+      queueSms(db, ws.workspaceId, { contactId: c.held!, templateId: smsTpl, values: {}, key: `g1:${run}` }),
+    );
+    expect(promo).toEqual({ ok: false, reason: 'held_out' });
+    const toFree = await withWorkspace(pool, { workspaceId: ws.workspaceId, actorType: 'system' }, (db) =>
+      queueSms(db, ws.workspaceId, { contactId: c.free!, templateId: smsTpl, values: {}, key: `g1f:${run}` }),
+    );
+    expect(toFree.ok).toBe(true);
+
+    // An inbox retry of a failed marketing template is refused for someone held out.
+    const failed = (
+      await pool.query<{ id: string }>(
+        `insert into messages (workspace_id, channel, channel_account_id, contact_id, to_address, purpose, template_id, idempotency_key, status, rendered, error_code, failed_at)
+         values ($1, 'whatsapp', $2, $3, '+919876543220', 'marketing', $4, $5, 'failed', $6, 'provider_unavailable', now()) returning id`,
+        [ws.workspaceId, accountId, c.held, templateId, `g1:inbox:${run}`, { kind: 'template', category: 'marketing', text: 'Diwali sale' }],
+      )
+    ).rows[0]!.id;
+    await expect(retryInboxMessage(pool, as(), failed)).rejects.toMatchObject({ code: 'not_allowed', message: expect.stringContaining('holdout') });
+    // Marketing email (campaign sends, backups, journeys) checks it at send time as well.
+    const eg = await withWorkspace(pool, { workspaceId: ws.workspaceId, actorType: 'system' }, (db) => emailGate(db, c.held!, 'marketing'));
+    expect(eg.reason).toBe('held_out');
+    await saveHoldout(pool, as(), { scope: 'account', enabled: false, percent: 0 });
   });
 });

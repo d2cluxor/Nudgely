@@ -30,6 +30,7 @@ import {
   type WorkspaceRole,
 } from '@nudgely/core';
 import type { EmailProvider, NormalizedEvent } from '@nudgely/core/ports';
+import { accountHeldOutSql } from './holdouts';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -604,8 +605,8 @@ export async function emailGate(
   purpose: EmailPurpose,
   opts: { cap?: number; weeklyCap?: number; excludeMessageId?: string } = {},
 ): Promise<{ reason: string | null; email: string | null; firstName: string | null }> {
-  const r = await db.query<{ email: string | null; first_name: string | null; live: boolean; suppressed: boolean; marketing: string | null; transactional: string | null; pending_unsub: boolean; day: number; week: number }>(
-    `select c.email::text as email, c.first_name,
+  const r = await db.query<{ email: string | null; first_name: string | null; live: boolean; suppressed: boolean; marketing: string | null; transactional: string | null; pending_unsub: boolean; day: number; week: number; held_out: boolean }>(
+    `select c.email::text as email, c.first_name, ${accountHeldOutSql('c.id')} as held_out,
             (c.deleted_at is null and c.pseudonymised_at is null) as live,
             exists (select 1 from contact_identities i join suppression_list s on s.address_hmac = i.value_hmac and s.channel = 'email'
                       and (s.expires_at is null or s.expires_at > now())
@@ -626,6 +627,8 @@ export async function emailGate(
   if (c.suppressed) return out('suppressed');
   if (purpose === 'marketing') {
     if (c.marketing !== 'granted' || c.pending_unsub) return out('no_consent');
+    // G1: the account holdout applies to every marketing email (campaign send, backups, journeys).
+    if (c.held_out) return out('held_out');
     if ((opts.cap && c.day >= opts.cap) || (opts.weeklyCap && c.week >= opts.weeklyCap)) return out('frequency_cap');
   } else if (c.transactional === 'withdrawn' || !(c.transactional === 'granted' || c.marketing === 'granted')) {
     return out('no_consent');

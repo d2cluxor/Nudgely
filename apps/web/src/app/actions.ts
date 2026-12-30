@@ -19,7 +19,7 @@ import { inviteEmail } from '@/lib/emails';
 import { getAuth } from '@/lib/auth';
 import { mailer } from '@/lib/mailer';
 import { applyReferral } from '@/lib/referral';
-import { requireMembership, requireUser } from '@/lib/session';
+import { requireRealMembership as requireMembership, requireUser } from '@/lib/session';
 
 export type FormState = {
   error?: string;

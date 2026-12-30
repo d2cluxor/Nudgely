@@ -6,7 +6,7 @@ import { formatPairCode, pairLink } from '@nudgely/core';
 import { createMobilePairing, revokeMobileSession } from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { apiKeyPepper } from '@/lib/keys';
-import { requireMembership } from '@/lib/session';
+import { requireRealMembership as requireMembership } from '@/lib/session';
 
 // Settings → Phone app (BUILD-PLAN C10). Linking a phone is per user, so any member may do it;
 // the brand slug only proves the caller is signed in and a member somewhere.

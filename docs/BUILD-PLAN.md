@@ -1,7 +1,7 @@
 # Nudgely: what is left to build
 
-Written on 2026-12-21. It lists everything still missing for a P1 launch (doc 16) and the order it
-will be built in. Each step ships as its own commit, with tests, on the development branch.
+Written on 2026-12-21, updated 2026-12-30. Every planned code step below is built. What is left is
+real-account testing, the owner's account set-up and the open decisions (see the end of this file). Each step ships as its own commit, with tests, on the development branch.
 
 ## Where things stand
 
@@ -142,31 +142,31 @@ place.
 Steps marked **needs an account** can be fully coded and tested against recorded API responses
 here. They only go live once the account's keys are added in settings.
 
-| #   | Step                                  | What it delivers                                                                                                                                                                                                         | Needs an account           |
-| --- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------- |
-| 1   | ✅ **Local setup and deploy kit**     | `pnpm setup:local` (one command, works on Windows: database, tables, logins, settings files); `pnpm db:migrate`; worker reads its settings file; VPS deploy guide (Ubuntu, Nginx, SSL, PM2, backups)                     | No                         |
-| 2   | ✅ **Real WhatsApp (Meta Cloud API)** | Send adapter, delivery-status and reply webhooks on ingress with signature check, connect a number with a token (Embedded Signup when Meta approves the app), template submit and status sync, quality and tier tracking | Meta app + WhatsApp number |
-| 3   | ✅ **Shopify app**                    | OAuth install, webhook registration, 365-day backfill, 15-minute reconciliation, privacy webhooks, uninstall, order tagging and marking COD orders paid                                                                  | Shopify Partner app        |
-| 4   | ✅ **Shopify web pixel**              | Product views and add-to-cart from the live store for browse abandonment                                                                                                                                                 | Shopify Partner app        |
-| 5   | ✅ **Payment links (Razorpay)**       | Real COD-to-prepaid links, payment webhook, refunds left to the merchant                                                                                                                                                 | Razorpay account           |
-| 6   | **Email channel**                     | Resend adapter for system and marketing email, domain verification (SPF, DKIM, DMARC), email templates, unsubscribe link, bounces and complaints to suppression, email steps in journeys and campaigns                   | Resend account + domain    |
-| 7   | **Public REST API**                   | API keys with scopes (already in crypto and core), rate limits, contacts, events, orders and messages endpoints, OpenAPI docs page                                                                                       | No                         |
-| 8   | **Billing and wallet**                | Plans and trial limits, Razorpay subscriptions, Shopify Billing, wallet ledger and holds, message charges, GST invoices, dunning, pricing page                                                                           | Razorpay; Shopify Partner  |
-| 9   | ✅ **Visual journey editor**          | Canvas to view and edit journeys (React Flow), validation on the canvas, publish as a new version                                                                                                                        | No                         |
-| 10  | **Onboarding wizard**                 | First-run steps: store, WhatsApp number, first playbook                                                                                                                                                                  | No                         |
-| 11  | 🟡 **Admin console**                  | Staff login, workspace search, trial extension, credits, feature flags, audited impersonation                                                                                                                            | No                         |
-| 12  | **Hardening**                         | Rate limits, error tracking, uptime checks, backups and a restore drill, load test, security review fixes                                                                                                                | No                         |
+| #   | Step                                          | What it delivers                                                                                                                                                                                                         | Needs an account           |
+| --- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------- |
+| 1   | ✅ **Local setup and deploy kit**             | `pnpm setup:local` (one command, works on Windows: database, tables, logins, settings files); `pnpm db:migrate`; worker reads its settings file; VPS deploy guide (Ubuntu, Nginx, SSL, PM2, backups)                     | No                         |
+| 2   | ✅ **Real WhatsApp (Meta Cloud API)**         | Send adapter, delivery-status and reply webhooks on ingress with signature check, connect a number with a token (Embedded Signup when Meta approves the app), template submit and status sync, quality and tier tracking | Meta app + WhatsApp number |
+| 3   | ✅ **Shopify app**                            | OAuth install, webhook registration, 365-day backfill, 15-minute reconciliation, privacy webhooks, uninstall, order tagging and marking COD orders paid                                                                  | Shopify Partner app        |
+| 4   | ✅ **Shopify web pixel**                      | Product views and add-to-cart from the live store for browse abandonment                                                                                                                                                 | Shopify Partner app        |
+| 5   | ✅ **Payment links (Razorpay)**               | Real COD-to-prepaid links, payment webhook, refunds left to the merchant                                                                                                                                                 | Razorpay account           |
+| 6   | ✅ **Email channel** (A7)                     | Resend adapter for system and marketing email, domain verification (SPF, DKIM, DMARC), email templates, unsubscribe link, bounces and complaints to suppression, email steps in journeys and campaigns                   | Resend account + domain    |
+| 7   | ✅ **Public REST API** (B5, E4)               | API keys with scopes (already in crypto and core), rate limits, contacts, events, orders and messages endpoints, OpenAPI docs page                                                                                       | No                         |
+| 8   | ✅ **Billing and wallet** (A8, E1, F5)        | Plans and trial limits, Razorpay subscriptions, Shopify Billing, wallet ledger and holds, message charges, GST invoices, dunning, pricing page                                                                           | Razorpay; Shopify Partner  |
+| 9   | ✅ **Visual journey editor**                  | Canvas to view and edit journeys (React Flow), validation on the canvas, publish as a new version                                                                                                                        | No                         |
+| 10  | ✅ **Onboarding wizard** (guided setup page)  | First-run steps: store, WhatsApp number, first playbook                                                                                                                                                                  | No                         |
+| 11  | ✅ **Admin console** (console, view as brand) | Staff login, workspace search, trial extension, credits, feature flags, audited impersonation                                                                                                                            | No                         |
+| 12  | ✅ **Hardening** (D1, C11)                    | Rate limits, error tracking, uptime checks, backups and a restore drill, load test, security review fixes                                                                                                                | No                         |
 
 ## Found by the December 2026 research (after the steps above)
 
-| #   | Step                             | What it delivers                                                                                   | Needs an account    |
-| --- | -------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------- |
-| 13  | **Catalog and product messages** | Meta catalog sync from Shopify; single and multi-product messages; carousel and coupon templates   | Meta app            |
-| 14  | **Opt-in tools**                 | Website chat widget, QR codes, wa.me links, pop-up; Click-to-WhatsApp ad entry tracking            | No                  |
-| 15  | **More campaign types**          | A/B tests, recurring and drip campaigns, sending to a CSV list                                     | No                  |
-| 16  | **WhatsApp Flows and menus**     | In-chat forms (leads, address, booking) and tap-to-choose menus (track order, returns, talk to us) | Meta app            |
-| 17  | **Inbox for teams**              | Assignment rules, canned replies, notes, SLA timers, agent reports                                 | No                  |
-| 18  | **More journeys**                | Birthday, back-in-stock, price drop (new triggers)                                                 | Shopify Partner app |
+| #   | Step                                     | What it delivers                                                                                   | Needs an account    |
+| --- | ---------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------- |
+| 13  | ✅ **Catalog and product messages** (B4) | Meta catalog sync from Shopify; single and multi-product messages; carousel and coupon templates   | Meta app            |
+| 14  | ✅ **Opt-in tools** (A5, G7)             | Website chat widget, QR codes, wa.me links, pop-up; Click-to-WhatsApp ad entry tracking            | No                  |
+| 15  | ✅ **More campaign types** (B7)          | A/B tests, recurring and drip campaigns, sending to a CSV list                                     | No                  |
+| 16  | ✅ **WhatsApp Flows and menus** (A3, B8) | In-chat forms (leads, address, booking) and tap-to-choose menus (track order, returns, talk to us) | Meta app            |
+| 17  | ✅ **Inbox for teams** (B3)              | Assignment rules, canned replies, notes, SLA timers, agent reports                                 | No                  |
+| 18  | ✅ **More journeys** (B6)                | Birthday, back-in-stock, price drop (new triggers)                                                 | Shopify Partner app |
 
 ## Things only the owner can do (start now, they take weeks)
 
@@ -200,3 +200,20 @@ here. They only go live once the account's keys are added in settings.
 | A4  | Pre-send campaign score and AI template check (099)                 | ✅ Done                         |
 | A5  | Shopify Flow, thank-you opt-in block, order admin action (100)      | ✅ Done (deploy pending)        |
 | A6  | Link-open tracking from landing_page_view (098)                     | ✅ Done                         |
+
+## What is left (30 December 2026)
+
+All planned code is built. Before launch:
+
+- **Test once with real accounts:** Meta (WhatsApp, MM API, max price, payments, CAPI), Shopify
+  (app, extensions, Flow, discounts), Razorpay and Cashfree (links, subscriptions, UPI Autopay),
+  MSG91 (DLT), Resend, Google RBM (RCS), Judge.me, and claude.ai / ChatGPT connectors over https.
+- **Owner set-up:** see "Things only the owner can do" above, plus the environment variables in
+  `docs/DEPLOY.md` and the README sections for each phase.
+- **Before go-live:** load test on the real server (`docs/LOAD-TEST.md`), an outside penetration
+  test, legal review of the privacy policy, terms and DPA.
+- **Open decisions:** strict MM API for brands without its terms; order updates after a trial
+  ends; approver override for a low campaign score; order-derived consent and ad-sales sharing
+  stay off by default.
+- **Later ideas:** Status and click-to-WhatsApp ads from a winning message, a voice AI agent,
+  WhatsApp Groups, BigQuery/S3 export, Indian benchmarks, outcome-based pricing.

@@ -1194,6 +1194,68 @@ People can now connect Nudgely to claude.ai (custom connectors) and ChatGPT (con
 - The well-known addresses must reach the web app. Make sure nginx or your CDN does not block `/.well-known/*`.
 - No new keys are needed. Tokens are random 256-bit values stored as sha-256 hashes, so no pepper is required.
 
+### Holdout groups now cover resends and backups
+
+People in your holdout group get no marketing from Nudgely, wherever it comes from. Before, that meant campaigns, journey steps and the API/MCP. Now it also covers:
+
+- automatic resends after WhatsApp's marketing limit
+- the SMS or email backup of a campaign
+- promotional SMS and RCS, including the SMS fallback of a journey step
+- marketing email at the moment it is sent
+- inbox retries of a failed marketing template
+- review requests that use a marketing template
+
+When one of these is held back, it shows as "In the holdout group" (skip reason `held_out`). "Resend to failed" leaves these people out and counts them separately. Order updates, and pre-debit notices for subscriptions, are never held out.
+
+### One "Time to reorder" playbook
+
+The older "Replenishment reminder" playbook (a reminder 30 days after shipping, whatever the product) has been merged into **Time to reorder**. Time to reorder learns how long each product lasts from repeat purchases, or uses the interval you set for a product, a product type or the whole store. Its button opens checkout with the product already in the cart. The playbook gallery now lists only Time to reorder.
+
+If you had already set up Replenishment reminder, it keeps running unchanged. It now appears under Time to reorder, and its journey page offers the update; choose the `product_reorder` template to apply it. People already in the journey finish on the old version. Your store-wide default is set to 30 days, so products with no interval of their own still get a reminder, as before. You can change this in Settings → Codes, reorders and recommendations. If you had set up both playbooks, nothing is changed: pause the one you no longer want.
+
+### Approvals show which AI app asked
+
+A campaign that Claude, ChatGPT or another MCP app sends for approval after signing in with OAuth now shows "Claude via MCP, connected by Meera" in the approvals list, on the campaign page and in the approval notification. Before, it showed no one. Requests made with an API key still show "API key pk_…".
+
+### View as brand (audited support access)
+
+Nudgely staff can open a brand's dashboard **as themselves** to help with a problem, without
+joining the brand or borrowing a brand user's login.
+
+**Starting a session.** In the console, open the brand (Brands › the brand) and use **View as
+brand**. Write a reason (at least 8 characters), optionally a support ticket number (#1042), and
+choose 15, 30 or 60 minutes (never more than 60). Owner, developer and support staff can view any
+brand; sales staff only the brands assigned to them.
+
+**Read only by default.** A session is read only unless the staff member picks **Make changes**.
+That choice only works for owner and developer staff, and only while the brand's owner has turned
+on **Allow Nudgely support to make changes** (Settings › Team › Access review). If the owner turns
+it off during a session, the session becomes read only at once.
+
+**Limits the database enforces** (migration `103_staff_view_as.sql`), not just the screen:
+
+- One open session per staff member; sessions end by themselves when time is up.
+- Read only: every write is refused by a trigger on every brand table.
+- Make changes: billing and wallet, payment gateways and other credentials, API keys, OAuth
+  grants, webhooks and phone-app pairings, team members, invitations and roles, the support switch
+  itself, the data processing agreement, data exports, erasure and sending (messages, campaign
+  sends, payment requests) are always refused. Campaigns can be edited as drafts but never
+  scheduled or sent.
+- Downloads and exports (route handlers) never work in a session, and the server actions for
+  billing, payments, keys, webhooks, team, exports, erasure, privacy and campaigns refuse a
+  session outright.
+- Staff need the same fresh two-step code as the console.
+
+**What the brand sees.** Owners and admins get a notification when a session starts. Their
+**Audit log** shows "Nudgely support (name)" with the reason, every page opened, every change
+made, and when the session ended. **Settings › Team › Access review** lists every past session
+(who, why, ticket, how long, pages, changes) and has **End now** for an open one. While a session
+is open, the staff member sees a banner across the brand app: "Viewing as <Brand> — read only —
+ends in 24 min — End".
+
+Everything is also in the console's platform audit log (`brand.view_as_start`, `_page`,
+`_action`, `_write`, `_end`).
+
 ## Security programme (ISO 27001 / SOC 2 — console → Compliance)
 
 There is **no certificate yet**. This builds the evidence an auditor asks for, so it piles up as

@@ -147,6 +147,16 @@ export async function journeyHoldoutStatus(db: Queryable, contactId: string, jou
   return hit ? { heldOut: true, scope: hit.scope } : { heldOut: false, scope: null };
 }
 
+/**
+ * G1 for marketing sent outside a campaign snapshot or a journey step: automatic resends,
+ * SMS/email/RCS backups and fallbacks, inbox retries of a marketing template, review asks with a
+ * marketing template. True when the contact is in the account holdout or, for a message that came
+ * from a journey, that journey's holdout (assigns the contact like journeyHoldoutStatus).
+ */
+export async function marketingHeldOut(db: Queryable, contactId: string, journeyId: string | null = null): Promise<boolean> {
+  return (await journeyHoldoutStatus(db, contactId, journeyId)).heldOut;
+}
+
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------

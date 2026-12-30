@@ -21,7 +21,7 @@ import {
   updateAgency,
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
-import { requireMembership, requireUser } from '@/lib/session';
+import { requireRealMembership as requireMembership, requireUser } from '@/lib/session';
 import { requireStaff } from '@/lib/staff';
 import type { FormState } from './actions';
 

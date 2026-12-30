@@ -9,7 +9,7 @@ import {
   startTeamReview,
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
-import { requireMembership } from '@/lib/session';
+import { requireRealMembership as requireMembership } from '@/lib/session';
 import type { FormState } from './actions';
 
 // Brand team access reviews (C11). Owner or admin (members.manage); checked again in the data layer.
