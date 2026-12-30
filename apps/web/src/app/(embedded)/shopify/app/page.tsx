@@ -9,9 +9,16 @@ import {
   Loader2,
   ShoppingBag,
 } from 'lucide-react';
-import { isShopDomain } from '@nudgely/core';
-import { shopifyEmbeddedSummary, type EmbeddedSummary } from '@nudgely/db';
+import { shopifyClient } from '@nudgely/adapters';
+import { isShopDomain, shopifyManagedPricingOptions } from '@nudgely/core';
+import {
+  confirmShopifyBilling,
+  shopifyEmbeddedSummary,
+  shopifyShopLink,
+  type EmbeddedSummary,
+} from '@nudgely/db';
 import { appPool } from '@/lib/db';
+import { credentialVault } from '@/lib/keys';
 import { appBaseUrl } from '@/lib/shopify';
 import { adminAppUrl, apiKey, signShopLink, verifyEmbeddedToken } from '@/lib/shopify-embedded';
 
@@ -232,6 +239,16 @@ export default async function ShopifyEmbeddedPage({
     );
   }
 
+  // Shopify App Pricing: Shopify opens the app after the merchant picks a plan (the welcome
+  // link), and asks apps to check the live plan whenever the app is opened.
+  const managed = shopifyManagedPricingOptions(process.env);
+  if (managed) {
+    const link = await shopifyShopLink(appPool(), shop);
+    if (link)
+      await confirmShopifyBilling(appPool(), credentialVault(), link.workspaceId, shopifyClient(), {
+        managed,
+      }).catch(() => 'pending');
+  }
   const summary = await shopifyEmbeddedSummary(appPool(), shop);
   return summary ? <Home s={summary} shop={shop} /> : <Connect shop={shop} />;
 }

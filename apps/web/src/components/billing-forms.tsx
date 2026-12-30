@@ -466,8 +466,8 @@ export function CancelPlanForm({ action, until }: { action: Action; until: strin
         stay for 90 days.
       </p>
       <label className="block text-sm font-medium">
-        Why are you leaving?
-        <input name="reason" required minLength={3} maxLength={500} className={inputCls} />
+        Why are you leaving? <span className="font-normal text-fg-muted">(optional)</span>
+        <input name="reason" maxLength={500} className={inputCls} />
       </label>
       <Alert state={state} />
       <div className="flex gap-2">

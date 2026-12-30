@@ -22,7 +22,10 @@ export * from './tasks/shopify-billing';
 export * from './tasks/instagram';
 export * from './tasks/sms';
 export * from './tasks/release-notes';
+export * from './tasks/dpdp';
 export * from './tasks/export-import';
+export * from './tasks/health-alerts';
+export * from './tasks/fair-billing';
 
 import type { AnyTask, ScheduleDef } from './task';
 import {
@@ -87,7 +90,16 @@ import {
 } from './tasks/billing';
 import { shopifyBillingCheck, shopifyBillingSweep } from './tasks/shopify-billing';
 import { releaseNotesNotify, releaseNotesSweep } from './tasks/release-notes';
+import { dpdpMailSend, dpdpSweep } from './tasks/dpdp';
 import { exportImportRun, exportImportSweep } from './tasks/export-import';
+import { healthAlertsCheck, healthAlertsSweep } from './tasks/health-alerts';
+import { smartRetriesSweep, smartRetriesWork } from './tasks/smart-retries';
+import {
+  fairBillingPriceNotice,
+  fairBillingPriceSweep,
+  walletRefundsSweep,
+  walletRefundsWork,
+} from './tasks/fair-billing';
 
 export const ALL_TASKS: AnyTask[] = [
   segmentRefresh,
@@ -127,7 +139,12 @@ export const ALL_TASKS: AnyTask[] = [
   loyaltyEventsProcess,
   integrationEventsProcess,
   releaseNotesNotify,
+  dpdpMailSend,
   exportImportRun,
+  healthAlertsCheck,
+  smartRetriesWork,
+  fairBillingPriceNotice,
+  walletRefundsWork,
 ];
 export const ALL_SCHEDULES: ScheduleDef[] = [
   segmentsDueSweep,
@@ -166,7 +183,12 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   loyaltyEventsSweep,
   integrationEventsSweep,
   releaseNotesSweep,
+  dpdpSweep,
   exportImportSweep,
+  healthAlertsSweep,
+  smartRetriesSweep,
+  fairBillingPriceSweep,
+  walletRefundsSweep,
 ];
 /** Local concurrency per queue (doc 04 §7 lists the hosted limits). */
 export const DEFAULT_QUEUES: Record<string, number> = {

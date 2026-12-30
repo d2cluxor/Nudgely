@@ -2,7 +2,7 @@ import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { contextForAccount } from '@nudgely/adapters';
 import { flowKeysSecret } from '@nudgely/crypto';
-import { META_GRAPH_VERSION_DEFAULT } from '@nudgely/core';
+import { metaGraphVersion } from '@nudgely/core';
 import type { AdapterContext } from '@nudgely/core/ports';
 import { sendAccount } from '@nudgely/db';
 import { appPool } from './db';
@@ -61,7 +61,7 @@ export function embeddedSignupConfig(): {
     appId,
     configId,
     version: process.env.META_ES_VERSION === 'v4' ? 'v4' : 'v5',
-    graphVersion: process.env.META_GRAPH_VERSION || META_GRAPH_VERSION_DEFAULT,
+    graphVersion: metaGraphVersion(process.env.META_GRAPH_VERSION),
     // Overridable for tests only; production always loads Meta's SDK.
     sdkUrl: process.env.META_SDK_URL || 'https://connect.facebook.net/en_US/sdk.js',
   };

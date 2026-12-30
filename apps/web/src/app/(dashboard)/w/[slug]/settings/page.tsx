@@ -36,6 +36,12 @@ const SECTIONS = [
     live: true,
   },
   {
+    href: 'alerts',
+    label: 'Alerts and safety brake',
+    description: 'Get told when sending stops or fails, and pause risky campaigns by themselves.',
+    live: true,
+  },
+  {
     href: 'phone-app',
     label: 'Phone app',
     description: 'Link the Nudgely phone app and reply to customers on the go.',
@@ -101,6 +107,12 @@ const SECTIONS = [
     href: 'compliance',
     label: 'Compliance',
     description: 'Consent notices, order-update consent, opting out.',
+    live: true,
+  },
+  {
+    href: 'privacy',
+    label: 'Privacy (DPDP)',
+    description: 'Data Processing Agreement, consent register, customer requests, breach notices.',
     live: true,
   },
   {

@@ -28,6 +28,7 @@ import {
   activeHelpdesk,
   contactTickets,
   contactTimeline,
+  inboxRetryStates,
   getAiSettings,
   getAutoReplies,
   getChatAi,
@@ -96,6 +97,8 @@ import { ContactCalls } from '@/components/call-history';
 import { credentialVault } from '@/lib/keys';
 import { Avatar, listTime, Ticks, WaConversation, WaHeader, WaNote } from '@/components/wa-chat';
 import { WaComposer } from '@/components/wa-composer';
+import { retryInboxMessageAction } from '@/app/smart-retry-actions';
+import { RetryMessageButton } from '@/components/smart-retry-forms';
 import { appPool } from '@/lib/db';
 import { sandboxChannelEnabled } from '@/lib/flags';
 import { requireMembership } from '@/lib/session';
@@ -284,7 +287,7 @@ export default async function InboxPage({
   const forms = can(membership.role, 'inbox.reply') ? await publishedForms(pool, actor) : [];
   const meMember = members.find((m) => m.userId === user.id) ?? null;
   const canAdmin = can(membership.role, 'members.manage');
-  const [timeline, window, contact, chatAi, memories, helpdesk, tickets] = selected
+  const [timeline, window, contact, chatAi, memories, helpdesk, tickets, retries] = selected
     ? await Promise.all([
         contactTimeline(pool, actor, selected, { limit: 120 }),
         replyWindow(pool, actor, selected),
@@ -293,8 +296,12 @@ export default async function InboxPage({
         listMemories(pool, actor, selected),
         activeHelpdesk(pool, actor),
         contactTickets(pool, actor, selected, 10),
+        // Failed messages that can be retried (smart retries, F2).
+        can(membership.role, 'inbox.reply')
+          ? inboxRetryStates(pool, actor, selected)
+          : Promise.resolve({} as Awaited<ReturnType<typeof inboxRetryStates>>),
       ])
-    : [null, null, null, null, [], null, []];
+    : [null, null, null, null, [], null, [], {}];
   const offerSimulate =
     sandboxChannelEnabled() &&
     can(membership.role, 'campaigns.send') &&
@@ -669,6 +676,17 @@ export default async function InboxPage({
                     mediaBase={`/w/${slug}/media`}
                     items={timeline.items}
                     empty={<WaNote>No messages with this customer yet.</WaNote>}
+                    sentActions={(m) => {
+                      const r = retries[m.id];
+                      if (!r) return null;
+                      return r.ok ? (
+                        <RetryMessageButton
+                          action={retryInboxMessageAction.bind(null, slug, m.id)}
+                        />
+                      ) : r.why ? (
+                        <span className="px-2 text-xs text-fg-subtle">{r.why}</span>
+                      ) : null;
+                    }}
                     noteActions={(n) =>
                       canReply && (n.authorId === user.id || canAdmin) ? (
                         <RunButton

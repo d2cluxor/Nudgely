@@ -32,6 +32,7 @@ import {
   templateMediaForSend,
 } from '@nudgely/db';
 import { defineTask, uuidPayload, type ScheduleDef } from '../task';
+import { brakeAfterBatch } from './health-alerts';
 
 /** How long one campaign-send run keeps sending before handing back to the sweep. */
 export const SEND_SLICE_MS = 50_000;
@@ -181,7 +182,7 @@ export const campaignSend = defineTask<{ workspaceId: string; runId: string }>({
   concurrencyKey: (p) => p.runId,
   idempotencyKey: (p) => `campaign-send:${p.runId}`,
   parse: uuidPayload('workspaceId', 'runId'),
-  async run(p, { pool, log, services }) {
+  async run(p, { pool, log, services, enqueue }) {
     const started = Date.now();
     if ((await campaignRunChannel(pool, p.workspaceId, p.runId)) === 'email') {
       const { emailSend, sandboxEmailReceipts } = await import('./email');
@@ -203,6 +204,7 @@ export const campaignSend = defineTask<{ workspaceId: string; runId: string }>({
             p.workspaceId,
             b.sandboxSent.map((x) => ({ ...x, provider: 'sandbox' })),
           );
+        if (await brakeAfterBatch({ pool, log, enqueue }, p.workspaceId, p.runId, b)) break; // F3 safety brake
         if (b.state !== 'continue') break;
         // Resend allows 10 requests a second per account; stay well under it.
         const wait =
@@ -243,6 +245,7 @@ export const campaignSend = defineTask<{ workspaceId: string; runId: string }>({
           for (const ev of sandbox.receiptsFor(s.providerMessageId, s.sentAt))
             await recordMessageStatus(pool, p.workspaceId, ev);
       }
+      if (await brakeAfterBatch({ pool, log, enqueue }, p.workspaceId, p.runId, b)) break; // F3 safety brake
       if (b.state !== 'continue') break;
       const mps = b.provider ? safeThroughput(b.provider) : 20;
       const minMs = Math.ceil(((b.sent + b.failed) / mps) * 1000);

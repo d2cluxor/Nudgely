@@ -13,6 +13,7 @@ export default async function ComplianceLayout({ children }: { children: React.R
     { href: '/admin/compliance/incidents', label: 'Incidents' },
     { href: '/admin/compliance/findings', label: 'Findings' },
     { href: '/admin/compliance/retention', label: 'Data clean-up' },
+    { href: '/admin/compliance/dpdp', label: 'DPDP' },
     ...(can.complianceOwner(staff.level)
       ? [{ href: '/admin/compliance/evidence', label: 'Evidence' }]
       : []),

@@ -56,6 +56,10 @@ export const can = {
   complianceOwner: (l: StaffLevel) => l === 'owner',
   /** Release notes (E9): owner and developer write and publish; sales and support read. */
   writeReleaseNotes: (l: StaffLevel) => l === 'owner' || l === 'developer',
+  /** F4 support desk and status page: owner, developer and support staff. */
+  support: (l: StaffLevel) => l !== 'sales',
+  /** F4: approving wallet refunds moves money, so only owners. */
+  approveRefunds: (l: StaffLevel) => l === 'owner',
 };
 
 /**

@@ -1,5 +1,5 @@
 import { applyCallWebhook } from './calls';
-import { COEXISTENCE_SYNC_HOURS, COEXISTENCE_THROUGHPUT_MPS, assertCan, metaTemplateStatus, parseMetaSlice, type WorkspaceRole } from '@nudgely/core';
+import { COEXISTENCE_SYNC_HOURS, COEXISTENCE_THROUGHPUT_MPS, assertCan, effectiveMarketingRoute, metaTemplateStatus, parseMetaSlice, type WorkspaceRole } from '@nudgely/core';
 import type { CredentialVault } from './credentials';
 import { recordMessageStatus } from './campaigns';
 import { ChannelError, channelAccountById, type ChannelAccount } from './channels';
@@ -7,6 +7,7 @@ import { applyCoexistenceSlice } from './embedded-signup';
 import { applyFlowStatus } from './forms';
 import { applyPaymentWebhook } from './wa-payments';
 import { activateReadyJourneys } from './journeys';
+import { requestHealthCheck } from './health-alerts';
 import { processInboundMessage, type InboundOptions } from './replies';
 import { MAX_INBOUND_ATTEMPTS } from './shopify-sync';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
@@ -128,7 +129,11 @@ export interface WhatsAppSendAccount {
   phoneNumberId: string | null;
   /** Decrypted access token; null for the sandbox. Keep it in memory only for the current run. */
   token: string | null;
-  /** Marketing templates: Marketing Messages API (default) or the plain Cloud API. */
+  /**
+   * Marketing templates: Marketing Messages API (default) or the plain Cloud API. This is the
+   * route in force: a stored 'cloud_api' turns into 'mm_api' once Meta no longer allows it for
+   * this number (effectiveMarketingRoute).
+   */
   marketingRoute: 'mm_api' | 'cloud_api';
 }
 
@@ -142,14 +147,15 @@ export async function channelAccountForMessage(pool: Pool, workspaceId: string, 
 }
 
 /** An account and its token by id (template submission, health checks). */
-export async function sendAccount(pool: Pool, vault: CredentialVault, workspaceId: string, accountId: string): Promise<WhatsAppSendAccount | null> {
+export async function sendAccount(pool: Pool, vault: CredentialVault, workspaceId: string, accountId: string, now = new Date()): Promise<WhatsAppSendAccount | null> {
   if (!isUuid(accountId)) return null;
-  return withWorkspace(pool, sys(workspaceId), (db) => accountWithToken(db, vault, workspaceId, accountId));
+  return withWorkspace(pool, sys(workspaceId), (db) => accountWithToken(db, vault, workspaceId, accountId, now));
 }
 
-async function accountWithToken(db: Queryable, vault: CredentialVault, workspaceId: string, id: string): Promise<WhatsAppSendAccount | null> {
-  const a = await db.query<{ id: string; provider: string; waba_id: string | null; phone_number_id: string | null; credential_id: string | null; marketing_route: 'mm_api' | 'cloud_api' }>(
-    `select id, provider, waba_id, phone_number_id, credential_id, marketing_route from channel_accounts where id = $1`,
+async function accountWithToken(db: Queryable, vault: CredentialVault, workspaceId: string, id: string, now = new Date()): Promise<WhatsAppSendAccount | null> {
+  const a = await db.query<{ id: string; provider: string; waba_id: string | null; phone_number_id: string | null; credential_id: string | null; marketing_route: 'mm_api' | 'cloud_api'; since: Date | null }>(
+    `select id, provider, waba_id, phone_number_id, credential_id, marketing_route, coalesce(connected_at, created_at) as since
+       from channel_accounts where id = $1`,
     [id],
   );
   const acc = a.rows[0];
@@ -162,7 +168,7 @@ async function accountWithToken(db: Queryable, vault: CredentialVault, workspace
       token = null;
     }
   }
-  return { id: acc.id, provider: acc.provider, wabaId: acc.waba_id, phoneNumberId: acc.phone_number_id, token, marketingRoute: acc.marketing_route };
+  return { id: acc.id, provider: acc.provider, wabaId: acc.waba_id, phoneNumberId: acc.phone_number_id, token, marketingRoute: effectiveMarketingRoute(acc.marketing_route, acc.since, now) };
 }
 
 /** Record a health check result (quality, limit, status). */
@@ -388,6 +394,8 @@ export async function processWhatsAppEvents(pool: Pool, workspaceId: string, lim
             ),
           );
         }
+        // F3: quality, limit, account and template changes raise health alerts within a minute.
+        if (p.kind === 'account_update' || p.kind === 'template_status') await requestHealthCheck(pool, workspaceId);
       }
     } catch (err) {
       status = 'failed';

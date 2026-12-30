@@ -280,6 +280,9 @@ export function amountInWords(minor: number): string {
  * - none: everything runs.
  * - marketing: campaigns and marketing journeys stop; order updates (transactional) continue.
  * - all: nothing is sent; the dashboard stays readable.
+ *
+ * A trial that ends without a plan only stops marketing, for as long as it takes the brand to
+ * pick a plan (F4 fair billing: nothing is deleted and order updates keep going).
  */
 export type BillingHold = 'none' | 'marketing' | 'all';
 
@@ -291,7 +294,7 @@ export function billingHold(
 ): { hold: BillingHold; daysOver: number } {
   const daysOver = Math.floor((now.getTime() - endedAt.getTime()) / DAY);
   if (daysOver < 0) return { hold: 'none', daysOver };
-  if (kind === 'trial') return { hold: daysOver >= 3 ? 'all' : 'marketing', daysOver };
+  if (kind === 'trial') return { hold: 'marketing', daysOver };
   return { hold: daysOver >= 14 ? 'all' : daysOver >= 7 ? 'marketing' : 'none', daysOver };
 }
 

@@ -1,4 +1,5 @@
 import { shopifyClient } from '@nudgely/adapters';
+import { shopifyManagedPricingOptions } from '@nudgely/core';
 import { confirmShopifyBilling, workspacesWithShopifyBillingDue } from '@nudgely/db';
 import { defineTask, uuidPayload, type ScheduleDef } from '../task';
 
@@ -15,7 +16,10 @@ export const shopifyBillingCheck = defineTask<{ workspaceId: string }>({
   parse: uuidPayload('workspaceId'),
   async run(p, { pool, log, services }) {
     if (!services.vault) throw new Error('shopify-billing-check needs the credential vault');
-    const r = await confirmShopifyBilling(pool, services.vault, p.workspaceId, shopifyClient());
+    const managed = shopifyManagedPricingOptions(process.env);
+    const r = await confirmShopifyBilling(pool, services.vault, p.workspaceId, shopifyClient(), {
+      ...(managed ? { managed } : {}),
+    });
     if (r !== 'pending')
       log('info', 'shopify billing checked', { workspaceId: p.workspaceId, result: r });
   },

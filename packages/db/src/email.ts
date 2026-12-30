@@ -603,7 +603,7 @@ export async function emailGate(
             exists (select 1 from contact_identities i join suppression_list s on s.address_hmac = i.value_hmac and s.channel = 'email'
                       and (s.expires_at is null or s.expires_at > now())
                      where i.contact_id = c.id and i.type = 'email' and lower(i.value) = lower(c.email::text)) as suppressed,
-            (select k.status::text from consents k where k.contact_id = c.id and k.channel = 'email' and k.purpose = 'marketing') as marketing,
+            (select k.status::text from consents k where k.contact_id = c.id and k.channel = 'email' and k.purpose = 'marketing' and (k.expires_at is null or k.expires_at > now())) as marketing,
             (select k.status::text from consents k where k.contact_id = c.id and k.channel = 'email' and k.purpose = 'transactional') as transactional,
             exists (select 1 from email_unsubscribes u where u.contact_id = c.id and u.unsubscribed_at is not null and u.applied_at is null) as pending_unsub,
             (select count(*)::int from messages g where g.contact_id = c.id and g.channel = 'email' and g.purpose = 'marketing'

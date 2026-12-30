@@ -121,6 +121,7 @@ export function messagingLimitLabel(tier: string | null | undefined): string | n
     TIER_50: '50 new customers a day',
     TIER_250: '250 new customers a day',
     TIER_1K: '1,000 new customers a day',
+    TIER_2K: '2,000 new customers a day',
     TIER_10K: '10,000 new customers a day',
     TIER_100K: '100,000 new customers a day',
     TIER_UNLIMITED: 'No daily limit',

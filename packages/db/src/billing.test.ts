@@ -162,9 +162,11 @@ describe.skipIf(!url)('billing against Postgres', () => {
     expect(o.wallet.balanceMinor).toBe(200_000);
     expect(o.wallet.entries[0]).toMatchObject({ type: 'topup', amountMinor: 200_000 });
     expect(o.invoices[0]).toMatchObject({ purpose: 'wallet_topup', totalMinor: 236_000 });
-    // Invoice numbers run in sequence.
-    const nums = o.invoices.map((i) => Number(i.number.split('/')[2])).sort((a, b) => a - b);
-    expect(nums[nums.length - 1]! - nums[0]!).toBe(nums.length - 1);
+    // Invoice numbers run in sequence (one platform-wide series: other tests running at the same
+    // time take numbers too, so this brand's are unique and rising, not necessarily next to each other).
+    const nums = o.invoices.map((i) => Number(i.number.split('/')[2]));
+    expect(new Set(nums).size).toBe(nums.length);
+    expect([...nums].sort((a, b) => b - a)).toEqual(nums);
   });
 
   it('pauses marketing, then everything, when a period runs out unpaid; reminders before', async () => {
@@ -195,7 +197,7 @@ describe.skipIf(!url)('billing against Postgres', () => {
     expect(await billingOverview(pool, actor())).toMatchObject({ status: 'active', workspaceStatus: 'active', hold: 'none' });
   });
 
-  it('a cancelled plan stops at the period end; a trial pauses marketing at once and all after 3 days', async () => {
+  it('a cancelled plan stops at the period end; a trial that ends pauses marketing only', async () => {
     await cancelAtPeriodEnd(pool, actor(), 'Trying another tool');
     const end = (await billingOverview(pool, actor())).periodEnd!;
     expect((await runBillingLifecycle(pool, ws.workspaceId, new Date(end.getTime() - 3 * DAY))).reminded).toBe(false);
@@ -205,7 +207,9 @@ describe.skipIf(!url)('billing against Postgres', () => {
     await pool.query(`update subscriptions set trial_ends_at = now() - interval '1 hour' where workspace_id = $1`, [t.workspaceId]);
     expect(await runBillingLifecycle(pool, t.workspaceId)).toMatchObject({ hold: 'marketing', status: 'trialing' });
     expect(await workspaceSendStanding(pool, t.workspaceId)).toBe('marketing_paused');
-    expect(await runBillingLifecycle(pool, t.workspaceId, new Date(Date.now() + 3 * DAY))).toMatchObject({ hold: 'all' });
+    // F4: order updates keep going and nothing is deleted, however long it takes to pick a plan.
+    expect(await runBillingLifecycle(pool, t.workspaceId, new Date(Date.now() + 30 * DAY))).toMatchObject({ hold: 'marketing' });
+    expect(await workspaceSendStanding(pool, t.workspaceId)).toBe('marketing_paused');
     expect(await messageIsMarketing(pool, t.workspaceId, randomUUID())).toBe(false);
   });
 });

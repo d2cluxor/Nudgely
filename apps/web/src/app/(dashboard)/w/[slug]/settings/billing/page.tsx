@@ -7,6 +7,7 @@ import {
   billingOverview,
   quotePlan,
   shopifyBillingState,
+  walletRefunds,
   type BillingOverview,
   type PlanQuote,
 } from '@nudgely/db';
@@ -26,6 +27,8 @@ import {
   type QuoteView,
 } from '@/components/billing-forms';
 import { TopBar } from '@/components/top-bar';
+import { cancelRefundAction, requestRefundAction } from '@/app/support-actions';
+import { PlainActionButton, RefundRequestForm } from '@/components/support-forms';
 import { ShopifyBillingCard } from '@/components/shopify-billing-card';
 import { platformBilling } from '@/lib/billing';
 import { appPool } from '@/lib/db';
@@ -88,6 +91,16 @@ function Meter({ label, value, limit }: { label: string; value: number; limit: n
   );
 }
 
+const REFUND_WORD: Record<string, string> = {
+  requested: 'waiting for approval',
+  approved: 'approved',
+  refunding: 'on its way back',
+  refunded: 'paid back',
+  rejected: 'not approved',
+  cancelled: 'withdrawn',
+  failed: 'could not be paid back; support will contact you',
+};
+
 function StatusLine({ o }: { o: BillingOverview }) {
   if (o.hold !== 'none')
     return (
@@ -129,6 +142,8 @@ export default async function BillingPage({
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
   const pb = platformBilling();
   const o = await billingOverview(appPool(), actor);
+  const refunds = await walletRefunds(appPool(), actor);
+  const openRefund = refunds.find((r) => ['requested', 'approved', 'refunding'].includes(r.status));
   const canPay = can(membership.role, 'subscription.manage');
   const shopify = await shopifyBillingState(appPool(), actor);
   // Paid through Shopify: plan changes happen in the Shopify section until that is cancelled.
@@ -237,9 +252,22 @@ export default async function BillingPage({
                   : o.periodEnd
                     ? o.cancelAtPeriodEnd
                       ? `Cancelled: works until ${day(o.periodEnd)}, then sending pauses.`
-                      : `Paid until ${day(o.periodEnd)}. Renew from here before then; we remind you 7 days and 1 day ahead.`
+                      : `Paid until ${day(o.periodEnd)}. We email you 7 days and 1 day before it renews.`
                     : null}
               </p>
+              {o.priceLock ? (
+                <p className="mt-1 text-sm" data-testid="price-lock">
+                  Your price is locked until <strong>{day(o.priceLock.until)}</strong>:{' '}
+                  {formatPaise(o.priceLock.priceMinor)} a {o.priceLock.interval} for{' '}
+                  {o.priceLock.planName}, before GST.
+                  {o.priceLock.pendingChange
+                    ? ` From ${day(o.priceLock.pendingChange.appliesAt)} it becomes ${formatPaise(o.priceLock.pendingChange.newMinor)} a ${o.priceLock.interval}; you can change plan or cancel before then.`
+                    : ''}{' '}
+                  <Link href="/billing-policy" className="text-primary underline">
+                    Billing policy
+                  </Link>
+                </p>
+              ) : null}
               {o.scheduled && o.periodEnd ? (
                 <p className="mt-1 text-sm">
                   Switching to <strong>{o.scheduled.name}</strong> (
@@ -377,6 +405,52 @@ export default async function BillingPage({
                 Only the workspace owner can top up the wallet.
               </p>
             )}
+            <div
+              className="mt-4 space-y-2 border-t border-border pt-4"
+              data-testid="wallet-refunds"
+            >
+              {openRefund ? (
+                <div className="space-y-2 text-sm">
+                  <p>
+                    Refund of {formatPaise(openRefund.amountMinor)} asked for on{' '}
+                    {day(openRefund.requestedAt)}:{' '}
+                    <strong>
+                      {openRefund.status === 'requested'
+                        ? 'waiting for Nudgely to approve'
+                        : 'approved, money on its way back'}
+                    </strong>
+                    .
+                  </p>
+                  {openRefund.status === 'requested' && can(membership.role, 'wallet.topup') ? (
+                    <PlainActionButton
+                      action={cancelRefundAction.bind(null, slug, openRefund.id)}
+                      label="Withdraw request"
+                    />
+                  ) : null}
+                </div>
+              ) : can(membership.role, 'wallet.topup') && o.wallet.balanceMinor > 0 ? (
+                <RefundRequestForm
+                  action={requestRefundAction.bind(null, slug)}
+                  balance={formatPaise(o.wallet.balanceMinor)}
+                />
+              ) : null}
+              {refunds
+                .filter((r) => r !== openRefund)
+                .slice(0, 3)
+                .map((r) => (
+                  <p key={r.id} className="text-sm text-fg-muted">
+                    {day(r.requestedAt)}: refund of {formatPaise(r.amountMinor)}{' '}
+                    {REFUND_WORD[r.status]}
+                    {r.decisionNote ? ` (${r.decisionNote})` : ''}.
+                  </p>
+                ))}
+              <p className="text-xs text-fg-muted">
+                Unused balance is refundable any time.{' '}
+                <Link href="/billing-policy" className="underline">
+                  How refunds work
+                </Link>
+              </p>
+            </div>
             {o.wallet.entries.length ? (
               <table className="mt-4 w-full text-sm">
                 <caption className="sr-only">Wallet statement</caption>

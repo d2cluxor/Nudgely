@@ -6,10 +6,22 @@
  * Backfill and reconciliation read the Admin GraphQL API, but the normaliser (shopify.ts) works on
  * Shopify's REST webhook JSON. The mappers below turn GraphQL nodes into that same REST shape, so
  * a backfilled order goes down exactly the path a webhook order does. Field names follow Admin API
- * 2025-07 [EXT-VERIFY on each API version bump].
+ * 2026-10 [EXT-VERIFY on each API version bump].
  */
 
-export const SHOPIFY_API_VERSION_DEFAULT = '2025-07';
+/**
+ * The one Admin API version every Shopify call uses (and shopify/shopify.app.toml's webhook
+ * api_version). 2026-10 is the latest stable version and is accessible until 16 Oct 2027; move to
+ * the next quarterly version before then. Override with SHOPIFY_API_VERSION.
+ * Source: https://shopify.dev/docs/api/usage/versioning
+ */
+export const SHOPIFY_API_VERSION_DEFAULT = '2026-10';
+
+/** SHOPIFY_API_VERSION if it looks like a quarterly version ("2026-10"), else the default. */
+export function shopifyApiVersion(override?: string | null): string {
+  const v = override?.trim();
+  return v && /^20\d{2}-(01|04|07|10)$/.test(v) ? v : SHOPIFY_API_VERSION_DEFAULT;
+}
 
 /**
  * Access scopes. write_orders: tag orders and mark COD orders paid after an online payment.
@@ -153,8 +165,9 @@ export const PRODUCTS_QUERY = `query Products($first: Int!, $after: String, $que
   }
 }`;
 
-export const WEBHOOK_CREATE_MUTATION = `mutation Hook($topic: WebhookSubscriptionTopic!, $url: URL!) {
-  webhookSubscriptionCreate(topic: $topic, webhookSubscription: { callbackUrl: $url, format: JSON }) {
+// callbackUrl is deprecated in WebhookSubscriptionInput; uri (a String) replaces it.
+export const WEBHOOK_CREATE_MUTATION = `mutation Hook($topic: WebhookSubscriptionTopic!, $url: String!) {
+  webhookSubscriptionCreate(topic: $topic, webhookSubscription: { uri: $url, format: JSON }) {
     webhookSubscription { id }
     userErrors { field message }
   }

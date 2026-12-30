@@ -2403,7 +2403,7 @@ async function contactRow(db: Queryable, contactId: string) {
 
 async function consentState(db: Queryable, contactId: string, purpose: 'marketing' | 'transactional'): Promise<ConsentState> {
   const r = await db.query<{ status: ConsentState }>(
-    `select status::text as status from consents where contact_id = $1 and channel = 'whatsapp' and purpose = $2`,
+    `select status::text as status from consents where contact_id = $1 and channel = 'whatsapp' and purpose = $2 and (expires_at is null or expires_at > now())`,
     [contactId, purpose],
   );
   return r.rows[0]?.status ?? 'unknown';

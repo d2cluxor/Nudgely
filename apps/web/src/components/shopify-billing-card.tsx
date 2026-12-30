@@ -1,11 +1,19 @@
 import { ShoppingBag } from 'lucide-react';
-import { formatPaise, shopifyBillingTestMode } from '@nudgely/core';
+import { formatPaise, shopifyBillingTestMode, shopifyPricingMode } from '@nudgely/core';
 import type { BillingOverview, ShopifyBillingState } from '@nudgely/db';
 import {
   cancelShopifyBillingAction,
+  openShopifyPlansAction,
   startShopifyBillingAction,
 } from '@/app/shopify-billing-actions';
+import { ActionButton } from './forms';
 import { ShopifyCancelForm, ShopifyPlanForm } from './shopify-billing-forms';
+
+/** Managed pricing plans are priced in USD by Shopify; our own charges are INR. */
+const money = (minor: number, currency: string) =>
+  currency === 'INR'
+    ? formatPaise(minor)
+    : `${currency} ${(minor / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
 
 const day = (d: Date) =>
   new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' }).format(d);
@@ -26,6 +34,7 @@ export function ShopifyBillingCard({
   canPay: boolean;
 }) {
   if (!state.shop) return null;
+  const managed = shopifyPricingMode(process.env) === 'managed';
   const active = state.active;
   const test = active?.test ?? shopifyBillingTestMode(process.env);
   const plans = overview.plans
@@ -60,7 +69,7 @@ export function ShopifyBillingCard({
       </div>
       {active ? (
         <p className="mb-3 rounded-md bg-surface-2 p-3 text-sm" data-testid="shopify-active">
-          {active.planName} plan, {formatPaise(active.amountMinor)} every 30 days
+          {active.planName} plan, {money(active.amountMinor, active.currency)} every 30 days
           {active.currentPeriodEnd
             ? `, next Shopify bill around ${day(active.currentPeriodEnd)}`
             : ''}
@@ -79,12 +88,41 @@ export function ShopifyBillingCard({
           </a>
         </p>
       ) : null}
-      <p className="mb-3 text-sm text-fg-muted">
-        Monthly plans only, billed by Shopify every 30 days at the prices below. Shopify sends the
-        invoice; changing plan replaces the current charge.
-        {test ? ' This server makes test charges.' : ''}
-      </p>
-      {canPay ? (
+      {managed ? (
+        <>
+          <p className="mb-3 text-sm text-fg-muted">
+            Choose, change or cancel your plan on Shopify’s plan page. Shopify bills it with your
+            store’s Shopify bill and sends the invoice. Back here, press Check my Shopify plan if
+            the new plan does not show within a few minutes.
+          </p>
+          {canPay ? (
+            <div className="flex flex-wrap items-center gap-2" data-testid="shopify-managed">
+              <ActionButton
+                action={openShopifyPlansAction.bind(null, slug)}
+                label="Choose a plan on Shopify"
+              />
+              <a
+                href={`/w/${slug}/settings/billing/shopify-return`}
+                className="min-h-9 rounded-md px-3 py-2 text-sm font-medium text-primary hover:bg-surface-2"
+              >
+                Check my Shopify plan
+              </a>
+            </div>
+          ) : (
+            <p className="text-sm text-fg-muted">
+              Only the workspace owner can change how the plan is paid.
+            </p>
+          )}
+        </>
+      ) : null}
+      {!managed ? (
+        <p className="mb-3 text-sm text-fg-muted">
+          Monthly plans only, billed by Shopify every 30 days at the prices below. Shopify sends the
+          invoice; changing plan replaces the current charge.
+          {test ? ' This server makes test charges.' : ''}
+        </p>
+      ) : null}
+      {managed ? null : canPay ? (
         <div className="space-y-3">
           <ShopifyPlanForm
             action={startShopifyBillingAction.bind(null, slug)}

@@ -3,6 +3,8 @@
  * Payloads are written by the db layer; anything missing falls back to a plain line, and an
  * unknown type still shows rather than disappearing.
  */
+import { describeHealthAlertNotification } from './health-alerts';
+
 export interface NotificationView {
   title: string;
   body: string | null;
@@ -91,7 +93,7 @@ export function describeNotification(
         body: all
           ? 'Nothing is sent until you choose a plan. Your data is safe.'
           : type === 'billing_trial_hold'
-            ? 'Your trial has ended. Order updates keep going for 3 days; choose a plan to restart campaigns.'
+            ? 'Your trial has ended. Order updates keep going and nothing was deleted; choose a plan to restart campaigns.'
             : 'Your plan is unpaid. Order updates keep going for now; pay to restart campaigns.',
         href: '/settings/billing',
         tone: 'danger',
@@ -174,6 +176,54 @@ export function describeNotification(
           : 'A customer needs a person. Reply in the inbox.',
         href: contact ? `/inbox?c=${contact}` : '/inbox',
         tone: 'warning',
+      };
+    }
+    // F3 health alerts and the safety brake (migration 091).
+    case 'health_alert':
+      return describeHealthAlertNotification(payload);
+    // F4 fair billing and support (migration 092).
+    case 'billing_auto_renewal': {
+      const days = Number(payload.days) || 1;
+      return {
+        title: `Shopify charges your plan ${days <= 1 ? 'tomorrow' : `in ${days} days`}`,
+        body: 'It renews by itself through Shopify. Cancel from Billing in one click if you do not want it.',
+        href: '/settings/billing',
+        tone: 'warning',
+      };
+    }
+    case 'billing_price_change': {
+      const until = str(payload.applies_at);
+      return {
+        title: 'Plan price change, with notice',
+        body: `Your current price stays until ${until ? new Date(until).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }) : 'your lock ends'}. Nothing changes before then.`,
+        href: '/settings/billing',
+        tone: 'info',
+      };
+    }
+    case 'billing_refund_update': {
+      const status = str(payload.status);
+      return {
+        title:
+          status === 'rejected'
+            ? 'Wallet refund not approved'
+            : status === 'refunded'
+              ? 'Wallet refund sent'
+              : 'Wallet refund approved',
+        body:
+          status === 'rejected'
+            ? (str(payload.note) ?? 'See Billing for details.')
+            : 'Details and the credit note are in Billing.',
+        href: '/settings/billing#wallet-title',
+        tone: status === 'rejected' ? 'warning' : 'info',
+      };
+    }
+    case 'support_reply': {
+      const ticket = id(payload.ticket_id);
+      return {
+        title: `Nudgely support replied${str(payload.subject) ? `: ${str(payload.subject)}` : ''}`,
+        body: 'Open the ticket to read and reply.',
+        href: ticket ? `/help/tickets/${ticket}` : '/help',
+        tone: 'info',
       };
     }
     default:

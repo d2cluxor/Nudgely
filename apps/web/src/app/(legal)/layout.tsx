@@ -24,6 +24,12 @@ export default function LegalLayout({ children }: { children: React.ReactNode })
             <Link href="/security" className="hover:text-fg">
               Security
             </Link>
+            <Link href="/billing-policy" className="hover:text-fg">
+              Billing policy
+            </Link>
+            <Link href="/status" className="hover:text-fg">
+              Status
+            </Link>
           </nav>
         </div>
       </header>

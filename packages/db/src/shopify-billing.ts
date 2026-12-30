@@ -3,11 +3,15 @@ import {
   assertCan,
   chargeStatus,
   markedUpPlanMinor,
+  nudgelyPlanForShopify,
+  shopifyManagedPricingUrl,
   toMinor,
   shopifyAmount,
   shopifyChargeName,
   type ShopifyAppSubscription,
   type ShopifyChargeStatus,
+  type ShopifyPlanMap,
+  type ShopifyPricingMode,
   type WorkspaceRole,
 } from '@nudgely/core';
 import { brandMarkupTerms, noteShopifyMarkupPeriod, quoteAgencyMarkup } from './agency-markup';
@@ -234,6 +238,70 @@ export async function startShopifyBilling(
   return { url: created.confirmationUrl, chargeId: prepared.id };
 }
 
+// ---------------------------------------------------------------------------
+// Shopify App Pricing ("managed pricing", SHOPIFY_PRICING_MODE=managed)
+// ---------------------------------------------------------------------------
+// The merchant picks a plan on Shopify's hosted page; we never create the charge. A plan
+// Shopify reports (app_subscriptions/update webhook, or activeSubscriptions when we check) is
+// recorded here as a shopify_billing_charges row, so confirm/activate/end work exactly as for a
+// charge we created. Only Shopify's API activates a plan: the webhook just creates a pending row
+// to check. Usage charges, if ever needed, stay on the Billing API / App Events API.
+
+export interface ManagedPricingOptions {
+  /** Shopify plan name (or handle) → Nudgely plan code. */
+  planMap: ShopifyPlanMap;
+}
+
+/** Owner/admin: Shopify's hosted plan page for the linked store (managed pricing). */
+export async function shopifyManagedPricingTarget(pool: Pool, actor: Actor, appHandle: string): Promise<string> {
+  assertCan(actor.role, 'subscription.manage');
+  const store = await withWorkspace(pool, ctx(actor), (db) => liveStore(db));
+  if (!store) throw new BillingError('invalid', 'Connect your Shopify store first: Shopify billing is for brands that use the Shopify app.');
+  const url = shopifyManagedPricingUrl(store.shop_domain, appHandle);
+  if (!url) throw new BillingError('not_configured', 'Shopify billing is not set up on this server.');
+  return url;
+}
+
+/**
+ * Record a Shopify subscription we did not create (managed pricing) as a pending charge to check.
+ * Returns false when the plan name maps to no Nudgely plan, there is no live store, or the
+ * subscription is already known.
+ */
+async function recordManagedSubscription(
+  db: Queryable,
+  workspaceId: string,
+  sub: { gid: string; name: string; price?: { amount: number; currency: string } | undefined; test: boolean },
+  planMap: ShopifyPlanMap,
+): Promise<boolean> {
+  if (!SHOPIFY_GID_RE.test(sub.gid)) return false;
+  const code = nudgelyPlanForShopify(sub.name, planMap, PAID_PLANS);
+  if (!code) return false;
+  const store = await liveStore(db);
+  if (!store) return false;
+  const plan = await db.query<{ id: string; price: string | null }>(
+    `select id, price_inr_monthly::text as price from plans where code = $1`,
+    [code],
+  );
+  const p = plan.rows[0];
+  if (!p) return false;
+  // Shopify's price when it sent one (App Pricing plans are in USD), else our INR list price.
+  const amount = sub.price?.amount ?? Number(p.price ?? 0);
+  const currency = sub.price?.currency ?? 'INR';
+  if (!(amount > 0)) return false;
+  const r = await db.query<{ id: string }>(
+    `insert into shopify_billing_charges (workspace_id, store_id, shop_domain, subscription_gid, plan_id, amount, currency, test, status, next_check_at)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', now())
+     on conflict (subscription_gid) where subscription_gid is not null do nothing
+     returning id`,
+    [workspaceId, store.id, store.shop_domain, sub.gid, p.id, amount.toFixed(2), currency, sub.test],
+  );
+  const id = r.rows[0]?.id;
+  if (id) await audit(db, workspaceId, null, 'billing.shopify_managed_plan_seen', id, { plan: code, name: sub.name.slice(0, 100), gid: sub.gid });
+  return Boolean(id);
+}
+
+const SHOPIFY_GID_RE = /^gid:\/\/shopify\/AppSubscription\/\d{1,20}$/;
+
 export type ConfirmResult = 'active' | 'pending' | 'ended' | 'none';
 
 /**
@@ -246,7 +314,7 @@ export async function confirmShopifyBilling(
   vault: CredentialVault,
   workspaceId: string,
   api: ShopifyBillingApi,
-  opts: { chargeId?: string; now?: Date } = {},
+  opts: { chargeId?: string; now?: Date; managed?: ManagedPricingOptions } = {},
 ): Promise<ConfirmResult> {
   const now = opts.now ?? new Date();
   if (!UUID_RE.test(workspaceId)) return 'none';
@@ -272,6 +340,17 @@ export async function confirmShopifyBilling(
   const byGid = new Map(live.map((s) => [s.id, s]));
 
   return withWorkspace(pool, sys(workspaceId), async (db) => {
+    // Managed pricing: a live plan the merchant chose on Shopify's page that we have not seen yet.
+    if (opts.managed) {
+      const known = await db.query<{ subscription_gid: string }>(
+        `select subscription_gid from shopify_billing_charges where subscription_gid = any($1::text[])`,
+        [live.map((x) => x.id)],
+      );
+      const seen = new Set(known.rows.map((x) => x.subscription_gid));
+      for (const x of live)
+        if (!seen.has(x.id) && chargeStatus(x.status) === 'active')
+          await recordManagedSubscription(db, workspaceId, { gid: x.id, name: x.name, price: x.price, test: x.test }, opts.managed.planMap);
+    }
     const rows = await db.query<ChargeRow>(
       `${CHARGE_SQL} where c.status in ('pending', 'active', 'frozen') and c.subscription_gid is not null order by c.created_at for update of c`,
     );
@@ -281,6 +360,7 @@ export async function confirmShopifyBilling(
       const s = byGid.get(c.subscription_gid!);
       let next: ShopifyChargeStatus = s ? chargeStatus(s.status) : c.status === 'pending' ? 'pending' : 'cancelled';
       if (next === 'pending' && now.getTime() - c.created_at.getTime() > SHOPIFY_PENDING_TTL_MS) next = 'expired';
+      if (s && s.test !== c.test) await db.query(`update shopify_billing_charges set test = $2 where id = $1`, [c.id, s.test]);
       const periodEnd = s?.currentPeriodEnd ? new Date(s.currentPeriodEnd) : null;
       if (next === 'active') {
         const until = periodEnd && Number.isFinite(periodEnd.getTime()) ? periodEnd : (c.current_period_end ?? new Date(now.getTime() + PERIOD_MS));
@@ -397,8 +477,17 @@ export async function cancelShopifyBilling(pool: Pool, vault: CredentialVault, a
   });
 }
 
-/** app_subscriptions/update webhook (already signature-checked): check the charge with Shopify soon. */
-export async function noteShopifySubscriptionUpdate(db: Queryable, payload: unknown): Promise<boolean> {
+/**
+ * app_subscriptions/update webhook (already signature-checked): check the charge with Shopify soon.
+ * With managed pricing, a subscription we have not seen (the merchant chose a plan on Shopify's
+ * page) becomes a pending charge to check, if its plan name maps to a Nudgely plan. Nothing in the
+ * payload activates a plan; the worker asks Shopify's API.
+ */
+export async function noteShopifySubscriptionUpdate(
+  db: Queryable,
+  payload: unknown,
+  opts: { mode?: ShopifyPricingMode; workspaceId?: string; planMap?: ShopifyPlanMap } = {},
+): Promise<boolean> {
   const p = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
   const sub = p.app_subscription && typeof p.app_subscription === 'object' ? (p.app_subscription as Record<string, unknown>) : {};
   const gid = typeof sub.admin_graphql_api_id === 'string' ? sub.admin_graphql_api_id : '';
@@ -407,7 +496,24 @@ export async function noteShopifySubscriptionUpdate(db: Queryable, payload: unkn
     `update shopify_billing_charges set next_check_at = now() where subscription_gid = $1 and status in ('pending', 'active', 'frozen')`,
     [gid],
   );
-  return Boolean(r.rowCount);
+  if (r.rowCount) return true;
+  if (opts.mode !== 'managed' || !opts.workspaceId || !UUID_RE.test(opts.workspaceId)) return false;
+  if (String(sub.status ?? '').toUpperCase() !== 'ACTIVE') return false;
+  const known = await db.query(`select 1 from shopify_billing_charges where subscription_gid = $1`, [gid]);
+  if (known.rowCount) return false;
+  const amount = Number(sub.price);
+  const currency = typeof sub.currency === 'string' && /^[A-Z]{3}$/.test(sub.currency) ? sub.currency : '';
+  const names = [sub.name, sub.plan_handle].filter((v): v is string => typeof v === 'string' && v.length > 0);
+  for (const name of names) {
+    const ok = await recordManagedSubscription(
+      db,
+      opts.workspaceId,
+      { gid, name, test: false, ...(Number.isFinite(amount) && amount > 0 && currency ? { price: { amount, currency } } : {}) },
+      opts.planMap ?? {},
+    );
+    if (ok) return true;
+  }
+  return false;
 }
 
 /** app/uninstalled: Shopify cancels the app's charges; the plan works until the paid period ends. */

@@ -1855,7 +1855,7 @@ export async function sendRunBatch(
              when exists (select 1 from contact_identities i join suppression_list s on s.address_hmac = i.value_hmac
                             and s.channel = 'whatsapp' and (s.expires_at is null or s.expires_at > now())
                            where i.contact_id = c.id and i.type = 'phone' and i.value = c.phone_e164) then 'suppressed'
-             when coalesce((select k.status::text from consents k where k.contact_id = c.id and k.channel = 'whatsapp' and k.purpose = 'marketing'), '') <> 'granted' then 'no_consent'
+             when coalesce((select k.status::text from consents k where k.contact_id = c.id and k.channel = 'whatsapp' and k.purpose = 'marketing' and (k.expires_at is null or k.expires_at > now())), '') <> 'granted' then 'no_consent'
              when ${capSql('c.id', '$2', '$4', 'm.id')} then 'frequency_cap'
            end as reason
          from messages m left join contacts c on c.id = m.contact_id

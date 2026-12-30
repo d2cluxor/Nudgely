@@ -97,7 +97,8 @@ describe('billing helpers', () => {
     const at = (d: number) => new Date(end.getTime() + d * 86_400_000 + 3600_000);
     expect(billingHold('trial', end, at(-1)).hold).toBe('none');
     expect(billingHold('trial', end, at(0)).hold).toBe('marketing');
-    expect(billingHold('trial', end, at(3)).hold).toBe('all');
+    expect(billingHold('trial', end, at(3)).hold).toBe('marketing');
+    expect(billingHold('trial', end, at(90)).hold).toBe('marketing');
     expect(billingHold('paid', end, at(6)).hold).toBe('none');
     expect(billingHold('paid', end, at(7)).hold).toBe('marketing');
     expect(billingHold('paid', end, at(14))).toEqual({ hold: 'all', daysOver: 14 });

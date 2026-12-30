@@ -354,7 +354,7 @@ export async function smsGate(db: Queryable, contactId: string, purpose: SmsPurp
             (select s.reason from contact_identities i join suppression_list s on s.address_hmac = i.value_hmac and s.channel = 'sms'
                 and (s.expires_at is null or s.expires_at > now())
               where i.contact_id = c.id and i.type = 'phone' and i.value = c.phone_e164 limit 1) as blocked,
-            (select k.status::text from consents k where k.contact_id = c.id and k.channel = 'sms' and k.purpose = 'marketing') as marketing,
+            (select k.status::text from consents k where k.contact_id = c.id and k.channel = 'sms' and k.purpose = 'marketing' and (k.expires_at is null or k.expires_at > now())) as marketing,
             (select k.status::text from consents k where k.contact_id = c.id and k.channel = 'sms' and k.purpose = 'transactional') as transactional,
             (exists (select 1 from orders o where o.contact_id = c.id)
               or exists (select 1 from consents k where k.contact_id = c.id and k.purpose = 'transactional' and k.status = 'granted')) as customer

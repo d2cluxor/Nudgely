@@ -13,7 +13,19 @@ import { amountToPaise, isPayReferenceId, parseTransaction } from './wa-payments
  * Template and account updates arrive under other fields keyed only by the WABA id (entry.id).
  */
 
-export const META_GRAPH_VERSION_DEFAULT = 'v23.0';
+/**
+ * The one Graph API version every Meta call uses (WhatsApp, Instagram, Embedded Signup).
+ * v27.0 is the newest version in Meta's changelog (released 4 Nov 2026); v23.0, our old default,
+ * stops working on 8 Oct 2027. Override with META_GRAPH_VERSION (see metaGraphVersion).
+ * Source: https://developers.facebook.com/docs/graph-api/changelog
+ */
+export const META_GRAPH_VERSION_DEFAULT = 'v27.0';
+
+/** META_GRAPH_VERSION if it looks like a Graph version ("v27.0"), else the default. */
+export function metaGraphVersion(override?: string | null): string {
+  const v = override?.trim();
+  return v && /^v\d{1,3}\.\d$/.test(v) ? v : META_GRAPH_VERSION_DEFAULT;
+}
 
 export interface MetaRouteSlice {
   /** phone_number_id for message traffic, WABA id for template and account updates. */
@@ -147,6 +159,16 @@ export function routeMetaWebhook(payload: unknown): MetaRouteSlice[] {
             slice: { type: 'state_sync', item: it },
           });
         }
+      } else if (wabaId && field === 'business_capability_update') {
+        // The business portfolio's messaging limit changed (shared by every number in it).
+        const limit = portfolioMessagingLimit(value.max_daily_conversations_per_business);
+        if (!limit) continue;
+        out.push({
+          externalAccountId: wabaId,
+          dedupeKey: `capability:${wabaId}:${limit}:${String(entry?.time ?? '')}`.slice(0, 200),
+          topic: field,
+          slice: { type: field, value },
+        });
       } else if (wabaId && field === 'flows') {
         // Flow status changes and endpoint health alerts, keyed by the WABA.
         const flowId = value.flow_id;
@@ -430,10 +452,18 @@ export function parseMetaSlice(slice: unknown): NormalizedEvent[] {
       },
     ];
   }
+  if (s.type === 'business_capability_update') {
+    const limit = portfolioMessagingLimit(obj(s.value)?.max_daily_conversations_per_business);
+    return limit ? [{ kind: 'account_update', field: 'messaging_limit', value: limit }] : [];
+  }
   if (s.type === 'phone_number_quality_update') {
     const v = obj(s.value);
     const out: NormalizedEvent[] = [];
-    const limit = str(v?.current_limit);
+    // Portfolio limit first (Meta moved limits to the business portfolio); the old per-number
+    // current_limit only when the new field is absent.
+    const limit =
+      portfolioMessagingLimit(v?.max_daily_conversations_per_business) ??
+      portfolioMessagingLimit(v?.current_limit);
     if (limit) out.push({ kind: 'account_update', field: 'messaging_limit', value: limit });
     const event = str(v?.event);
     if (event === 'FLAGGED' || event === 'UNFLAGGED')
@@ -615,6 +645,15 @@ export function metaErrorKind(
     case 131048:
     case 368:
       return { kind: 'quality_paused', retryable: false };
+    // Marketing Messages, never retried (the delivery map in delivery.ts explains each):
+    // 131049 healthy-ecosystem limit for this person; 131066 its successor for template quality
+    // or max price (from Mar 2027); 131063 the brand turned off marketing on the Cloud API;
+    // 131065 max price is not available in the customer's country.
+    case 131049:
+    case 131066:
+    case 131063:
+    case 131065:
+      return { kind: 'bad_request', retryable: false };
     case 131026:
     case 131021:
     case 131030:
@@ -631,11 +670,16 @@ export function metaErrorKind(
     case 132015:
     case 132016:
       return { kind: 'template_not_approved', retryable: false };
+    // 134101: Marketing Messages API template still syncing with ads (about 10 minutes).
     case 131000:
     case 131016:
     case 1:
     case 2:
+    case 134101:
       return { kind: 'provider_unavailable', retryable: true };
+    // Marketing Messages API: template not available (ad sync failed, account not eligible).
+    case 134102:
+      return { kind: 'bad_request', retryable: false };
     // Calling (1380xx). Meta sends some with HTTP 401, which must not look like an expired token.
     case 138006:
       return { kind: 'not_opted_in', retryable: false };
@@ -726,13 +770,89 @@ export function marketingMessagesStatus(raw: unknown): MarketingMessagesStatus {
   }
 }
 
-/** Meta error codes on /marketing_messages that mean "send this one on the Cloud API instead". */
-export const MM_API_FALLBACK_CODES: readonly string[] = [
+/**
+ * Meta error codes on /marketing_messages that mean "this template is not marketing after all":
+ * it may go on the Cloud API /messages endpoint, which is allowed for non-marketing templates.
+ */
+export const MM_API_NOT_MARKETING_CODES: readonly string[] = [
   '131055', // only marketing templates (our category was out of date)
   '134100', // only marketing messages supported
+];
+
+/**
+ * Meta error codes on /marketing_messages where the template is marketing but the MM API cannot
+ * take it right now. Only a number with the explicit Cloud API fallback setting (marketing_route
+ * 'cloud_api', allowed until the sunset) sends these on the Cloud API.
+ */
+export const MM_API_SYNC_CODES: readonly string[] = [
   '134101', // template still syncing with ads (about 10 minutes)
   '134102', // template unavailable: ad sync failed or the account is not eligible
 ];
+
+/** Every code that used to mean "send this one on the Cloud API instead". */
+export const MM_API_FALLBACK_CODES: readonly string[] = [
+  ...MM_API_NOT_MARKETING_CODES,
+  ...MM_API_SYNC_CODES,
+];
+
+/**
+ * Meta's portfolio messaging limit in our stored form (TIER_250, TIER_2K, TIER_10K, TIER_100K,
+ * TIER_UNLIMITED). Accepts the new whatsapp_business_manager_messaging_limit / webhook
+ * max_daily_conversations_per_business (a tier name or a number such as 2000), and the old
+ * messaging_limit_tier names. -1 means unlimited. Anything else gives null.
+ */
+export function portfolioMessagingLimit(raw: unknown): string | null {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw === -1) return 'TIER_UNLIMITED';
+    if (!Number.isInteger(raw) || raw <= 0) return null;
+    return raw % 1000 === 0 ? `TIER_${raw / 1000}K` : `TIER_${raw}`;
+  }
+  if (typeof raw === 'string') {
+    const t = raw.trim().toUpperCase();
+    if (/^-?\d+$/.test(t)) return portfolioMessagingLimit(Number(t));
+    if (t === 'UNLIMITED' || t === 'TIER_UNLIMITED') return 'TIER_UNLIMITED';
+    if (/^TIER_\d{1,6}K?$/.test(t)) return t;
+  }
+  const o = obj(raw);
+  // Some responses wrap it: { messaging_limit: "TIER_2K" } or { tier: ... }.
+  if (o) return portfolioMessagingLimit(o.messaging_limit ?? o.tier ?? o.value);
+  return null;
+}
+
+/** A Marketing Messages API user action (click or landing_page_view) from the messages webhook. */
+export interface MetaUserAction {
+  action: 'click' | 'landing_page_view' | 'other';
+  occurredAt: Date;
+  trackingToken?: string;
+  clickId?: string;
+}
+
+/**
+ * Reads `value.user_actions` from a messages webhook change (Marketing Messages API click and
+ * landing_page_view events, added 23 Sep 2026). Both keys are optional and omitted, never null.
+ * We do not store these yet: the router ignores them safely and our own short-link redirect
+ * stays the source of click data. Unknown shapes give [].
+ * https://developers.facebook.com/documentation/business-messaging/whatsapp/marketing-messages/track-landing-page-views/
+ */
+export function parseMetaUserActions(value: unknown): MetaUserAction[] {
+  const out: MetaUserAction[] = [];
+  for (const a of arr(obj(value)?.user_actions)) {
+    const o = obj(a);
+    const type = str(o?.action_type)?.toLowerCase();
+    if (!o || !type) continue;
+    const data = obj(o.marketing_messages_link_click_data);
+    const trackingToken = str(data?.tracking_token);
+    const clickId = str(data?.click_id);
+    out.push({
+      action:
+        type === 'landing_page_view' ? 'landing_page_view' : type === 'click' ? 'click' : 'other',
+      occurredAt: tsToDate(o.timestamp),
+      ...(trackingToken ? { trackingToken } : {}),
+      ...(clickId ? { clickId } : {}),
+    });
+  }
+  return out;
+}
 
 /** Where a message actually went, from the status webhook's pricing category. */
 export function routeFromPricing(category: string | undefined): 'mm_api' | 'cloud_api' | null {

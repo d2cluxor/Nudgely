@@ -2,11 +2,13 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { can } from '@nudgely/core';
-import { getApprovalSettings, getSendingRules } from '@nudgely/db';
+import { getApprovalSettings, getRetrySettings, getSendingRules } from '@nudgely/db';
 import { saveApprovalSettingsAction } from '@/app/campaign-actions';
 import { saveSendingRulesAction } from '@/app/sending-rules-actions';
+import { saveRetrySettingsAction } from '@/app/smart-retry-actions';
 import { ApprovalSettingsForm } from '@/components/campaign-approval';
 import { SendingRulesForm } from '@/components/sending-rules-form';
+import { RetrySettingsForm } from '@/components/smart-retry-forms';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
@@ -26,9 +28,10 @@ export default async function SendingRulesPage({ params }: { params: Promise<{ s
   const { user, membership } = await requireMembership(slug);
   if (!can(membership.role, 'workspace.settings.read')) notFound();
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
-  const [s, approval] = await Promise.all([
+  const [s, approval, retry] = await Promise.all([
     getSendingRules(appPool(), actor),
     getApprovalSettings(appPool(), actor),
+    getRetrySettings(appPool(), actor),
   ]);
   const canEdit = can(membership.role, 'workspace.settings.edit');
   const held = s.heldBack;
@@ -56,6 +59,26 @@ export default async function SendingRulesPage({ params }: { params: Promise<{ s
           <SendingRulesForm
             action={saveSendingRulesAction.bind(null, slug)}
             current={{ quiet: s.quiet, dailyCap: s.dailyCap, weeklyCap: s.weeklyCap }}
+            canEdit={canEdit}
+          />
+        </section>
+        <section
+          aria-labelledby="retry-title"
+          className="rounded-lg border border-border bg-surface p-5"
+        >
+          <h2 id="retry-title" className="font-semibold">
+            Automatic resend
+          </h2>
+          <p className="mb-4 text-sm text-fg-muted">
+            WhatsApp limits how many marketing messages one person gets from all brands, and holds
+            back the rest (error 131049). Nudgely can send each held-back campaign message once
+            more, later: only if the customer still allows marketing, the campaign was not
+            cancelled, the offer has not ended, and inside your quiet hours. New campaigns start
+            with this; you can change it per campaign.
+          </p>
+          <RetrySettingsForm
+            action={saveRetrySettingsAction.bind(null, slug)}
+            current={retry.autoRetryHours}
             canEdit={canEdit}
           />
         </section>

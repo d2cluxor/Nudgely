@@ -3,7 +3,7 @@ import {
   APP_SUBSCRIPTION_CANCEL_MUTATION,
   APP_SUBSCRIPTION_CREATE_MUTATION,
   ORDER_MARK_PAID_MUTATION,
-  SHOPIFY_API_VERSION_DEFAULT,
+  shopifyApiVersion,
   SHOPIFY_WEBHOOK_TOPICS,
   SHOP_QUERY,
   SYNC_PAGE_SIZE,
@@ -54,7 +54,7 @@ export class ShopifyAdminClient {
   readonly #sleep: (ms: number) => Promise<void>;
 
   constructor(opts: ShopifyOptions = {}) {
-    this.#o = { apiVersion: SHOPIFY_API_VERSION_DEFAULT, timeoutMs: 20_000, ...opts };
+    this.#o = { timeoutMs: 20_000, ...opts, apiVersion: shopifyApiVersion(opts.apiVersion) };
     this.#fetch = opts.fetch ?? fetch;
     this.#sleep = opts.sleep ?? sleepMs;
   }

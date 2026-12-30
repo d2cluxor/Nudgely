@@ -19,7 +19,7 @@ use_legacy_install_flow = true
 redirect_urls = ["https://app.example.com/api/shopify/callback"]
 
 [webhooks]
-api_version = "2025-07"
+api_version = "2026-10"
 
   # Mandatory privacy webhooks. All other topics are subscribed per shop at connect time.
   [[webhooks.subscriptions]]

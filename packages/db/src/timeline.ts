@@ -1,4 +1,4 @@
-import { assertCan, can, cartTotal, formatMoney, formatPaise, interactivePreview, orderStatusLabel, parseInteractive, type CartItem, type WorkspaceRole } from '@nudgely/core';
+import { assertCan, can, cartTotal, failureInfo, formatMoney, formatPaise, interactivePreview, orderStatusLabel, parseInteractive, type CartItem, type WorkspaceRole } from '@nudgely/core';
 import { exitLabel, skipLabel } from './journeys';
 import { MEDIA_JSON, mediaRefFrom, type MediaRef } from './media';
 import { withWorkspace, type Pool } from './with-workspace';
@@ -136,11 +136,11 @@ export async function contactTimeline(
         id: string; at: Date; channel: string; status: string; rendered: Record<string, unknown>; components: unknown;
         template: string | null; campaign_id: string | null; campaign: string | null; journey_id: string | null; journey: string | null;
         idempotency_key: string | null; delivered_at: Date | null; read_at: Date | null; first_clicked_at: Date | null;
-        skip_reason: string | null; error_message: string | null; media: unknown;
+        skip_reason: string | null; error_message: string | null; error_code: string | null; media: unknown;
       }>(
         `select m.id, coalesce(m.sent_at, m.created_at) as at, m.channel::text, m.status::text, m.rendered,
                 v.components, t.name as template, m.campaign_id, c.name as campaign, m.journey_id, j.name as journey,
-                m.idempotency_key, m.delivered_at, m.read_at, m.first_clicked_at, m.skip_reason, m.error_message,
+                m.idempotency_key, m.delivered_at, m.read_at, m.first_clicked_at, m.skip_reason, m.error_message, m.error_code,
                 case when f.id is not null then ${MEDIA_JSON} end as media
            from messages m
            left join media_files f on f.id = case when m.rendered->'media'->>'id' ~ '^[0-9a-f-]{36}$' then (m.rendered->'media'->>'id')::uuid end
@@ -244,9 +244,11 @@ export async function contactTimeline(
         const session = !m.template;
         const problem =
           m.status === 'failed'
-            ? m.error_message
+            ? m.error_message && /\s/.test(m.error_message)
               ? `Not delivered: ${m.error_message.slice(0, 160)}`
-              : PROBLEM.failed!
+              : m.error_code || m.error_message
+                ? `Not delivered: ${failureInfo(/^\d+$/.test(m.error_message ?? '') ? m.error_message : (m.error_code ?? m.error_message)).label}`
+                : PROBLEM.failed!
             : m.skip_reason
               ? `Not sent: ${skipLabel(m.skip_reason)}`
               : (PROBLEM[m.status] ?? null);

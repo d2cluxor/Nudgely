@@ -79,7 +79,7 @@ function webPushFromEnv() {
 }
 let envExpo: ReturnType<typeof expoPushSender> | undefined;
 
-function senders(services: TaskServices) {
+export function senders(services: TaskServices) {
   return {
     mail: services.systemMail ?? mailFromEnv(),
     web: services.pushSender ?? webPushFromEnv(),

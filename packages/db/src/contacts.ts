@@ -421,7 +421,9 @@ export async function changeConsentManually(
 // ---------------------------------------------------------------------------
 // Send-time gate (FR-CNS-009) and consent export (FR-CNS-011)
 // ---------------------------------------------------------------------------
-export type SendDecision = { allowed: true } | { allowed: false; reason: 'no_address' | 'suppressed' | 'consent_withdrawn' | 'consent_unknown' };
+export type SendDecision =
+  | { allowed: true }
+  | { allowed: false; reason: 'no_address' | 'suppressed' | 'consent_withdrawn' | 'consent_unknown' | 'consent_expired' };
 
 /** Re-checked at the moment of send, inside the sending transaction. */
 export async function checkSendable(
@@ -433,9 +435,12 @@ export async function checkSendable(
   purpose: 'marketing' | 'transactional',
   opts: { orderDerivedTransactional?: boolean } = {},
 ): Promise<SendDecision> {
-  const c = await db.query<{ phone_e164: string | null; email: string | null; state: ConsentState | null }>(
+  // F5 (093): granted consent past its expiry counts as expired (TRAI/DPDP consent register).
+  const c = await db.query<{ phone_e164: string | null; email: string | null; state: ConsentState | null; expired: boolean | null }>(
     `select c.phone_e164, c.email::text,
-            (select status::text from consents k where k.contact_id = c.id and k.channel = $2 and k.purpose = $3) as state
+            (select status::text from consents k where k.contact_id = c.id and k.channel = $2 and k.purpose = $3) as state,
+            (select k.status = 'granted' and k.expires_at is not null and k.expires_at <= now()
+               from consents k where k.contact_id = c.id and k.channel = $2 and k.purpose = $3) as expired
        from contacts c where c.id = $1 and c.deleted_at is null and c.pseudonymised_at is null`,
     [contactId, channel, purpose],
   );
@@ -447,6 +452,7 @@ export async function checkSendable(
   const s = await db.query('select 1 from suppression_list where channel = $1 and address_hmac = $2 and (expires_at is null or expires_at > now())', [channel, hmac]);
   if (s.rowCount) return { allowed: false, reason: 'suppressed' };
 
+  if (row.expired) return { allowed: false, reason: 'consent_expired' };
   const state = row.state ?? 'unknown';
   if (consentAllows(purpose, state, opts)) return { allowed: true };
   return { allowed: false, reason: state === 'withdrawn' ? 'consent_withdrawn' : 'consent_unknown' };

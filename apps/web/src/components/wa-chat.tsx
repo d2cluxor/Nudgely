@@ -594,6 +594,7 @@ export function WaConversation({
   empty,
   mediaBase,
   noteActions,
+  sentActions,
   channelLabel = 'WhatsApp',
 }: {
   /** Shown in the banner: "WhatsApp", or "Instagram and WhatsApp". */
@@ -604,6 +605,8 @@ export function WaConversation({
   mediaBase?: string;
   /** Team inbox: controls shown on an internal note (e.g. delete). */
   noteActions?: (note: Extract<TimelineItem, { kind: 'note' }>) => React.ReactNode;
+  /** Team inbox: controls under a message we sent (e.g. retry a failed one). */
+  sentActions?: (m: Extract<TimelineItem, { kind: 'sent' }>) => React.ReactNode;
 }) {
   const sorted = [...items].sort(
     (a, b) => a.at.getTime() - b.at.getTime() || a.id.localeCompare(b.id),
@@ -649,6 +652,13 @@ export function WaConversation({
         </WaBubble>,
       );
       lastSide = 'out';
+      const actions = sentActions ? sentActions(it) : null;
+      if (actions)
+        out.push(
+          <div key={`a-${it.id}`} className="-mt-0.5 flex justify-end">
+            {actions}
+          </div>,
+        );
       if (it.source.type === 'ai' && it.source.handoff) {
         out.push(
           <WaNote key={`h-${it.id}`} icon={UserRound}>

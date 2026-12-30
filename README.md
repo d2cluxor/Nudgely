@@ -1029,6 +1029,57 @@ close, notes, a Home summary for today, the "taking chats" switch and notificati
 - The worker needs `RESEND_API_KEY`, `MAIL_FROM` and `APP_BASE_URL` (or `BETTER_AUTH_URL`) for the emails, and VAPID keys for push. Migration 088.
 - Not built yet: audience by feature or channel; the What's new link on the phone layout (phones reach it through the banner, email or push).
 
+## Platform upkeep (Meta and Shopify, 2027 deadlines)
+
+- **API versions:** Meta Graph API v27.0 and Shopify Admin API 2026-10 by default, each set in one place. Override with `META_GRAPH_VERSION` / `SHOPIFY_API_VERSION`. Meta v23.0 stops on 8 Oct 2027; Shopify 2026-10 works until 16 Oct 2027, so move to the next version before then.
+- **Marketing goes through the Marketing Messages API only** (no Cloud API fallback). A template Meta says isn't marketing goes out as a normal message. "Use the plain Cloud API instead" is still allowed for numbers added before 13 Apr 2027, refused for newer numbers, and ignored for everyone from 13 Oct 2027. Settings → Channels warns when a number isn't ready for the Marketing Messages API.
+- **New WhatsApp failure reasons:** 131063 (marketing switched off on the Cloud API), 131065 (max price not offered in that country), 131066 (held back for template quality or price; replaces 131049 for that case from March 2027). 131049 stays as the per-person marketing limit.
+- **Messaging limits are per business portfolio:** all numbers in a portfolio share Meta's daily limit. Nudgely reads the new field (falls back to the old one) and shows it in Settings → Channels.
+- **Landing page views:** Meta's `landing_page_view` events are accepted safely but not stored yet; click data comes from Nudgely's short links.
+
+## Shopify App Pricing
+
+- `SHOPIFY_PRICING_MODE=billing_api` (default) keeps the old behaviour: Nudgely creates the Shopify charge.
+- With `managed`, plans and prices are set in the Partner Dashboard (Shopify App Pricing). "Pay through Shopify" opens Shopify's plan page; Nudgely picks up the plan from the `app_subscriptions/update` webhook and Shopify's API (on "Check my Shopify plan", when the app opens in Shopify admin, and every 10 minutes in the worker). Map Shopify plan names with `SHOPIFY_PLAN_MAP`, e.g. `Starter=starter,Growth=growth,Scale=scale`; set `SHOPIFY_APP_HANDLE` if the handle isn't `nudgely`. Plan changes and cancelling then happen on Shopify's page.
+- Partner Dashboard steps: App distribution → your app → Shopify App Store listing → Pricing content → Manage → Settings → Shopify App Pricing, monthly; create plans (USD, up to 8), trial length, a $0 private test plan for review, and the welcome link to the app home.
+
+## Smart retries
+
+- **Resend after WhatsApp's marketing limit (131049):** WhatsApp caps how many marketing messages one person gets from all brands and holds back the rest. Nudgely can send each held-back campaign message once more, 24, 48 or 72 hours later (default 48; Settings → Sending rules, changeable per campaign). It only goes if the customer still allows marketing, the campaign wasn't cancelled, the offer hasn't ended (template validity, the offer countdown, or the campaign's "Offer ends" time) and it's inside sending hours. Never resent twice. Results show "Resent after Meta's limit: N, delivered M". Messages Meta held back for template quality or price (131066) are not resent automatically.
+- **Resend to failed:** on a sent campaign, see how many failed and why, then create a draft campaign for people whose failure may clear with time (marketing limit, temporary problems, not reachable then). Wrong numbers, people not on WhatsApp, opt-outs and blocks are left out.
+- **SMS or email backup:** a WhatsApp campaign can send an SMS (approved promotional DLT template) and/or an email to people WhatsApp didn't reach, once per person, only with consent on that channel. SMS rules (DND, 10 am–9 pm) still apply. Results show backup counts.
+- **Retry in the inbox:** an undelivered message shows why; where it can help, Retry sends it again as a new message (replies within 24 hours of the customer's last message, and templates). Every retry is in the audit log. Migration 090.
+
+## Health alerts and the safety brake
+
+- Nudgely watches sending and tells owners and admins when something goes wrong, so messages never stop quietly. Every 5 minutes (and within a minute of an update from Meta) it checks: messages stopped going out; many failed in the last hour; WhatsApp token, email domain, SMS sender, Shopify store or payment gateway stopped working; WhatsApp quality yellow or red, number restricted, daily limit lowered; a template used by a live journey or campaign paused or rejected; Meta stopped sending updates.
+- Each problem shows in the bell and goes by email and push (optionally by WhatsApp to your own phone, using one of your approved utility templates). At most one reminder a day; "I'm on it" stops reminders; a "back to normal" note when it clears. Channels and limits in Settings → Alerts and safety brake; every alert is in the alert history.
+- **Safety brake:** while a campaign sends, if too many fail (default over 30% of the last 200), customers block (over 3%) or opt out (over 2%), Meta refuses messages as spam, or quality turns red or the number is restricted, the campaign pauses with the reason and numbers. It never restarts by itself: an owner or admin resumes after confirming, or cancels. Journeys are covered by the alerts, not the brake.
+- Nudgely support sees brands with open alerts in Console → Alerts. Migration 091. Default thresholds are starting guesses to tune in beta.
+
+## Fair billing and support
+
+- **Price lock:** the price you sign up at stays the same for at least 12 months. Any later rise comes with 30 days' notice by email and in the app, never before the lock ends. Billing shows "Your price is locked until <date>". (Agency markup is on top of the locked base price; Shopify charges keep Shopify's own fixed price.)
+- **Free trial, no card:** reminders 3 days and 1 day before it ends. When it ends, marketing stops until you pick a plan; order updates keep going and nothing is deleted.
+- **No surprises at renewal:** emails 7 days and 1 day before every paid renewal; one-click cancel from Billing (reason optional); the plan works until the end of the paid period.
+- **Refundable wallet:** ask for unused wallet balance back any time from Billing. A Nudgely owner approves it; the money goes back through the gateway you paid with (Razorpay or Cashfree, payments up to 180 days old), with GST and a credit note; older payments are paid by bank transfer.
+- **Billing policy** at `/billing-policy` in plain words, including GST.
+- **Help inside the app:** open a ticket from Help (optional screenshot), follow replies, get an email when we answer. First-reply target: 4 business hours on paid plans, 1 business day on trial (Mon–Sat 10:00–19:00 IST). `SUPPORT_WHATSAPP_NUMBER` shows a "WhatsApp us" button; `SUPPORT_HOLIDAYS` (YYYY-MM-DD, comma separated) adds days off — add festivals like Diwali each year.
+- **Status page** at `/status`: website, WhatsApp sending, webhooks, email and SMS, from live checks plus incidents our team posts; an open incident shows a banner on every dashboard.
+- **Nudgely team:** Console → Support lists every ticket (filters: status, plan, overdue, mine, unassigned); assign, reply, internal notes, status, approve wallet refunds (owners only), post status incidents. Every action is logged. Migration 092.
+
+## Privacy and DPDP (India)
+
+Under India's DPDP Act each brand is the data fiduciary and Nudgely is its data processor. Legal text is a starting draft, to be reviewed by a lawyer.
+
+- **Data Processing Agreement** at `/legal/dpa`: the owner accepts it in Settings → Privacy (who, when, which version). A new version comes with 30 days' notice and must be accepted again.
+- **Sub-processors** at `/legal/sub-processors`; owners get 30 days' notice of changes, in the app and by email.
+- **Consent register:** every consent and withdrawal keeps its purpose, channel, source, the notice shown and an optional expiry. Brands can make marketing consent expire after a set number of days per channel (off by default, because TRAI's exact periods aren't confirmed). Expired or withdrawn consent stops marketing at the central send check. Download the register as CSV.
+- **Consent Managers:** registered Consent Managers can send signed consents and withdrawals (HMAC or JWS) to a per-brand endpoint; withdrawals take effect at once. See `docs/compliance/consent-manager-framework.md`.
+- **Customer requests:** find a customer, download their data (JSON/CSV), correct it, erase it, and track each request against a due date (default 30 days, 1–90). Customers can also use a no-login form confirmed by an email link; it shows the grievance officer.
+- **Breach notices:** for an incident involving personal data, staff draft a notice per brand in the console and send it in the app and by email, recording when each brand was told (Nudgely promises 24 hours in the DPA; the brand's 72-hour report to the Board is the brand's duty). Brands get templates for customers and the Board.
+- **Proof of erasure:** each completed erasure has a certificate (PDF or JSON with a SHA-256 hash) holding no personal data. Migration 093.
+
 ## Security programme (ISO 27001 / SOC 2 — console → Compliance)
 
 There is **no certificate yet**. This builds the evidence an auditor asks for, so it piles up as

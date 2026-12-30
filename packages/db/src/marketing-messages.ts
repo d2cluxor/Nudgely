@@ -1,4 +1,10 @@
-import { assertCan, type MarketingMessagesStatus, type WorkspaceRole } from '@nudgely/core';
+import {
+  assertCan,
+  cloudApiBlockMessage,
+  cloudApiMarketingBlock,
+  type MarketingMessagesStatus,
+  type WorkspaceRole,
+} from '@nudgely/core';
 import { ProviderError, type AdapterContext } from '@nudgely/core/ports';
 import type { CredentialVault } from './credentials';
 import { sendAccount } from './whatsapp';
@@ -13,7 +19,7 @@ import { withWorkspace, type Pool } from './with-workspace';
  */
 export class MarketingMessagesError extends Error {
   constructor(
-    public readonly code: 'not_found' | 'no_business' | 'already' | 'meta_error',
+    public readonly code: 'not_found' | 'no_business' | 'already' | 'meta_error' | 'not_allowed',
     message: string,
   ) {
     super(message);
@@ -135,11 +141,30 @@ export async function requestMarketingMessages(
   return 'requested';
 }
 
-/** Owner/admin: send this number's marketing through the Marketing Messages API or the Cloud API. */
-export async function setMarketingRoute(pool: Pool, actor: Actor, accountId: string, route: 'mm_api' | 'cloud_api'): Promise<void> {
+/**
+ * Owner/admin: send this number's marketing through the Marketing Messages API (the default) or,
+ * as an explicit fallback, the plain Cloud API. The fallback is refused for numbers added from
+ * 13 Apr 2027 and for everyone from 13 Oct 2027 (Meta's sunset); switching back is always allowed.
+ */
+export async function setMarketingRoute(
+  pool: Pool,
+  actor: Actor,
+  accountId: string,
+  route: 'mm_api' | 'cloud_api',
+  now = new Date(),
+): Promise<void> {
   assertCan(actor.role, 'channels.manage');
   if (!isUuid(accountId) || (route !== 'mm_api' && route !== 'cloud_api')) throw new MarketingMessagesError('not_found', 'Number not found.');
   await withWorkspace(pool, userCtx(actor), async (db) => {
+    if (route === 'cloud_api') {
+      const a = await db.query<{ since: Date | null }>(
+        `select coalesce(connected_at, created_at) as since from channel_accounts where id = $1 and provider = 'meta_cloud'`,
+        [accountId],
+      );
+      if (!a.rows[0]) throw new MarketingMessagesError('not_found', 'Number not found.');
+      const block = cloudApiMarketingBlock(a.rows[0].since, now);
+      if (block) throw new MarketingMessagesError('not_allowed', cloudApiBlockMessage(block));
+    }
     const r = await db.query(
       `update channel_accounts set marketing_route = $2, updated_at = now()
         where id = $1 and provider = 'meta_cloud' and marketing_route is distinct from $2`,

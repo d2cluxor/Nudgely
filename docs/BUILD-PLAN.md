@@ -114,6 +114,17 @@ sales to Meta stay off by default with a one-click switch.
 The older tables below stay for history: steps 6–10 and 13–18 are now inside phases A and B, and
 step 11 (admin console) is mostly done as the platform console at `/admin`.
 
+## Phase F — must-do items from the Dec 2026 research
+
+| #   | Item                                                                                                                      | Status  |
+| --- | ------------------------------------------------------------------------------------------------------------------------- | ------- |
+| F1  | Meta/Shopify upkeep: Graph v27, Admin API 2026-10, MM API only, codes 131063/131065/131066, portfolio limits              | ✅ Done |
+| F2  | Smart retries: auto-resend after marketing limit, resend to failed, SMS/email backup, inbox retry (090)                   | ✅ Done |
+| F3  | Health alerts and campaign safety brake (091)                                                                             | ✅ Done |
+| F4  | Fair billing (price lock, no-card trial, refundable wallet, policy) and support (tickets, SLA, status page) (092)         | ✅ Done |
+| F5  | DPDP/TRAI pack: DPA, consent register with expiry, Consent Managers, rights requests, breach notices, erasure proof (093) | ✅ Done |
+| F6  | Shopify App Pricing (managed pricing mode)                                                                                | ✅ Done |
+
 ## Defaults chosen for the open questions
 
 These keep the work moving. Each one can be changed later, and the code keeps every choice in one

@@ -341,16 +341,17 @@ describe('Marketing Messages API', () => {
     expect(f.calls[2]!.url).toMatch(/\/messages$/);
   });
 
-  it('falls back to the Cloud API once when Meta refuses the template there, not for other errors', async () => {
+  it('sends marketing on the MM API only (product_policy STRICT), never falling back for ad-sync errors', async () => {
     const f = fakeFetch([
       { status: 400, body: { error: { code: 134101, message: 'Your template is still syncing' } } },
-      ok,
     ]);
     const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn });
-    expect(await meta.sendTemplate(ctx, { ...tpl, category: 'marketing' })).toMatchObject({
-      route: 'cloud_api',
+    await expect(meta.sendTemplate(ctx, { ...tpl, category: 'marketing' })).rejects.toMatchObject({
+      providerCode: '134101',
+      retryable: true,
     });
-    expect(f.calls.map((c) => c.url.split('/').pop())).toEqual(['marketing_messages', 'messages']);
+    expect(f.calls.map((c) => c.url.split('/').pop())).toEqual(['marketing_messages']);
+    expect(f.calls[0]!.body).toMatchObject({ product_policy: 'STRICT' });
     const g = fakeFetch([
       { status: 400, body: { error: { code: 131026, message: 'Message undeliverable' } } },
     ]);
@@ -363,6 +364,87 @@ describe('Marketing Messages API', () => {
       providerCode: '131026',
     });
     expect(g.calls).toHaveLength(1);
+  });
+
+  it('sends on /messages when Meta says the template is not marketing after all', async () => {
+    const f = fakeFetch([
+      { status: 400, body: { error: { code: 131055, message: 'Only marketing templates' } } },
+      ok,
+    ]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn });
+    expect(await meta.sendTemplate(ctx, { ...tpl, category: 'marketing' })).toMatchObject({
+      route: 'cloud_api',
+    });
+    expect(f.calls.map((c) => c.url.split('/').pop())).toEqual(['marketing_messages', 'messages']);
+    expect(f.calls[1]!.body).not.toHaveProperty('product_policy');
+  });
+
+  it('with the Cloud API fallback setting, moves to the MM API when marketing is off there (131063)', async () => {
+    const f = fakeFetch([
+      {
+        status: 400,
+        body: { error: { code: 131063, message: 'Marketing disabled on Cloud API' } },
+      },
+      ok,
+    ]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn });
+    const cloud = { ...ctx, account: { ...ctx.account, marketingRoute: 'cloud_api' as const } };
+    expect(await meta.sendTemplate(cloud, { ...tpl, category: 'marketing' })).toMatchObject({
+      route: 'mm_api',
+    });
+    expect(f.calls.map((c) => c.url.split('/').pop())).toEqual(['messages', 'marketing_messages']);
+    // A utility template refused with 131063 is not rerouted.
+    const g = fakeFetch([{ status: 400, body: { error: { code: 131063 } } }]);
+    await expect(
+      new MetaCloudWhatsAppProvider({ fetch: g.fn }).sendTemplate(cloud, {
+        ...tpl,
+        category: 'utility',
+      }),
+    ).rejects.toMatchObject({ providerCode: '131063', retryable: false });
+    expect(g.calls).toHaveLength(1);
+  });
+
+  it('reads the portfolio messaging limit, falling back to the old field', async () => {
+    const f = fakeFetch([
+      {
+        body: {
+          quality_rating: 'GREEN',
+          whatsapp_business_manager_messaging_limit: 'TIER_2K',
+          messaging_limit_tier: 'TIER_1K',
+          status: 'CONNECTED',
+        },
+      },
+      { body: { currency: 'INR' } },
+    ]);
+    const meta = new MetaCloudWhatsAppProvider({ fetch: f.fn });
+    expect(await meta.getPhoneHealth(ctx)).toMatchObject({ messagingLimitTier: 'TIER_2K' });
+    expect(f.calls[0]!.url).toContain(
+      'fields=quality_rating,whatsapp_business_manager_messaging_limit,messaging_limit_tier,status',
+    );
+    // Old field only.
+    const g = fakeFetch([{ body: { messaging_limit_tier: 'TIER_10K' } }, { body: {} }]);
+    expect(await new MetaCloudWhatsAppProvider({ fetch: g.fn }).getPhoneHealth(ctx)).toMatchObject({
+      messagingLimitTier: 'TIER_10K',
+    });
+    // A Graph version that does not know the new field (error 100): ask again without it.
+    const h = fakeFetch([
+      { status: 400, body: { error: { code: 100, message: 'nonexisting field' } } },
+      { body: { messaging_limit_tier: 'TIER_250' } },
+      { body: {} },
+    ]);
+    expect(await new MetaCloudWhatsAppProvider({ fetch: h.fn }).getPhoneHealth(ctx)).toMatchObject({
+      messagingLimitTier: 'TIER_250',
+    });
+    expect(h.calls[1]!.url).toContain('fields=quality_rating,messaging_limit_tier,status');
+  });
+
+  it('uses Graph v27.0 unless told otherwise', async () => {
+    const f = fakeFetch([ok]);
+    await new MetaCloudWhatsAppProvider({ fetch: f.fn }).sendTemplate(ctx, {
+      ...tpl,
+      category: 'utility',
+    });
+    expect(f.calls[0]!.url).toBe('https://graph.facebook.com/v27.0/106540352242922/messages');
   });
 
   it('sends the delivery window with marketing template submissions only', async () => {

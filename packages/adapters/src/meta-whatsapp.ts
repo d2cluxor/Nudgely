@@ -3,10 +3,11 @@ import {
   type CatalogProduct,
   templateMediaIds,
   toSubmissionComponents,
-  META_GRAPH_VERSION_DEFAULT,
-  MM_API_FALLBACK_CODES,
+  metaGraphVersion,
+  MM_API_NOT_MARKETING_CODES,
   marketingMessagesStatus,
   metaErrorKind,
+  portfolioMessagingLimit,
   type MarketingMessagesStatus,
   parseMetaSlice,
   routeMetaWebhook,
@@ -27,6 +28,17 @@ import {
   type WhatsAppTemplateInput,
 } from '@nudgely/core/ports';
 
+/** Meta's portfolio-level messaging limit field (replaces messaging_limit_tier). */
+const PORTFOLIO_LIMIT_FIELD = 'whatsapp_business_manager_messaging_limit';
+
+/** The portfolio limit if Meta sent it, else the deprecated per-number tier. */
+function messagingLimitOf(r: Record<string, unknown>): string | undefined {
+  return (
+    portfolioMessagingLimit(r[PORTFOLIO_LIMIT_FIELD]) ??
+    portfolioMessagingLimit(r.messaging_limit_tier) ??
+    undefined
+  );
+}
 /**
  * WhatsApp Business Cloud API (Meta Graph API) adapter. The credential is a long-lived access
  * token (a system-user token from the merchant's Meta Business, or the business token from
@@ -60,7 +72,7 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
   readonly #appSecret?: string;
 
   constructor(opts: MetaOptions = {}) {
-    const version = opts.graphVersion ?? META_GRAPH_VERSION_DEFAULT;
+    const version = metaGraphVersion(opts.graphVersion);
     this.#base = `${(opts.baseUrl ?? 'https://graph.facebook.com').replace(/\/+$/, '')}/${version}`;
     this.#fetch = opts.fetch ?? fetch;
     this.#timeout = opts.timeoutMs ?? 15_000;
@@ -240,23 +252,38 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
     status: string;
     onBizApp: boolean;
   }> {
-    const r = await this.#call(
-      null,
-      'GET',
-      `/${encodeURIComponent(phoneNumberId)}?fields=display_phone_number,verified_name,quality_rating,messaging_limit_tier,status,code_verification_status,is_on_biz_app,platform_type`,
-      undefined,
-      token,
+    const r = await this.#withLimitField((limitFields) =>
+      this.#call(
+        null,
+        'GET',
+        `/${encodeURIComponent(phoneNumberId)}?fields=display_phone_number,verified_name,quality_rating,${limitFields},status,code_verification_status,is_on_biz_app,platform_type`,
+        undefined,
+        token,
+      ),
     );
     const digits = String(r.display_phone_number ?? '').replace(/\D/g, '');
     return {
       phoneE164: digits ? `+${digits}` : '',
       verifiedName: String(r.verified_name ?? ''),
       qualityRating: typeof r.quality_rating === 'string' ? r.quality_rating : undefined,
-      messagingLimitTier:
-        typeof r.messaging_limit_tier === 'string' ? r.messaging_limit_tier : undefined,
+      messagingLimitTier: messagingLimitOf(r),
       status: typeof r.status === 'string' ? r.status : 'CONNECTED',
       onBizApp: r.is_on_biz_app === true,
     };
+  }
+
+  /**
+   * Meta moved messaging limits to the business portfolio and deprecated messaging_limit_tier.
+   * Ask for the new whatsapp_business_manager_messaging_limit with the old field as a fallback;
+   * if Meta does not know the new field on this Graph version (error 100), ask for the old one.
+   */
+  async #withLimitField(fetchWith: (limitFields: string) => Promise<Json>): Promise<Json> {
+    try {
+      return await fetchWith(`${PORTFOLIO_LIMIT_FIELD},messaging_limit_tier`);
+    } catch (err) {
+      if (!(err instanceof ProviderError) || err.providerCode !== '100') throw err;
+      return fetchWith('messaging_limit_tier');
+    }
   }
 
   async registerPhone(ctx: AdapterContext, pin: string): Promise<void> {
@@ -271,10 +298,12 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
   }
 
   async getPhoneHealth(ctx: AdapterContext) {
-    const r = await this.#call(
-      ctx,
-      'GET',
-      `/${this.#phone(ctx)}?fields=quality_rating,messaging_limit_tier,status,throughput`,
+    const r = await this.#withLimitField((limitFields) =>
+      this.#call(
+        ctx,
+        'GET',
+        `/${this.#phone(ctx)}?fields=quality_rating,${limitFields},status,throughput`,
+      ),
     );
     const level = String((r.throughput as Json | undefined)?.level ?? '');
     // Indian accounts must be billed in INR from 1 Jan 2027, so the check also reads the
@@ -293,8 +322,7 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
       ...(billingCurrency ? { billingCurrency } : {}),
       status: typeof r.status === 'string' ? r.status : 'CONNECTED',
       qualityRating: typeof r.quality_rating === 'string' ? r.quality_rating : undefined,
-      messagingLimitTier:
-        typeof r.messaging_limit_tier === 'string' ? r.messaging_limit_tier : undefined,
+      messagingLimitTier: messagingLimitOf(r),
       throughputMps: level === 'HIGH' ? 1000 : this.throughputMps,
     };
   }
@@ -426,24 +454,48 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
       },
       biz_opaque_callback_data: msg.clientReference,
     };
-    // Marketing templates go to the Marketing Messages API (BUILD-PLAN B1). Meta's default
-    // product_policy (CLOUD_API_FALLBACK) sends on the Cloud API while the business has not
-    // signed up; when Meta refuses the template there (re-categorised, still syncing with ads)
-    // we send it once on the Cloud API ourselves.
+    // Marketing templates go to the Marketing Messages API only (BUILD-PLAN B1; Meta ends
+    // marketing on the Cloud API on 13 Oct 2027). product_policy STRICT stops Meta from quietly
+    // sending them on the Cloud API. Only when Meta says the template is not marketing after all
+    // (131055, 134100) does it go to /messages. A template still syncing with ads (134101,
+    // 134102) fails here and is retried by the caller.
+    //
+    // marketingRoute 'cloud_api' is the explicit fallback setting (refused for numbers added from
+    // 13 Apr 2027 and ignored from 13 Oct 2027: see effectiveMarketingRoute). It sends on
+    // /messages, and when the brand has switched marketing off there (131063) sends once more
+    // on the MM API.
     if (msg.category === 'marketing' && ctx.account?.marketingRoute !== 'cloud_api') {
       try {
-        const r = await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/marketing_messages`, body);
+        const r = await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/marketing_messages`, {
+          ...body,
+          product_policy: 'STRICT',
+        });
         return { providerMessageId: firstMessageId(r), acceptedAt: new Date(), route: 'mm_api' };
       } catch (err) {
         if (
           !(err instanceof ProviderError) ||
-          !MM_API_FALLBACK_CODES.includes(err.providerCode ?? '')
+          !MM_API_NOT_MARKETING_CODES.includes(err.providerCode ?? '')
         )
           throw err;
       }
     }
-    const r = await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/messages`, body);
-    return { providerMessageId: firstMessageId(r), acceptedAt: new Date(), route: 'cloud_api' };
+    try {
+      const r = await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/messages`, body);
+      return { providerMessageId: firstMessageId(r), acceptedAt: new Date(), route: 'cloud_api' };
+    } catch (err) {
+      if (
+        msg.category !== 'marketing' ||
+        ctx.account?.marketingRoute !== 'cloud_api' ||
+        !(err instanceof ProviderError) ||
+        err.providerCode !== '131063'
+      )
+        throw err;
+      const r = await this.#call(ctx, 'POST', `/${this.#phone(ctx)}/marketing_messages`, {
+        ...body,
+        product_policy: 'STRICT',
+      });
+      return { providerMessageId: firstMessageId(r), acceptedAt: new Date(), route: 'mm_api' };
+    }
   }
 
   /** Marketing Messages API sign-up state of a WABA (marketing_messages_onboarding_status). */

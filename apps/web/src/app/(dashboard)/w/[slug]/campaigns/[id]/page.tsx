@@ -10,10 +10,13 @@ import {
   campaignApproval,
   campaignOptions,
   campaignResults,
+  campaignRetrySettings,
+  campaignRetryStats,
   followUpCounts,
   getApprovalSettings,
   getCampaign,
   needsApproval,
+  resendToFailedCounts,
   reviewCampaign,
   type CampaignDetail,
   type CampaignResults,
@@ -31,10 +34,13 @@ import {
   saveCampaignAction,
   scheduleCampaignAction,
 } from '@/app/campaign-actions';
+import { resendToFailedAction, saveCampaignRetryAction } from '@/app/smart-retry-actions';
 import { ApprovalDecision } from '@/components/campaign-approval';
 import { AutoRefresh, CampaignEditor, ScheduleForm } from '@/components/campaign-forms';
 import { CampaignStatusBadge } from '@/components/campaign-status';
+import { SafetyBrakePanel } from '@/components/safety-brake-panel';
 import { ActionButton } from '@/components/forms';
+import { CampaignRetryResults, CampaignRetrySettingsPanel } from '@/components/smart-retry-panels';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { isoToIstLocal } from '@/lib/ist';
@@ -76,6 +82,15 @@ export default async function CampaignPage({
     isDraft ? getApprovalSettings(appPool(), actor) : Promise.resolve(null),
     waiting ? campaignApproval(appPool(), actor, id) : Promise.resolve(null),
   ]);
+  // Smart retries (F2): resend after Meta's limit, SMS / email backup, "Resend to failed".
+  const whatsapp = c.channel === 'whatsapp';
+  const [retrySettings, retryStats, resendCounts] = await Promise.all([
+    whatsapp && canWrite ? campaignRetrySettings(appPool(), actor, id) : Promise.resolve(null),
+    whatsapp && c.run ? campaignRetryStats(appPool(), actor, id) : Promise.resolve(null),
+    whatsapp && (sentOnce || c.status === 'paused')
+      ? resendToFailedCounts(appPool(), actor, id)
+      : Promise.resolve(null),
+  ]);
   const asksApproval =
     !!review && !!approvalRule && needsApproval(approvalRule, membership.role, review.sendable);
   const live = c.status === 'running' || c.status === 'scheduled';
@@ -105,6 +120,15 @@ export default async function CampaignPage({
           <p role="alert" className="rounded-md bg-warning-bg p-3 text-sm text-warning">
             {c.statusReason}
           </p>
+        ) : null}
+
+        {c.status === 'paused' || c.status === 'cancelled' || c.status === 'running' ? (
+          <SafetyBrakePanel
+            slug={slug}
+            actor={actor}
+            campaignId={c.id}
+            remaining={c.run?.queued ?? 0}
+          />
         ) : null}
 
         {waiting ? (
@@ -323,6 +347,23 @@ export default async function CampaignPage({
         {c.run && results ? (
           <Results results={results} sent={c.run.sent} linkUrl={c.linkUrl} />
         ) : null}
+        {retrySettings && retrySettings.editable.autoRetry ? (
+          <CampaignRetrySettingsPanel
+            settings={retrySettings}
+            action={saveCampaignRetryAction.bind(null, slug, c.id)}
+          />
+        ) : null}
+        {retryStats ? (
+          <CampaignRetryResults
+            stats={retryStats}
+            resend={resendCounts}
+            resendAction={
+              canWrite && can(membership.role, 'segments.write')
+                ? resendToFailedAction.bind(null, slug, c.id)
+                : null
+            }
+          />
+        ) : null}
         {followUps ? (
           <section
             aria-labelledby="followup-title"
@@ -363,7 +404,9 @@ export default async function CampaignPage({
           {canSend && c.status === 'running' ? (
             <ActionButton action={state('pause')} label="Pause" />
           ) : null}
-          {canSend && c.status === 'paused' ? (
+          {canSend &&
+          c.status === 'paused' &&
+          !c.statusReason?.startsWith('Paused by the safety brake') ? (
             <ActionButton action={state('resume')} label="Resume" />
           ) : null}
           {canSend && ['scheduled', 'running', 'paused'].includes(c.status) ? (

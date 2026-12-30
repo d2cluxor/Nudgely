@@ -13,6 +13,8 @@ import {
   shopifyTopicKind,
   utmFromLandingSite,
   variantChanges,
+  shopifyManagedPricingOptions,
+  shopifyPricingMode,
   type ShopifyMarketing,
 } from '@nudgely/core';
 import { assessCodOrder, riskEventPayload } from './cod-risk';
@@ -211,7 +213,12 @@ async function handleEvent(db: Queryable, hasher: IdentityHasher, workspaceId: s
     case 'app_uninstalled':
       return handleUninstall(ctx);
     case 'app_subscription':
-      return (await noteShopifySubscriptionUpdate(db, ev.payload))
+      // Managed pricing (SHOPIFY_PRICING_MODE=managed): a plan chosen on Shopify's page.
+      return (await noteShopifySubscriptionUpdate(db, ev.payload, {
+        mode: shopifyPricingMode(process.env),
+        workspaceId,
+        planMap: shopifyManagedPricingOptions(process.env)?.planMap ?? {},
+      }))
         ? { status: 'processed' }
         : { status: 'ignored', note: 'charge not found' };
     case 'customers_redact':

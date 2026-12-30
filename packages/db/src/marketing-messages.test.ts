@@ -70,15 +70,51 @@ describe.skipIf(!url)('Marketing Messages API against Postgres', () => {
   });
   afterAll(() => pool.end());
 
+  // Fixed clock and connection date so the 2027 deadlines do not change these tests.
+  const jan2027 = new Date('2027-01-10T00:00:00Z');
+  const setSince = (iso: string) => pool.query(`update channel_accounts set connected_at = $2 where id = $1`, [accountId, iso]);
+
   it('starts on the Marketing Messages API route, and an owner can switch it back', async () => {
-    expect((await sendAccount(pool, vault, ws.workspaceId, accountId))?.marketingRoute).toBe('mm_api');
-    expect((await listChannelAccounts(pool, as()))[0]!.marketing).toMatchObject({ route: 'mm_api', status: 'unknown', canRequest: true });
-    await expect(setMarketingRoute(pool, as('marketer'), accountId, 'cloud_api')).rejects.toMatchObject({ name: 'ForbiddenError' });
-    await setMarketingRoute(pool, as(), accountId, 'cloud_api');
-    expect((await sendAccount(pool, vault, ws.workspaceId, accountId))?.marketingRoute).toBe('cloud_api');
-    await setMarketingRoute(pool, as(), accountId, 'mm_api');
+    await setSince('2026-06-01T00:00:00Z');
+    expect((await sendAccount(pool, vault, ws.workspaceId, accountId, jan2027))?.marketingRoute).toBe('mm_api');
+    expect((await listChannelAccounts(pool, as(), jan2027))[0]!.marketing).toMatchObject({
+      route: 'mm_api',
+      effectiveRoute: 'mm_api',
+      cloudApiBlocked: null,
+      status: 'unknown',
+      canRequest: true,
+    });
+    expect((await listChannelAccounts(pool, as(), jan2027))[0]!.marketing.warning).toMatch(/not ready for the Marketing Messages API/);
+    await expect(setMarketingRoute(pool, as('marketer'), accountId, 'cloud_api', jan2027)).rejects.toMatchObject({ name: 'ForbiddenError' });
+    await setMarketingRoute(pool, as(), accountId, 'cloud_api', jan2027);
+    expect((await sendAccount(pool, vault, ws.workspaceId, accountId, jan2027))?.marketingRoute).toBe('cloud_api');
+    // After Meta's sunset the stored fallback is ignored: marketing goes to the MM API.
+    const oct2027 = new Date('2027-10-13T00:00:00Z');
+    expect((await sendAccount(pool, vault, ws.workspaceId, accountId, oct2027))?.marketingRoute).toBe('mm_api');
+    expect((await listChannelAccounts(pool, as(), oct2027))[0]!.marketing).toMatchObject({
+      route: 'cloud_api',
+      effectiveRoute: 'mm_api',
+      cloudApiBlocked: 'sunset',
+    });
+    await setMarketingRoute(pool, as(), accountId, 'mm_api', jan2027);
     const audit = await pool.query(`select count(*)::int as n from audit_logs where workspace_id = $1 and action = 'channel.marketing_route_changed'`, [ws.workspaceId]);
     expect(audit.rows[0].n).toBe(2);
+  });
+
+  it('refuses the Cloud API fallback for numbers added from 13 Apr 2027 and for everyone after 13 Oct 2027', async () => {
+    await setSince('2027-04-20T00:00:00Z');
+    await expect(setMarketingRoute(pool, as(), accountId, 'cloud_api', new Date('2027-05-01T00:00:00Z'))).rejects.toMatchObject({
+      code: 'not_allowed',
+      message: expect.stringMatching(/13 April 2027/),
+    });
+    await setSince('2026-06-01T00:00:00Z');
+    await expect(setMarketingRoute(pool, as(), accountId, 'cloud_api', new Date('2027-10-13T00:00:00Z'))).rejects.toMatchObject({
+      code: 'not_allowed',
+      message: expect.stringMatching(/13 October 2027/),
+    });
+    // Switching back to the MM API is always allowed.
+    await setMarketingRoute(pool, as(), accountId, 'mm_api', new Date('2027-10-13T00:00:00Z'));
+    expect((await sendAccount(pool, vault, ws.workspaceId, accountId))?.marketingRoute).toBe('mm_api');
   });
 
   it('checks the sign-up state, sends the onboarding request, and the terms webhook finishes it', async () => {
@@ -91,6 +127,7 @@ describe.skipIf(!url)('Marketing Messages API against Postgres', () => {
     await ingest(hook('2729063490586005', 'account_update', { event: 'MM_LITE_TERMS_SIGNED', waba_info: { owner_business_id: '2729063490586005', waba_id: wabaId } }));
     await processWhatsAppEvents(pool, ws.workspaceId);
     expect((await listChannelAccounts(pool, as()))[0]!.marketing.status).toBe('onboarded');
+    expect((await listChannelAccounts(pool, as()))[0]!.marketing.warning).toBeNull();
     // Meta's status field can lag the webhook.
     await refreshMarketingMessages(pool, vault, ws.workspaceId, accountId, meta);
     expect((await listChannelAccounts(pool, as()))[0]!.marketing.status).toBe('onboarded');
@@ -143,6 +180,12 @@ describe.skipIf(!url)('Marketing Messages API against Postgres', () => {
     await ingest(hook(wabaId, 'template_category_update', { message_template_id: Number(`77${digits}`), message_template_name: `order_update_${run}`, previous_category: 'UTILITY', new_category: 'MARKETING' }));
     await processWhatsAppEvents(pool, ws.workspaceId);
     expect((await pool.query(`select category from templates where id = $1`, [t.rows[0]!.id])).rows[0].category).toBe('marketing');
+  });
+
+  it('stores the business portfolio messaging limit from business_capability_update', async () => {
+    await ingest(hook(wabaId, 'business_capability_update', { max_daily_conversations_per_business: 2000, max_phone_numbers_per_waba: 25 }));
+    await processWhatsAppEvents(pool, ws.workspaceId);
+    expect((await listChannelAccounts(pool, as()))[0]!.messagingLimitTier).toBe('TIER_2K');
   });
 
   it('a marketing template can stop delivering after a set time, sent to Meta on submission', async () => {

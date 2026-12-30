@@ -199,7 +199,7 @@ describe('ShopifyAdminClient billing', () => {
       status: 'PENDING',
       confirmationUrl: 'https://brand.myshopify.com/admin/charges/77/confirm',
     });
-    expect(calls[0]!.url).toContain('/admin/api/2025-07/graphql.json');
+    expect(calls[0]!.url).toContain('/admin/api/2026-10/graphql.json');
     expect(calls[0]!.headers['x-shopify-access-token']).toBe('tok');
     expect(calls[0]!.body.query).toContain('appSubscriptionCreate');
     expect(calls[0]!.body.query).toContain('EVERY_30_DAYS');

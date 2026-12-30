@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { legalDetails } from '@/lib/legal';
 
 export const metadata: Metadata = { title: 'Refund and cancellation policy' };
@@ -35,8 +36,9 @@ export default function RefundPage() {
           refunded because Meta charges us for them.
         </li>
         <li>
-          An unused wallet balance is refunded when you close your account, less payment gateway
-          fees, on request within 90 days.
+          You can ask for your unused wallet balance back at any time from Billing, with the GST you
+          paid on it. We approve it and pay it back through the gateway you paid with; see our{' '}
+          <Link href="/billing-policy">billing policy</Link>.
         </li>
         <li>
           If a message is charged but Meta did not deliver it because of a fault on our side, we

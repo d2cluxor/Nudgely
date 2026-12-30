@@ -8,6 +8,7 @@ import { ServiceWorkerRegister } from '@/components/pwa';
 import { Sidebar } from '@/components/sidebar';
 import { VerifyBanner } from '@/components/verify-banner';
 import { ReleaseBanners } from '@/components/release-banner';
+import { IncidentBanner } from '@/components/incident-banner';
 import { staffMe, whatsNewSummary, workspaceAgencyBadge, workspaceSendStanding } from '@nudgely/db';
 import { callIceServers } from '@/lib/call-ice';
 import { appPool } from '@/lib/db';
@@ -67,6 +68,7 @@ export default async function WorkspaceLayout({
           </div>
         ) : null}
         <ReleaseBanners slug={slug} banners={whatsNew.banners} />
+        <IncidentBanner />
         {needsVerification(user) ? (
           <VerifyBanner email={user.email} action={resendVerificationAction} />
         ) : null}

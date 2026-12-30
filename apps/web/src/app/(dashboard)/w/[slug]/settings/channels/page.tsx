@@ -229,7 +229,8 @@ function MarketingApiPanel({
 }) {
   const m = a.marketing;
   const st = MM_STATUS[m.status] ?? MM_STATUS.unknown!;
-  const cloud = m.route === 'cloud_api';
+  // The route in force: a stored Cloud API choice that Meta no longer allows reads as the MM API.
+  const cloud = m.effectiveRoute === 'cloud_api';
   return (
     <div className="mt-3 rounded-md border border-border p-3" data-testid="mm-api-panel">
       <div className="flex flex-wrap items-center gap-2">
@@ -245,6 +246,15 @@ function MarketingApiPanel({
       <p className="mt-1 text-xs text-fg-muted">
         {cloud ? 'Marketing templates from this number go out on the plain Cloud API.' : st.body}
       </p>
+      {m.warning ? (
+        <p
+          role="alert"
+          className="mt-2 rounded-md bg-warning-bg p-2 text-xs text-warning"
+          data-testid="mm-warning"
+        >
+          {m.warning}
+        </p>
+      ) : null}
       {m.sent30d > 0 ? (
         <p className="mt-2 text-xs" data-testid="mm-usage">
           Last 30 days: {m.viaApi30d.toLocaleString('en-IN')} of {m.sent30d.toLocaleString('en-IN')}{' '}
@@ -264,15 +274,22 @@ function MarketingApiPanel({
               label={m.status === 'requested' ? 'Ask Meta again' : 'Turn on'}
             />
           ) : null}
-          <ActionButton
-            action={setMarketingRouteAction.bind(null, slug, a.id, cloud ? 'mm_api' : 'cloud_api')}
-            label={cloud ? 'Use the Marketing Messages API' : 'Use the plain Cloud API instead'}
-            {...(cloud
-              ? {}
-              : {
-                  confirmText: `Send this number’s marketing on the plain Cloud API? It stops working for new accounts from ${fmtDate(MM_API_NEW_ACCOUNT_DEADLINE)} and for everyone from ${fmtDate(MM_API_SUNSET)}.`,
-                })}
-          />
+          {cloud || !m.cloudApiBlocked ? (
+            <ActionButton
+              action={setMarketingRouteAction.bind(
+                null,
+                slug,
+                a.id,
+                cloud ? 'mm_api' : 'cloud_api',
+              )}
+              label={cloud ? 'Use the Marketing Messages API' : 'Use the plain Cloud API instead'}
+              {...(cloud
+                ? {}
+                : {
+                    confirmText: `Send this number’s marketing on the plain Cloud API? It stops working for new accounts from ${fmtDate(MM_API_NEW_ACCOUNT_DEADLINE)} and for everyone from ${fmtDate(MM_API_SUNSET)}.`,
+                  })}
+            />
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -344,7 +361,8 @@ function NumberCard({
             </dt>
             <dd className="mt-1 text-sm font-semibold">{tier ?? '—'}</dd>
             <dd className="text-xs text-fg-muted">
-              New customers you can start chats with in 24 hours. It grows as you send good
+              New customers you can start chats with in 24 hours. Meta sets it for your whole
+              business portfolio, so every number in it shares this limit. It grows as you send good
               messages.
             </dd>
           </div>

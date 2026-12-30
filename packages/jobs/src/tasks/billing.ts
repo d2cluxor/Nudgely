@@ -6,6 +6,7 @@ import {
   workspacesWithOpenPayments,
 } from '@nudgely/db';
 import { defineTask, uuidPayload, type ScheduleDef } from '../task';
+import { emailBillingNotices } from './fair-billing';
 
 /** `billing-payments`: asks Razorpay about a workspace's open plan and top-up payments. */
 export const billingPaymentsCheck = defineTask<{ workspaceId: string }>({
@@ -31,8 +32,10 @@ export const billingLifecycle = defineTask<{ workspaceId: string }>({
   concurrencyKey: (p) => `billing:${p.workspaceId}`,
   idempotencyKey: (p) => `billing-lifecycle:${p.workspaceId}`,
   parse: uuidPayload('workspaceId'),
-  async run(p, { pool, log }) {
+  async run(p, { pool, log, services }) {
     const r = await runBillingLifecycle(pool, p.workspaceId);
+    // F4: trial and renewal reminders go by email too, not only in-app.
+    if (r.notices.length) await emailBillingNotices(pool, p.workspaceId, r.notices, services, log);
     if (r.changed || r.reminded)
       log('info', 'billing lifecycle', {
         workspaceId: p.workspaceId,

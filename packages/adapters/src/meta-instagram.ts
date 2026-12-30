@@ -1,4 +1,4 @@
-import { META_GRAPH_VERSION_DEFAULT, metaErrorKind } from '@nudgely/core';
+import { metaErrorKind, metaGraphVersion } from '@nudgely/core';
 import {
   ProviderError,
   type AdapterContext,
@@ -28,7 +28,7 @@ export class MetaInstagramProvider implements InstagramProvider {
   readonly #timeout: number;
 
   constructor(opts: MetaInstagramOptions = {}) {
-    const version = opts.graphVersion ?? META_GRAPH_VERSION_DEFAULT;
+    const version = metaGraphVersion(opts.graphVersion);
     this.#base = `${(opts.baseUrl ?? 'https://graph.instagram.com').replace(/\/+$/, '')}/${version}`;
     this.#fetch = opts.fetch ?? fetch;
     this.#timeout = opts.timeoutMs ?? 15_000;

@@ -8,10 +8,13 @@ import {
   Building2,
   ClipboardCheck,
   Handshake,
+  LifeBuoy,
+  Radio,
   LayoutDashboard,
   Megaphone,
   ScrollText,
   ShieldCheck,
+  Siren,
   Users,
 } from 'lucide-react';
 
@@ -24,6 +27,9 @@ const ICONS = {
   audit: ScrollText,
   compliance: ClipboardCheck,
   releases: Megaphone,
+  alerts: Siren,
+  support: LifeBuoy,
+  status: Radio,
 };
 
 export function AdminNav({

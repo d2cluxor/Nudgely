@@ -398,7 +398,7 @@ export async function apiSendMessage(pool: Pool, hasher: IdentityHasher, p: ApiP
     let skip: string | null = null;
     const standing = ws.rows[0]?.standing ?? 'ok';
     const consentOf = async (pu: string) =>
-      ((await db.query<{ s: ConsentState }>(`select status::text as s from consents where contact_id = $1 and channel = 'whatsapp' and purpose = $2`, [contact.id, pu])).rows[0]?.s ?? 'unknown') as ConsentState;
+      ((await db.query<{ s: ConsentState }>(`select status::text as s from consents where contact_id = $1 and channel = 'whatsapp' and purpose = $2 and (expires_at is null or expires_at > now())`, [contact.id, pu])).rows[0]?.s ?? 'unknown') as ConsentState;
     const acc = await db.query<{ id: string }>(
       `select id from channel_accounts where channel = 'whatsapp' and status = 'active' order by (id = $1) desc, created_at limit 1`,
       [a.channelAccountId],

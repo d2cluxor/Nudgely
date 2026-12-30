@@ -6,6 +6,9 @@ import {
   addInterval,
   assertCan,
   billingHold,
+  effectivePlanPrice,
+  priceLockUntil,
+  reminderDue,
   financialYear,
   formatPaise,
   formatInvoiceNumber,
@@ -21,6 +24,7 @@ import {
   toMinor,
   type BillingHold,
   type BillingInterval,
+  type BillingNoticeType,
   type GstSplit,
   type MarkupTerms,
   type Supplier,
@@ -143,6 +147,19 @@ export interface BillingOverview {
   wallet: { balanceMinor: number; entries: LedgerEntry[] };
   invoices: InvoiceSummary[];
   openPayment: OpenPayment | null;
+  /**
+   * F4 price lock: the Nudgely price this brand keeps (before GST and any agency markup), until
+   * when, and a higher price it was told about (applies from `pendingChange.appliesAt`).
+   */
+  priceLock: {
+    planCode: string;
+    planName: string;
+    interval: BillingInterval;
+    priceMinor: number;
+    until: Date;
+    pendingChange: { newMinor: number; appliesAt: Date } | null;
+  } | null;
+  cancelReason: string | null;
   /** This calendar month (India time): what Nudgely billed, and Meta's estimate (Meta bills directly). */
   spend: {
     nudgelyTaxableMinor: number;
@@ -175,14 +192,25 @@ interface SubRow {
   reminded_at: Date | null;
   created_at: Date;
   billing_channel: 'direct' | 'shopify';
+  price_locked_minor: string | null;
+  price_locked_interval: BillingInterval | null;
+  price_locked_until: Date | null;
+  price_notice_at: Date | null;
+  price_notice_minor: string | null;
+  price_applies_at: Date | null;
+  locked_plan_code: string | null;
+  locked_plan_name: string | null;
+  cancel_reason: string | null;
 }
 
 const SUB_SQL = `select s.id, s.status, s.plan_id, p.code as plan_code, p.name as plan_name,
          p.price_inr_monthly, p.price_inr_annual, p.limits, s.interval, s.current_period_start,
          s.current_period_end, s.trial_ends_at, s.scheduled_plan_id, s.scheduled_interval,
          s.cancel_at_period_end, s.billing_hold, s.billing_hold_since, s.reminded_at, s.created_at,
-         s.billing_channel::text as billing_channel
-    from subscriptions s join plans p on p.id = s.plan_id
+         s.billing_channel::text as billing_channel, s.price_locked_minor::text, s.price_locked_interval,
+         s.price_locked_until, s.price_notice_at, s.price_notice_minor::text, s.price_applies_at,
+         lp.code as locked_plan_code, lp.name as locked_plan_name, s.cancel_reason
+    from subscriptions s join plans p on p.id = s.plan_id left join plans lp on lp.id = s.price_locked_plan_id
    where s.status in ('trialing', 'active', 'past_due', 'paused')
    order by s.created_at desc limit 1`;
 
@@ -219,6 +247,23 @@ async function plansFor(db: Queryable, terms: MarkupTerms = NO_MARKUP): Promise<
   return r.rows.map((row) => withMarkup(toPlan(row), terms));
 }
 
+/**
+ * F4 price lock: the brand's locked plan at the price it keeps for a period starting `at` (a
+ * higher list price waits for the lock to end and 30 days' notice; a lower one applies at once).
+ */
+function lockedPlans(plans: PlanOption[], s: SubRow, at: Date): PlanOption[] {
+  if (s.price_locked_minor === null || !s.locked_plan_code || !s.price_locked_interval || !s.price_locked_until) return plans;
+  const lock = { lockedMinor: Number(s.price_locked_minor), until: s.price_locked_until, noticeAt: s.price_notice_at };
+  const key = s.price_locked_interval === 'year' ? 'annualMinor' : 'monthlyMinor';
+  return plans.map((p) => {
+    if (p.code !== s.locked_plan_code || p[key] === null) return p;
+    return { ...p, [key]: effectivePlanPrice(p[key]!, lock, at).priceMinor };
+  });
+}
+
+/** When a quote's period starts, for the lock: the renewal date if still ahead, else now. */
+const lockAt = (s: SubRow, now: Date) => (s.current_period_end && s.current_period_end > now ? s.current_period_end : now);
+
 async function profileFor(db: Queryable): Promise<BillingProfile | null> {
   const r = await db.query<{
     legal_name: string; gstin: string | null; address_line1: string; address_line2: string | null;
@@ -241,14 +286,15 @@ function monthStartIst(now: Date): Date {
   return new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), 1) - 330 * 60_000);
 }
 
-const PURPOSE_LABEL: Record<string, string> = { subscription: 'Plan', wallet_topup: 'Wallet top-up' };
+const PURPOSE_LABEL: Record<string, string> = { subscription: 'Plan', wallet_topup: 'Wallet top-up', wallet_refund: 'Credit note: wallet refund' };
 
 export async function billingOverview(pool: Pool, actor: Actor, now = new Date()): Promise<BillingOverview> {
   assertCan(actor.role, 'subscription.read');
   return withWorkspace(pool, ctx(actor), async (db) => {
     const s = await liveSub(db);
     const terms = await brandMarkupTerms(db, actor.workspaceId);
-    const [plans, profile] = [await plansFor(db, terms), await profileFor(db)];
+    const plans = lockedPlans(await plansFor(db), s, lockAt(s, now)).map((p) => withMarkup(p, terms));
+    const profile = await profileFor(db);
     const usage = await db.query<{ contacts: number; mmh: number; seats: number; ws_status: string }>(
       `select (select count(*)::int from contacts) as contacts,
               (select count(*)::int from messages where sent_at >= $1 and status in ('sent', 'delivered', 'read') and idempotency_key not like 'app:%') as mmh,
@@ -274,7 +320,8 @@ export async function billingOverview(pool: Pool, actor: Actor, now = new Date()
     );
     const from = monthStartIst(now);
     const billed = await db.query<{ taxable: string; gst: string }>(
-      `select coalesce(sum(subtotal), 0)::text as taxable, coalesce(sum(tax_total), 0)::text as gst
+      `select coalesce(sum(case when invoice_type = 'credit_note' then -subtotal else subtotal end), 0)::text as taxable,
+              coalesce(sum(case when invoice_type = 'credit_note' then -tax_total else tax_total end), 0)::text as gst
          from invoices where status = 'paid' and issued_at >= $1`,
       [from],
     );
@@ -321,6 +368,21 @@ export async function billingOverview(pool: Pool, actor: Actor, now = new Date()
       openPayment: o
         ? { id: o.id, provider: o.provider, url: o.link_url, totalMinor: toMinor(Number(o.amount)), label: o.intent.label ?? PURPOSE_LABEL[o.purpose] ?? 'Payment', createdAt: o.created_at }
         : null,
+      priceLock:
+        s.price_locked_minor !== null && s.price_locked_until && s.locked_plan_code && s.price_locked_interval && s.billing_channel === 'direct'
+          ? {
+              planCode: s.locked_plan_code,
+              planName: s.locked_plan_name ?? s.locked_plan_code,
+              interval: s.price_locked_interval,
+              priceMinor: Number(s.price_locked_minor),
+              until: s.price_locked_until,
+              pendingChange:
+                s.price_notice_at && s.price_notice_minor !== null && s.price_applies_at
+                  ? { newMinor: Number(s.price_notice_minor), appliesAt: s.price_applies_at }
+                  : null,
+            }
+          : null,
+      cancelReason: s.cancel_reason,
       spend: {
         nudgelyTaxableMinor: toMinor(Number(billed.rows[0]?.taxable ?? 0)),
         nudgelyGstMinor: toMinor(Number(billed.rows[0]?.gst ?? 0)),
@@ -464,8 +526,15 @@ function quoteFor(s: SubRow, plans: PlanOption[], code: string, interval: Billin
 export async function quotePlan(pool: Pool, actor: Actor, code: string, interval: BillingInterval, supplier: Supplier, now = new Date()): Promise<PlanQuote> {
   assertCan(actor.role, 'subscription.read');
   return withWorkspace(pool, ctx(actor), async (db) =>
-    quoteFor(await liveSub(db), await plansFor(db, await brandMarkupTerms(db, actor.workspaceId)), code, interval, await profileFor(db), supplier, now),
+    withWorkspaceQuote(db, actor.workspaceId, code, interval, supplier, now),
   );
+}
+
+async function withWorkspaceQuote(db: Queryable, workspaceId: string, code: string, interval: BillingInterval, supplier: Supplier, now: Date): Promise<PlanQuote> {
+  const s = await liveSub(db);
+  const terms = await brandMarkupTerms(db, workspaceId);
+  const plans = lockedPlans(await plansFor(db), s, lockAt(s, now)).map((p) => withMarkup(p, terms));
+  return quoteFor(s, plans, code, interval, await profileFor(db), supplier, now);
 }
 
 // ---------------------------------------------------------------------------
@@ -490,6 +559,8 @@ interface Intent {
   igstMinor: number;
   totalMinor: number;
   buyerState: string;
+  /** F4: Nudgely's own price for the plan and interval (before markup and GST), kept as the lock. */
+  basePriceMinor?: number;
 }
 
 export async function startCheckout(pool: Pool, actor: Actor, input: CheckoutInput, deps: CheckoutDeps, now = new Date()): Promise<CheckoutResult> {
@@ -507,7 +578,7 @@ export async function startCheckout(pool: Pool, actor: Actor, input: CheckoutInp
     let markup: { baseMinor: number; markupMinor: number } | null = null;
     if (input.kind === 'plan') {
       const terms = await brandMarkupTerms(db, actor.workspaceId);
-      const basePlans = await plansFor(db);
+      const basePlans = lockedPlans(await plansFor(db), s, lockAt(s, now));
       const q = quoteFor(s, basePlans.map((p) => withMarkup(p, terms)), input.plan, input.interval, profile, deps.supplier, now);
       if (hasMarkup(terms) && q.kind !== 'downgrade') {
         const base = quoteFor(s, basePlans, input.plan, input.interval, profile, deps.supplier, now);
@@ -525,6 +596,10 @@ export async function startCheckout(pool: Pool, actor: Actor, input: CheckoutInp
         periodStart: q.periodStart.toISOString(), periodEnd: q.periodEnd.toISOString(), lines: q.lines,
         taxableMinor: q.tax.taxableMinor, cgstMinor: q.tax.cgstMinor, sgstMinor: q.tax.sgstMinor, igstMinor: q.tax.igstMinor,
         totalMinor: q.tax.totalMinor, buyerState: profile.stateCode,
+        basePriceMinor: (() => {
+          const bp = basePlans.find((p) => p.code === q.plan.code);
+          return (input.interval === 'year' ? bp?.annualMinor : bp?.monthlyMinor) ?? undefined;
+        })(),
       };
     } else {
       const amount = Math.round(Number(input.amountInr));
@@ -594,15 +669,19 @@ export async function keepCurrentPlan(pool: Pool, actor: Actor): Promise<void> {
 }
 
 /** Stop at the end of the paid period (doc 13 §9.4): no renewal reminders, sending pauses then. */
-export async function cancelAtPeriodEnd(pool: Pool, actor: Actor, reason: string): Promise<void> {
+export async function cancelAtPeriodEnd(pool: Pool, actor: Actor, reason?: string | null): Promise<void> {
   assertCan(actor.role, 'subscription.manage');
-  const why = reason.trim();
-  if (why.length < 3) throw new BillingError('invalid', 'Tell us briefly why you are leaving (it helps us improve).');
+  // F4: one click, reason optional (no call or email needed).
+  const why = (reason ?? '').trim().slice(0, 500) || null;
   await withWorkspace(pool, ctx(actor), async (db) => {
     const s = await liveSub(db, true);
     if (s.status === 'trialing') throw new BillingError('conflict', 'Trials end by themselves; there is nothing to cancel.');
-    await db.query(`update subscriptions set cancel_at_period_end = true, scheduled_plan_id = null, scheduled_interval = null where id = $1`, [s.id]);
-    await audit(db, actor.workspaceId, actor.userId, 'billing.cancel_scheduled', 'subscriptions', s.id, { reason: why.slice(0, 500) });
+    await db.query(
+      `update subscriptions set cancel_at_period_end = true, scheduled_plan_id = null, scheduled_interval = null,
+              cancel_reason = $2, cancel_requested_at = now() where id = $1`,
+      [s.id, why],
+    );
+    await audit(db, actor.workspaceId, actor.userId, 'billing.cancel_scheduled', 'subscriptions', s.id, { reason: why });
   });
 }
 
@@ -637,6 +716,7 @@ async function applyPayment(db: Queryable, workspaceId: string, pt: PaymentRow, 
         where id = $1`,
       [s.id, plan.rows[0]!.id, i.interval, i.periodStart, i.periodEnd, renewal && s.status === 'active'],
     );
+    await keepPriceLock(db, s, plan.rows[0]!.id, i, now);
     await db.query(`update workspaces set status = 'active' where id = $1 and status in ('trialing', 'past_due')`, [workspaceId]);
   } else {
     let w = await db.query<{ id: string }>(`select id from wallets limit 1`);
@@ -661,6 +741,26 @@ async function applyPayment(db: Queryable, workspaceId: string, pt: PaymentRow, 
   await audit(db, workspaceId, pt.created_by, i.kind === 'plan' ? 'billing.plan_paid' : 'billing.wallet_topup', 'payment_transactions', pt.id, {
     label: i.label, total_minor: i.totalMinor, plan: i.plan ?? null, interval: i.interval ?? null,
   });
+}
+
+/**
+ * F4 price lock after a plan payment. The same plan and interval at (or below) the locked price
+ * keeps the lock; anything else (a new plan, or the new price once the lock has run out) starts
+ * a fresh 12-month lock at the price just paid.
+ */
+async function keepPriceLock(db: Queryable, s: SubRow, planId: string, i: Intent, now: Date): Promise<void> {
+  if (i.basePriceMinor === undefined || !i.interval) return;
+  const same = s.locked_plan_code === i.plan && s.price_locked_interval === i.interval && s.price_locked_minor !== null;
+  if (same && i.basePriceMinor <= Number(s.price_locked_minor)) {
+    await db.query(`update subscriptions set price_locked_minor = least(price_locked_minor, $2) where id = $1`, [s.id, i.basePriceMinor]);
+    return;
+  }
+  await db.query(
+    `update subscriptions set price_locked_minor = $2, price_locked_plan_id = $3, price_locked_interval = $4,
+            price_locked_until = $5, price_notice_at = null, price_notice_minor = null, price_applies_at = null
+      where id = $1`,
+    [s.id, i.basePriceMinor, planId, i.interval, priceLockUntil(i.periodStart ? new Date(i.periodStart) : now)],
+  );
 }
 
 async function issueInvoice(db: Queryable, workspaceId: string, pt: PaymentRow, supplier: Supplier, now: Date): Promise<void> {
@@ -866,6 +966,8 @@ export interface LifecycleResult {
   changed: boolean;
   reminded: boolean;
   status: string;
+  /** F4: what the brand was told in-app, for the worker to email too. */
+  notices: Array<{ type: BillingNoticeType; payload: Record<string, unknown> }>;
 }
 
 export async function runBillingLifecycle(pool: Pool, workspaceId: string, now = new Date()): Promise<LifecycleResult> {
@@ -873,7 +975,8 @@ export async function runBillingLifecycle(pool: Pool, workspaceId: string, now =
     const s = await liveSub(db, true);
     const trial = s.status === 'trialing';
     const end = trial ? s.trial_ends_at : s.current_period_end;
-    if (!end) return { hold: s.billing_hold, changed: false, reminded: false, status: s.status };
+    const notices: LifecycleResult['notices'] = [];
+    if (!end) return { hold: s.billing_hold, changed: false, reminded: false, status: s.status, notices };
     let hold: BillingHold;
     let status = s.status;
     if (!trial && s.cancel_at_period_end && end <= now) {
@@ -892,25 +995,34 @@ export async function runBillingLifecycle(pool: Pool, workspaceId: string, now =
         [s.id, hold, status, now],
       );
       if (status === 'past_due') await db.query(`update workspaces set status = 'past_due' where id = $1 and status = 'active'`, [workspaceId]);
-      if (HOLD_RANK[hold] > HOLD_RANK[s.billing_hold])
+      if (HOLD_RANK[hold] > HOLD_RANK[s.billing_hold]) {
         await notifyBilling(db, workspaceId, trial ? 'billing_trial_hold' : 'billing_hold', { hold, cancelled: s.cancel_at_period_end });
+        if (trial) notices.push({ type: 'billing_trial_hold', payload: { hold } });
+      }
       await audit(db, workspaceId, null, 'billing.hold_changed', 'subscriptions', s.id, { from: s.billing_hold, to: hold, status });
     }
-    // Reminders 7 days and 1 day before the end, once each (not after a cancellation).
+    // F4 reminders, once each and never after a cancellation: trials 3 days and 1 day before
+    // they end; paid plans 7 days and 1 day before every renewal. Shopify renews by itself, so
+    // its brands are told it will charge them (and how to stop it) instead of "renew now".
     let reminded = false;
-    const daysLeft = (end.getTime() - now.getTime()) / 86_400_000;
-    // Shopify renews its charges by itself: no "renew now" reminders for those.
-    const autoRenews = s.billing_channel === 'shopify';
-    if (!s.cancel_at_period_end && !autoRenews && daysLeft > 0 && daysLeft <= 7) {
-      const stage = daysLeft <= 1 ? 1 : 7;
-      const last = s.reminded_at ? (end.getTime() - s.reminded_at.getTime()) / 86_400_000 : Infinity;
-      if (last > stage + 0.01) {
-        await db.query(`update subscriptions set reminded_at = $2 where id = $1`, [s.id, now]);
-        await notifyBilling(db, workspaceId, trial ? 'billing_trial_ending' : 'billing_renewal_due', { days: Math.ceil(daysLeft), ends_at: end.toISOString() });
-        reminded = true;
+    const stage = s.cancel_at_period_end ? null : reminderDue(trial ? 'trial' : 'paid', end, now, s.reminded_at);
+    if (stage !== null) {
+      const daysLeft = (end.getTime() - now.getTime()) / 86_400_000;
+      const type: BillingNoticeType = trial ? 'billing_trial_ending' : s.billing_channel === 'shopify' ? 'billing_auto_renewal' : 'billing_renewal_due';
+      const payload: Record<string, unknown> = { days: Math.ceil(daysLeft), ends_at: end.toISOString(), stage };
+      if (type === 'billing_renewal_due') {
+        const terms = await brandMarkupTerms(db, workspaceId);
+        const renewal = lockedPlans(await plansFor(db), s, end).map((p) => withMarkup(p, terms)).find((p) => p.code === s.plan_code);
+        payload.plan = s.plan_name;
+        const price = s.interval === 'year' ? renewal?.annualMinor : renewal?.monthlyMinor;
+        if (price) payload.price_minor = price;
       }
+      await db.query(`update subscriptions set reminded_at = $2 where id = $1`, [s.id, now]);
+      await notifyBilling(db, workspaceId, type, payload);
+      notices.push({ type, payload });
+      reminded = true;
     }
-    return { hold, changed, reminded, status };
+    return { hold, changed, reminded, status, notices };
   });
 }
 

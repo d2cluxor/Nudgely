@@ -198,6 +198,19 @@ const FAILURES: Record<string, ReasonInfo> = {
     label: 'Not delivered by WhatsApp (marketing limit)',
     fix: 'WhatsApp limits how many marketing messages a person gets from all brands. Do not resend right away; try again in a few days.',
   },
+  // Marketing Messages API codes (2026–2027). None of these is retried automatically.
+  '131063': {
+    label: 'Marketing is switched off on the Cloud API',
+    fix: 'Your WhatsApp account only allows marketing through the Marketing Messages API. Turn it on in Settings → Channels; Nudgely sends marketing there by default.',
+  },
+  '131065': {
+    label: 'Max price not available in this country',
+    fix: 'WhatsApp does not offer max-price delivery in the customer’s country. Send this template at the normal rate instead.',
+  },
+  '131066': {
+    label: 'Not delivered by WhatsApp (template quality or price)',
+    fix: 'WhatsApp held this marketing message back because of the template’s quality or its max price. Improve the template or raise the max price; do not resend right away.',
+  },
   '131050': {
     label: 'Customer stopped marketing messages',
     fix: 'The customer turned off marketing messages from you in WhatsApp. Respect it; transactional updates still go through.',

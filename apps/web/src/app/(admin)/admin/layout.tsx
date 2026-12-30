@@ -32,6 +32,13 @@ export default async function AdminLayout({ children }: { children: React.ReactN
       ? [{ key: 'compliance' as const, href: '/admin/compliance', label: 'Compliance' }]
       : []),
     { key: 'releases' as const, href: '/admin/release-notes', label: 'Release notes' },
+    { key: 'alerts' as const, href: '/admin/alerts', label: 'Brand alerts' },
+    ...(can.support(staff.level)
+      ? [
+          { key: 'support' as const, href: '/admin/support', label: 'Support' },
+          { key: 'status' as const, href: '/admin/status', label: 'Status page' },
+        ]
+      : []),
   ];
   return (
     <div className="flex min-h-dvh flex-col lg:flex-row">
