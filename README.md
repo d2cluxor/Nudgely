@@ -1458,6 +1458,41 @@ direct billing). Shopify Managed App Pricing does not support usage caps, so thi
 
 Jobs: `outcomeBilling` (per workspace) and `outcomeBillingSweep` (daily 00:47 UTC).
 
+### Nudgely support access: inbox, no sending, quiet page views (migration 109)
+
+- **Support can read the inbox, if the brand says so.** Settings › Team › Access review has a new owner-only switch, "Let support read the inbox" (off by default), with "Show customers' phone numbers and emails" under it (off by default, so numbers show as •••• 3210). With it on, a Nudgely support session can open the chat list and conversations, read only: no replies, notes, assignment or calls, in either session mode. Every chat list and conversation they open is counted and logged in the brand's audit log and in the Nudgely console log, and the access review lists the chats opened in each session.
+- **"Make changes" never messages customers.** Staff can still edit drafts and settings, but cannot turn journeys or playbooks on (or "switch on when Meta approves"), schedule, approve, resume or A/B-finish campaigns, send tests, replies, product/form/menu messages, place or answer calls, launch ads, post or invite to groups, or turn on the voice agent's outbound calls. The page says "Staff can't start sending for a brand". The database refuses the same (error NV003) as a second wall.
+- **Looking doesn't change anything.** While support views a brand, opening pages no longer marks notifications or release notes read, dismisses banners, saves campaign pre-send scores or creates default popup settings. These skip quietly, with no error. Group chats were already skipped. 1:1 chat unread counts come from the last reply, so opening a chat never changed them.
+- **Staff invites work once a session is over.** A staff member can accept a real invitation to a brand as soon as their view-as session there has ended or expired. While a session is open, accepting is refused, with a message telling them to end the session first. The brand's audit log records that the staff member joined, next to their past sessions.
+
+### One reorder slot, and honest inbox retry labels (I2, migration 110)
+
+**Two reorder journeys, one reminder.** "Running low? (predicted)" (renamed from "Reorder reminder on the predicted date") goes out on the date we predict for each customer, worked out from how often _they_ buy. "Time to reorder" goes out a few days before a product runs out, based on each _product's_ usual reorder time. You can turn on both, but now they share one reorder slot: a customer gets only the one that triggers first. If the other journey is still running for them, or sent them a message in the last 21 days, the second one is skipped. The journey shows them as "Skipped: the other reorder journey already reminded them", and the reorder report in Settings → Codes, reorders and recommendations counts them too. A journey can make the window longer with `reentry.shared_slot_days`, and the longer of the two windows applies. The Journeys page, the playbook cards, each journey's notes and the Predictions page say this in plain words. Migration 110 updates the two playbook texts as a new playbook version. Their steps did not change, so installed journeys are not offered an update.
+
+**Inbox retry and the holdout group.** A failed marketing template sent to a customer in your holdout group (the account holdout, or the holdout of the journey it came from) no longer shows a retry button. It shows "Not retried: customer is in the holdout group" instead. This uses the same holdout check as every send. Service and utility messages, and free-form replies, can still be retried.
+
+### Outcome pricing for brands that pay through Shopify, and AI voice minutes on the wallet (migration 111)
+
+**Outcome pricing through Shopify.** Brands whose Nudgely plan is paid on their Shopify bill can now switch to outcome pricing too (Billing → Outcome pricing → "Approve on Shopify").
+
+- The owner ticks the rules and is sent to Shopify to approve one charge: the plan's fixed fee every 30 days plus a usage charge capped at the plan's monthly cap. Nothing changes until Shopify confirms the approval. Then outcome pricing starts that day, and the old flat Shopify plan charge is replaced and cancelled.
+- If the owner declines, or doesn't approve within 2 days, the request is dropped and the brand stays on its flat plan. "Cancel this request" drops it straight away.
+- Each month, once the statement is final (15 days after the month ends), Nudgely posts one Shopify usage charge. It is the statement's fee minus the fixed fee Shopify already billed, minus any dispute credit. It is never more than the cap; if the cap cuts it, the statement says so. Each statement has its own idempotency key, so it can never be charged twice. If Shopify's 30-day cycle has no room left under the cap, the charge waits for the next cycle.
+- Shopify can't refund a usage charge. An order flagged and accepted after its month was charged comes off the next month's Shopify charge instead, and that statement shows the credit.
+- Switching back to a flat plan: the Shopify charge stays open until the last month's usage charge is posted, then Nudgely cancels it. Until then the brand pays for the flat plan directly.
+- If the Shopify app is uninstalled, or the merchant cancels the charge on Shopify, the outcome plan ends that day.
+- If the app uses Shopify-managed pricing (`SHOPIFY_PRICING_MODE=managed`), the page says plainly that outcome pricing isn't available there. Shopify-managed pricing has no usage cap.
+- Shopify bills these charges, so Nudgely issues no GST invoice for them, the same as Shopify plan charges (to be confirmed with our CA).
+
+**AI voice agent minutes.** Voice agent calls now have their own wallet entry type (`voice_minutes`) instead of a generic "adjustment". Existing voice rows were re-typed by the migration; amounts are unchanged. They show as "AI voice agent minutes · 2.5 min" in the wallet history. Billing → "This month's spend" has its own line for them: minutes, calls, amount, and the 18% GST that was already invoiced when the wallet was topped up, so it isn't billed twice. They are never part of an outcome fee and are separate from WhatsApp message fees.
+
+### Ads and exports: privacy follow-ups, video ads, export alerts, big-database indexes (migration 112)
+
+- **Ad audiences stay up to date.** If a customer opts out of WhatsApp marketing, is blocked/suppressed, is erased, is deleted or changes number, Nudgely removes them from every live Meta custom audience within a day. It doesn't wait for the promotion to end. A database trigger works out the SHA-256 code Meta matches on, before erasure wipes the number. Only that code goes into a short-lived queue, never the number. An hourly worker job (`ad-audience-removals`) sends the removal to Meta and deletes the queue row once Meta accepts it. Failures are retried after 1, 2, 4 and then every 6 hours, and dropped after 7 days. The ads screens say: "Audience kept up to date: people who opt out or are deleted are removed within a day."
+- **Video ads.** A promotion can use an MP4 from Media. The image becomes the cover picture, which Meta requires. Limits: H.264, up to 16 MB (the media limit), Status ads up to 60 seconds, other ads up to 4 minutes. Nudgely uploads the video to Meta and waits up to 90 seconds for Meta to finish processing it. If Meta is still working, approving again carries on without uploading a second time.
+- **Data export alert setting.** Each warehouse export now has "Alert me after this many failed runs in a row" (1–10, default 3) on Settings → Data export. The health alert uses it.
+- **Big databases.** Before updating a server with a lot of data that doesn't have migration 107 yet, run `db/ops/concurrent-indexes.sql`. It builds the large-table indexes without blocking writes, and the migration then skips them. See `db/ops/README-indexes.md` and the new step in `docs/DEPLOY.md`. New installs don't need this.
+
 ## Security programme (ISO 27001 / SOC 2 — console → Compliance)
 
 There is **no certificate yet**. This builds the evidence an auditor asks for, so it piles up as

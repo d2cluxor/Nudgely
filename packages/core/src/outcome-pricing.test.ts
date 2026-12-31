@@ -352,3 +352,100 @@ describe('Shopify usage charges', () => {
     expect(usageRecordKey('abc')).toBe('nudgely-outcome-abc');
   });
 });
+
+describe('Shopify-billed outcome charges (111)', () => {
+  it('charges the fee minus the fixed fee Shopify already bills, less credit', async () => {
+    const { shopifyOutcomeCharge } = await import('./index');
+    const c = shopifyOutcomeCharge({
+      feeMinor: 500_000,
+      fixedMinor: 199_900,
+      creditMinor: 10_000,
+      cappedMinor: 1_000_000,
+    });
+    expect(c).toMatchObject({
+      usageMinor: 300_100,
+      creditAppliedMinor: 10_000,
+      chargeMinor: 290_100,
+      cappedOffMinor: 0,
+    });
+    expect(c.note).toMatch(/fixed fee/);
+    expect(c.note).toMatch(/credit/);
+  });
+
+  it('never charges above the cap and says so', async () => {
+    const { shopifyOutcomeCharge } = await import('./index');
+    const c = shopifyOutcomeCharge({
+      feeMinor: 900_000,
+      fixedMinor: 0,
+      creditMinor: 0,
+      cappedMinor: 600_000,
+    });
+    expect(c).toMatchObject({ chargeMinor: 600_000, cappedOffMinor: 300_000 });
+    expect(c.note).toMatch(/cap of ₹6,000 was reached, so ₹3,000 was not charged/);
+  });
+
+  it('keeps credit larger than the charge for later and never goes negative', async () => {
+    const { shopifyOutcomeCharge } = await import('./index');
+    const c = shopifyOutcomeCharge({
+      feeMinor: 250_000,
+      fixedMinor: 199_900,
+      creditMinor: 90_000,
+      cappedMinor: 600_000,
+    });
+    expect(c).toMatchObject({ usageMinor: 50_100, creditAppliedMinor: 50_100, chargeMinor: 0 });
+    expect(
+      shopifyOutcomeCharge({ feeMinor: 100, fixedMinor: 500, creditMinor: 0, cappedMinor: 1 })
+        .chargeMinor,
+    ).toBe(0);
+  });
+
+  it('says plainly that managed pricing cannot do outcome pricing', async () => {
+    const {
+      SHOPIFY_MANAGED_OUTCOME_NOTE,
+      SHOPIFY_OUTCOME_REFUND_NOTE,
+      OUTCOME_WALLET_INTERACTION,
+      shopifyOutcomeChargeName,
+    } = await import('./index');
+    expect(SHOPIFY_MANAGED_OUTCOME_NOTE).toMatch(/not available/);
+    expect(SHOPIFY_OUTCOME_REFUND_NOTE).toMatch(/cannot refund/);
+    expect(OUTCOME_WALLET_INTERACTION).toMatch(/AI voice agent minutes/);
+    expect(shopifyOutcomeChargeName('Growth')).toBe('Nudgely Growth outcome plan');
+  });
+});
+
+describe('readSubscriptionNode', () => {
+  it('reads status and the usage balance in paise', async () => {
+    const { readSubscriptionNode } = await import('./index');
+    const n = readSubscriptionNode({
+      node: {
+        id: 'gid://shopify/AppSubscription/42',
+        status: 'ACTIVE',
+        test: true,
+        currentPeriodEnd: '2027-01-30T00:00:00Z',
+        lineItems: [
+          {
+            id: 'gid://shopify/AppSubscriptionLineItem/1?v=1&index=0',
+            plan: { pricingDetails: { __typename: 'AppRecurringPricing' } },
+          },
+          {
+            id: 'gid://shopify/AppSubscriptionLineItem/1?v=1&index=1',
+            plan: {
+              pricingDetails: {
+                __typename: 'AppUsagePricing',
+                balanceUsed: { amount: '120.5', currencyCode: 'INR' },
+                cappedAmount: { amount: '6000.0', currencyCode: 'INR' },
+              },
+            },
+          },
+        ],
+      },
+    });
+    expect(n).toMatchObject({
+      status: 'ACTIVE',
+      test: true,
+      usage: { balanceUsedMinor: 12_050, cappedMinor: 600_000, currency: 'INR' },
+    });
+    expect(readSubscriptionNode({ node: null })).toBeNull();
+    expect(readSubscriptionNode({ node: { id: 'gid://shopify/Order/1' } })).toBeNull();
+  });
+});

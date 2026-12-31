@@ -6,6 +6,7 @@ import {
   BIGQUERY_ACCESS_STEPS,
   BIGQUERY_LOCATIONS,
   S3_REGIONS,
+  WAREHOUSE_ALERT_AFTER,
   WAREHOUSE_TABLES,
   WAREHOUSE_TABLE_NAMES,
   s3IamPolicy,
@@ -379,6 +380,7 @@ export function ExportSettingsForm({
   tables,
   canPii,
   prefix,
+  alertAfterFailures,
 }: {
   action: Action;
   schedule: string;
@@ -386,6 +388,7 @@ export function ExportSettingsForm({
   tables: WarehouseTableName[];
   canPii: boolean;
   prefix: string;
+  alertAfterFailures: number;
 }) {
   const [state, run, pending] = useActionState(action, {});
   return (
@@ -397,6 +400,28 @@ export function ExportSettingsForm({
         tables={tables}
         canPii={canPii}
       />
+      <div>
+        <label htmlFor={`${prefix}-alert`} className="block text-sm font-medium">
+          Alert me after this many failed runs in a row
+        </label>
+        <input
+          id={`${prefix}-alert`}
+          name="alertAfterFailures"
+          type="number"
+          inputMode="numeric"
+          required
+          min={WAREHOUSE_ALERT_AFTER.min}
+          max={WAREHOUSE_ALERT_AFTER.max}
+          step={1}
+          defaultValue={alertAfterFailures}
+          className={`${inputCls} max-w-24`}
+        />
+        <p className="mt-1 text-sm text-fg-subtle">
+          From {WAREHOUSE_ALERT_AFTER.min} to {WAREHOUSE_ALERT_AFTER.max}. Usually{' '}
+          {WAREHOUSE_ALERT_AFTER.default}. Hourly exports often fail once and fix themselves on the
+          next run, so a higher number means fewer false alarms.
+        </p>
+      </div>
       {!canPii && includePii ? <input type="hidden" name="includePii" value="on" /> : null}
       {state.error ? (
         <p role="alert" className="text-sm text-danger">

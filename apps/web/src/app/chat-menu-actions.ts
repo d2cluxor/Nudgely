@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { MENU_ACTIONS, type MenuAction } from '@nudgely/core';
 import { ChatMenuError, InboxError, saveChatMenu, sendChatMenu } from '@nudgely/db';
 import { appPool } from '@/lib/db';
-import { requireMembership, verificationBlock } from '@/lib/session';
+import { requireMembership, requireNoSendDuringViewAs, verificationBlock } from '@/lib/session';
 
 async function actorFor(slug: string) {
   const { user, membership } = await requireMembership(slug);
@@ -58,6 +58,7 @@ export async function saveChatMenuAction(
 
 /** Inbox: send the menu to the open chat. */
 export async function sendChatMenuAction(slug: string, contactId: string): Promise<void> {
+  await requireNoSendDuringViewAs(slug); // starts sending to customers: never from view-as (109)
   if (await verificationBlock(slug)) return;
   try {
     await sendChatMenu(appPool(), await actorFor(slug), contactId);

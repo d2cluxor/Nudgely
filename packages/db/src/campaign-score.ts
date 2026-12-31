@@ -11,6 +11,7 @@ import { fromMetaComponents, type VariableSpec } from '@nudgely/core/templates';
 import type { AiCopilot } from '@nudgely/core/ports';
 import { runCopilotRequest } from './ai-copilot';
 import { approvedTemplate, reviewCampaign } from './campaigns';
+import { viewAsModeIn } from './view-as';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -111,14 +112,24 @@ export async function campaignPreSendScore(pool: Pool, actor: Actor, campaignId:
       estimatedCost: review.estimatedCost,
       ai,
     });
-    const saved = await db.query<{ computed_at: Date; approval_score: number | null; approval_at: Date | null; by: string | null }>(
-      `insert into campaign_prechecks (workspace_id, campaign_id, score, blocked, items, ai_checked, computed_at)
-       values ($1, $2, $3, $4, $5, $6, now())
-       on conflict (workspace_id, campaign_id) do update set score = excluded.score, blocked = excluded.blocked, items = excluded.items,
-         ai_checked = excluded.ai_checked, computed_at = now()
-       returning computed_at, approval_score, approval_at, (select coalesce(u.name, u.email::text) from users u where u.id = campaign_prechecks.approval_by) as by`,
-      [actor.workspaceId, campaignId, score.score, score.blocked, JSON.stringify(score.items), score.aiChecked],
-    );
+    // Staff viewing the brand (migration 109): show the score without saving it, so a page view
+    // is never a write (refused in read only, a logged "change" in make-changes mode).
+    type Saved = { computed_at: Date; approval_score: number | null; approval_at: Date | null; by: string | null };
+    const saved = (await viewAsModeIn(db))
+      ? await db.query<Saved>(
+          `select now() as computed_at, p.approval_score, p.approval_at,
+                  (select coalesce(u.name, u.email::text) from users u where u.id = p.approval_by) as by
+             from (select 1) x left join campaign_prechecks p on p.campaign_id = $1`,
+          [campaignId],
+        )
+      : await db.query<Saved>(
+          `insert into campaign_prechecks (workspace_id, campaign_id, score, blocked, items, ai_checked, computed_at)
+           values ($1, $2, $3, $4, $5, $6, now())
+           on conflict (workspace_id, campaign_id) do update set score = excluded.score, blocked = excluded.blocked, items = excluded.items,
+             ai_checked = excluded.ai_checked, computed_at = now()
+           returning computed_at, approval_score, approval_at, (select coalesce(u.name, u.email::text) from users u where u.id = campaign_prechecks.approval_by) as by`,
+          [actor.workspaceId, campaignId, score.score, score.blocked, JSON.stringify(score.items), score.aiChecked],
+        );
     const s = saved.rows[0]!;
     return {
       ...score,

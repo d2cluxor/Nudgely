@@ -101,7 +101,7 @@ export const OUTCOME_PAY_DAYS = 7;
 export const OUTCOME_WALLET_INTERACTION =
   'The outcome fee is billed on its own monthly GST invoice and is never taken from your wallet. ' +
   'WhatsApp conversation charges are billed to you by Meta as before, and anything your wallet pays for ' +
-  '(such as SMS or an agency’s messaging service) stays a wallet charge. ' +
+  '(such as SMS, AI voice agent minutes or an agency’s messaging service) stays a wallet charge and is never counted in the outcome fee. ' +
   'While you are on an outcome plan, the plan’s flat price is not charged: the monthly statement replaces it.';
 
 const intIn = (v: unknown, lo: number, hi: number): number | null => {
@@ -667,3 +667,138 @@ export function shopifyUsageTerms(t: Pick<OutcomeTerms, 'rateBp' | 'capMinor'>):
 /** Usage record idempotency key: one per statement, so a retry never charges twice. */
 export const usageRecordKey = (statementId: string): string =>
   `nudgely-outcome-${statementId}`.slice(0, 255);
+
+// ---------------------------------------------------------------------------
+// Outcome pricing for brands that pay through Shopify (migration 111)
+// ---------------------------------------------------------------------------
+
+/** Shown instead of the opt-in when the app uses Shopify App Pricing (managed pricing). */
+export const SHOPIFY_MANAGED_OUTCOME_NOTE =
+  'Outcome pricing is not available while you pay through Shopify-managed pricing (plans chosen on Shopify’s own plan page). ' +
+  'Shopify-managed pricing cannot cap a usage charge, so we cannot promise the monthly cap there. ' +
+  'To use outcome pricing, pay Nudgely directly (UPI, card or net banking) from the Billing page, or ask us to move your store to Shopify billing that Nudgely sets up.';
+
+/** Shopify cannot refund a usage charge: accepted disputes come off the next charge. */
+export const SHOPIFY_OUTCOME_REFUND_NOTE =
+  'Shopify cannot refund a usage charge once it is made. If we accept an order you flag after the month was charged, ' +
+  'the amount comes off your next monthly Shopify charge instead (shown on that statement as credit used).';
+
+/** The subscription name the merchant sees on Shopify's approval page and bill. */
+export const shopifyOutcomeChargeName = (planName: string): string =>
+  `Nudgely ${planName} outcome plan`.slice(0, 255);
+
+export interface ShopifyOutcomeCharge {
+  /** The part of the fee billed as usage: the fee minus the fixed fee Shopify bills on its recurring line. */
+  usageMinor: number;
+  /** Dispute credit taken off this charge. */
+  creditAppliedMinor: number;
+  /** What the usage record charges (never above the Shopify cap). */
+  chargeMinor: number;
+  /** Left uncharged because it was above the Shopify cap. */
+  cappedOffMinor: number;
+  /** For the statement (null when nothing special happened). */
+  note: string | null;
+}
+
+/**
+ * One final statement's Shopify usage charge. Shopify bills the fixed fee itself every 30 days
+ * (the recurring line), so only the rest of the statement's fee is charged as usage, less any
+ * dispute credit, and never more than the usage line's cap.
+ */
+export function shopifyOutcomeCharge(i: {
+  feeMinor: number;
+  fixedMinor: number;
+  creditMinor: number;
+  cappedMinor: number;
+}): ShopifyOutcomeCharge {
+  const usageMinor = Math.max(0, Math.round(i.feeMinor) - Math.max(0, Math.round(i.fixedMinor)));
+  const creditAppliedMinor = Math.max(0, Math.min(Math.round(i.creditMinor), usageMinor));
+  const net = usageMinor - creditAppliedMinor;
+  const chargeMinor = Math.min(net, Math.max(0, Math.round(i.cappedMinor)));
+  const cappedOffMinor = net - chargeMinor;
+  const notes: string[] = [];
+  if (i.fixedMinor > 0)
+    notes.push(
+      `The fixed fee (${fmtR(Math.round(i.fixedMinor))}) is on Shopify’s monthly recurring charge.`,
+    );
+  if (creditAppliedMinor > 0)
+    notes.push(`${fmtR(creditAppliedMinor)} of credit from accepted disputes was taken off.`);
+  if (cappedOffMinor > 0)
+    notes.push(
+      `Shopify’s usage cap of ${fmtR(Math.round(i.cappedMinor))} was reached, so ${fmtR(cappedOffMinor)} was not charged.`,
+    );
+  return {
+    usageMinor,
+    creditAppliedMinor,
+    chargeMinor,
+    cappedOffMinor,
+    note: notes.length ? notes.join(' ') : null,
+  };
+}
+
+/**
+ * One app subscription by id (AppSubscription implements Node; verified on shopify.dev, Dec
+ * 2026), with the usage line's balance for this 30-day cycle (AppUsagePricing.balanceUsed and
+ * cappedAmount). Used to confirm an outcome approval (ACTIVE / DECLINED / EXPIRED) and to check
+ * the room left under the cap before a usage record.
+ */
+export const APP_SUBSCRIPTION_NODE_QUERY = `query AppSubscriptionNode($id: ID!) {
+  node(id: $id) {
+    ... on AppSubscription {
+      id status test currentPeriodEnd
+      lineItems { id plan { pricingDetails { __typename ... on AppUsagePricing { balanceUsed { amount currencyCode } cappedAmount { amount currencyCode } } } } }
+    }
+  }
+}`;
+
+export interface ShopifySubscriptionNode {
+  id: string;
+  status: string;
+  test: boolean;
+  currentPeriodEnd: string | null;
+  /** Usage this 30-day cycle and the cap, in paise (null when there is no usage line). */
+  usage: {
+    lineItemId: string;
+    balanceUsedMinor: number;
+    cappedMinor: number;
+    currency: string;
+  } | null;
+}
+
+/** Reads APP_SUBSCRIPTION_NODE_QUERY's answer defensively; null when Shopify has no such subscription. */
+export function readSubscriptionNode(data: unknown): ShopifySubscriptionNode | null {
+  const n = (data as { node?: Record<string, unknown> | null } | null)?.node;
+  if (!n || typeof n.id !== 'string' || !/^gid:\/\/shopify\/AppSubscription\/\d{1,20}$/.test(n.id))
+    return null;
+  let usage: ShopifySubscriptionNode['usage'] = null;
+  for (const li of Array.isArray(n.lineItems) ? n.lineItems : []) {
+    const x = li as {
+      id?: unknown;
+      plan?: {
+        pricingDetails?: {
+          __typename?: unknown;
+          balanceUsed?: { amount?: unknown; currencyCode?: unknown };
+          cappedAmount?: { amount?: unknown };
+        };
+      };
+    };
+    const p = x?.plan?.pricingDetails;
+    if (p?.__typename !== 'AppUsagePricing' || typeof x.id !== 'string') continue;
+    const used = Number(p.balanceUsed?.amount ?? 0);
+    const cap = Number(p.cappedAmount?.amount ?? 0);
+    usage = {
+      lineItemId: x.id,
+      balanceUsedMinor: Number.isFinite(used) ? Math.round(used * 100) : 0,
+      cappedMinor: Number.isFinite(cap) ? Math.round(cap * 100) : 0,
+      currency:
+        typeof p.balanceUsed?.currencyCode === 'string' ? p.balanceUsed.currencyCode : 'INR',
+    };
+  }
+  return {
+    id: n.id,
+    status: typeof n.status === 'string' ? n.status : 'PENDING',
+    test: n.test === true,
+    currentPeriodEnd: typeof n.currentPeriodEnd === 'string' ? n.currentPeriodEnd : null,
+    usage,
+  };
+}

@@ -1,3 +1,4 @@
+import { mp4Codecs } from './media';
 import type { WorkspaceRole } from './tenancy';
 
 /**
@@ -112,6 +113,8 @@ export interface PromotionInput {
   targeting: AdTargeting;
   useCustomAudience: boolean;
   launchAs: 'PAUSED' | 'ACTIVE';
+  /** A video from the media library (MP4). The image (mediaFileId) is then its cover picture. */
+  videoFileId?: string | null;
 }
 
 const META_KEY = /^[0-9A-Za-z_-]{1,40}$/;
@@ -179,7 +182,12 @@ export function promotionProblems(
   const welcome = clean(p.welcomeText);
   if (!welcome || welcome.length > AD_LIMITS.welcomeMax)
     out.push('Write the message shoppers send you when they tap the ad (up to 300 characters).');
-  if (!p.mediaFileId) out.push('Choose an image for the ad.');
+  if (!p.mediaFileId)
+    out.push(
+      p.videoFileId
+        ? 'Choose a cover picture for the video (Meta needs one).'
+        : 'Choose an image for the ad.',
+    );
   if (!p.channelAccountId) out.push('Choose the WhatsApp number that chats should open.');
 
   const b = p.dailyBudgetInr;
@@ -292,6 +300,20 @@ export function adCopyFromTemplate(
 export const AD_AUDIENCE_NOTICE =
   'Only contacts who agreed to WhatsApp marketing are used. Their phone numbers are turned into SHA-256 codes on our server before they are sent, so Meta matches them without receiving the numbers. Meta deletes unmatched codes, and we delete the audience from Meta when the promotion ends.';
 
+/** Shown wherever a custom audience is used (migration 112 keeps it up to date). */
+export const AD_AUDIENCE_SYNC_NOTICE =
+  'Audience kept up to date: people who opt out or are deleted are removed within a day.';
+
+/** Phones removed from a custom audience per request (Meta's add limit; assumed for removal too) [VERIFY]. */
+export const AD_AUDIENCE_REMOVE_BATCH = 10_000;
+/** Removals that still fail after this many days are dropped (the audience ends with its promotion). */
+export const AD_AUDIENCE_REMOVAL_GIVE_UP_DAYS = 7;
+
+/** Wait before retrying a failed removal: 1, 2, 4 … hours, at most 6 (well inside a day). */
+export function audienceRemovalRetryMinutes(attempts: number): number {
+  return Math.min(60 * 2 ** Math.max(0, attempts - 1), 360);
+}
+
 /**
  * Meta's phone normalisation before hashing: digits only, with the country code and without
  * leading zeros or "+". Our numbers are E.164, so this is the digits after "+".
@@ -301,6 +323,74 @@ export function normalizePhoneForMeta(e164: string | null | undefined): string |
   const digits = e164.replace(/\D/g, '').replace(/^0+/, '');
   return digits.length >= 8 && digits.length <= 15 ? digits : null;
 }
+
+// ---------------------------------------------------------------------------
+// Video ads
+// ---------------------------------------------------------------------------
+
+/**
+ * Video ads. Meta takes much bigger files (up to 4 GB [VERIFY]); the binding limit is our media
+ * library, which keeps files up to 16 MB (MAX_MEDIA_BYTES, MP4 with H.264). Length: WhatsApp
+ * Status allows long videos (Meta's Status page says up to 60 minutes) but the Instagram Stories
+ * placement it runs with is shown in parts of up to 60 seconds, so Status ads are capped at
+ * 60 seconds; Click-to-WhatsApp feed ads at 4 minutes [VERIFY both against Meta's ad specs].
+ * Tall 9:16 video suits Status and Stories; 1:1 or 4:5 suits feeds.
+ */
+export const AD_VIDEO_LIMITS = {
+  maxBytes: 16 * 1024 * 1024,
+  minSeconds: 1,
+  maxSeconds: { ctwa: 240, status: 60 } as Record<AdPlacement, number>,
+  /** How long a launch waits for Meta to finish processing an uploaded video. */
+  processingWaitMs: 90_000,
+} as const;
+
+/** Length in seconds from an MP4's "mvhd" box, or null when it cannot be read. */
+export function mp4DurationSeconds(b: Uint8Array): number | null {
+  const u32 = (i: number) =>
+    ((b[i]! << 24) | (b[i + 1]! << 16) | (b[i + 2]! << 8) | b[i + 3]!) >>> 0;
+  for (let i = 4; i + 32 <= b.length; i++) {
+    // "mvhd" = 6d 76 68 64
+    if (b[i] !== 0x6d || b[i + 1] !== 0x76 || b[i + 2] !== 0x68 || b[i + 3] !== 0x64) continue;
+    const v = b[i + 4];
+    let timescale: number;
+    let duration: number;
+    if (v === 0) {
+      timescale = u32(i + 16);
+      duration = u32(i + 20);
+    } else if (v === 1) {
+      if (i + 40 > b.length) return null;
+      timescale = u32(i + 24);
+      duration = u32(i + 28) * 2 ** 32 + u32(i + 32);
+    } else return null;
+    if (!timescale) return null;
+    return duration / timescale;
+  }
+  return null;
+}
+
+const isMp4File = (b: Uint8Array) =>
+  b.length > 12 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70; // "ftyp"
+
+/** Problems with a video for an ad, or null when it is fine. */
+export function adVideoProblem(b: Uint8Array, placement: AdPlacement): string | null {
+  if (!isMp4File(b)) return 'Choose an MP4 video.';
+  if (b.length > AD_VIDEO_LIMITS.maxBytes) return 'The video is too big (up to 16 MB).';
+  const codes = mp4Codecs(b);
+  if (!codes.some((c) => c === 'avc1' || c === 'avc3'))
+    return 'Export the video as MP4 with H.264 video, then upload it again.';
+  const secs = mp4DurationSeconds(b);
+  if (secs === null) return 'We could not read how long the video is. Export it again as MP4.';
+  if (secs < AD_VIDEO_LIMITS.minSeconds) return 'The video is too short (at least 1 second).';
+  const max = AD_VIDEO_LIMITS.maxSeconds[placement];
+  if (secs > max + 0.5)
+    return placement === 'status'
+      ? 'Status ads can be up to 60 seconds long. Trim the video.'
+      : 'Video ads can be up to 4 minutes long. Trim the video.';
+  return null;
+}
+
+/** Meta's processing state of an uploaded ad video (status.video_status) [VERIFY values]. */
+export type AdVideoState = 'ready' | 'processing' | 'error';
 
 // ---------------------------------------------------------------------------
 // Meta request bodies
@@ -321,6 +411,8 @@ export interface MetaLaunchInput {
   whatsappE164: string;
   audienceId: string | null;
   imageHash: string;
+  /** Meta ad video id: then the creative is a video and imageHash its cover picture. */
+  videoId?: string | null;
   /** WhatsApp Business phone number id (for the Status identity). */
   phoneNumberId: string | null;
 }
@@ -388,31 +480,47 @@ export function metaAdSetBody(p: MetaLaunchInput, campaignId: string): Record<st
 
 /** Creative: image, text, a "Send WhatsApp message" button and the prefilled welcome message. */
 export function metaCreativeBody(p: MetaLaunchInput): Record<string, unknown> {
-  return {
-    name: adName(p),
-    object_story_spec: {
-      page_id: p.pageId,
-      link_data: {
-        image_hash: p.imageHash,
-        link: 'https://api.whatsapp.com/send',
-        message: clean(p.primaryText),
-        ...(p.headline && clean(p.headline) ? { name: clean(p.headline) } : {}),
-        call_to_action: { type: 'WHATSAPP_MESSAGE', value: { app_destination: 'WHATSAPP' } },
-        page_welcome_message: {
-          type: 'VISUAL_EDITOR',
-          version: 2,
-          landing_screen_type: 'welcome_message',
-          media_type: 'text',
-          text_format: {
-            customer_action_type: 'autofill_message',
-            message: {
-              text: clean(p.welcomeText),
-              autofill_message: { content: clean(p.welcomeText) },
-            },
-          },
-        },
+  const welcome = {
+    type: 'VISUAL_EDITOR',
+    version: 2,
+    landing_screen_type: 'welcome_message',
+    media_type: 'text',
+    text_format: {
+      customer_action_type: 'autofill_message',
+      message: {
+        text: clean(p.welcomeText),
+        autofill_message: { content: clean(p.welcomeText) },
       },
     },
+  };
+  const cta = { type: 'WHATSAPP_MESSAGE', value: { app_destination: 'WHATSAPP' } };
+  // Video: AdCreativeVideoData has video_id, image_hash (cover), message, title, call_to_action
+  // and page_welcome_message (Meta's reference). [VERIFY] that a CTWA video needs no `link` in
+  // call_to_action.value, with a test ad account.
+  const story = p.videoId
+    ? {
+        video_data: {
+          video_id: p.videoId,
+          image_hash: p.imageHash,
+          message: clean(p.primaryText),
+          ...(p.headline && clean(p.headline) ? { title: clean(p.headline) } : {}),
+          call_to_action: cta,
+          page_welcome_message: welcome,
+        },
+      }
+    : {
+        link_data: {
+          image_hash: p.imageHash,
+          link: 'https://api.whatsapp.com/send',
+          message: clean(p.primaryText),
+          ...(p.headline && clean(p.headline) ? { name: clean(p.headline) } : {}),
+          call_to_action: cta,
+          page_welcome_message: welcome,
+        },
+      };
+  return {
+    name: adName(p),
+    object_story_spec: { page_id: p.pageId, ...story },
     // Status ads show the brand's WhatsApp identity; without it Meta may not deliver to Status.
     // [VERIFY] which id type to send (Page, Page WhatsApp number, or WABA number id).
     ...(p.placement === 'status' && p.phoneNumberId

@@ -95,7 +95,10 @@ describe.skipIf(!url)('one reorder playbook (replenishment merged into product_r
     expect((await listPlaybooks(pool, as(ws))).find((p) => p.key === 'product_reorder')!.journeyId).toBe(legacy.id);
     await expect(installPlaybook(pool, as(ws), 'product_reorder', { templates: {} })).rejects.toMatchObject({ code: 'exists' });
     const offer = (await getJourney(pool, as(ws), legacy.id))!.update!;
-    expect(offer).toMatchObject({ fromVersion: 1, toVersion: 2 });
+    // Version 2 (migration 102), 3 since migration 110 explained the shared reorder slot.
+    const current = (await pool.query<{ version: number }>(`select version from playbooks where key = 'product_reorder'`)).rows[0]!.version;
+    expect(current).toBeGreaterThanOrEqual(2);
+    expect(offer).toMatchObject({ fromVersion: 1, toVersion: current });
     expect(offer.needs.map((n) => n.key)).toEqual(['product_reorder']);
     await expect(applyPlaybookUpdate(pool, as(ws), legacy.id, {})).rejects.toMatchObject({ code: 'invalid' });
   });

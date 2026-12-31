@@ -8,7 +8,7 @@ import {
   saveAlertSettings,
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
-import { requireMembership } from '@/lib/session';
+import { requireMembership, requireNoSendDuringViewAs } from '@/lib/session';
 import type { FormState } from './actions';
 
 // F3 health alerts and the safety brake. Every action reads the signed-in member itself; no
@@ -92,6 +92,7 @@ export async function resumeBrakedCampaignAction(
   _prev: FormState,
   form: FormData,
 ): Promise<FormState> {
+  await requireNoSendDuringViewAs(slug); // starts sending to customers: never from view-as (109)
   const { user, membership } = await requireMembership(slug);
   try {
     await resumeBrakedCampaign(

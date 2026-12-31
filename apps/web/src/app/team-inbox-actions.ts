@@ -13,7 +13,7 @@ import {
   setInboxAvailability,
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
-import { requireMembership } from '@/lib/session';
+import { requireMembership, requireRealMembership } from '@/lib/session';
 import type { FormState } from './actions';
 
 async function actorFor(slug: string) {
@@ -36,6 +36,7 @@ export async function assignAction(
   _prev: FormState,
   form: FormData,
 ): Promise<FormState> {
+  await requireRealMembership(slug); // support may read the inbox, never act in it (109)
   const userId = String(form.get('userId') ?? '') || null;
   try {
     await assignConversation(appPool(), await actorFor(slug), contactId, userId);
@@ -49,6 +50,7 @@ export async function assignAction(
 }
 
 export async function setClosedAction(slug: string, contactId: string, closed: boolean) {
+  await requireRealMembership(slug); // support may read the inbox, never act in it (109)
   await setConversationClosed(appPool(), await actorFor(slug), contactId, closed);
   inbox(slug);
 }
@@ -59,6 +61,7 @@ export async function addNoteAction(
   _prev: FormState,
   form: FormData,
 ): Promise<FormState> {
+  await requireRealMembership(slug); // support may read the inbox, never act in it (109)
   const text = String(form.get('text') ?? '');
   try {
     await addConversationNote(appPool(), await actorFor(slug), contactId, text);
@@ -72,6 +75,7 @@ export async function addNoteAction(
 }
 
 export async function deleteNoteAction(slug: string, noteId: string) {
+  await requireRealMembership(slug); // support may read the inbox, never act in it (109)
   await deleteConversationNote(appPool(), await actorFor(slug), noteId);
   inbox(slug);
 }
@@ -125,6 +129,7 @@ export async function saveInboxSettingsAction(
 
 /** Taking new chats or away (round-robin skips people who are away). */
 export async function setAvailabilityAction(slug: string, available: boolean, userId?: string) {
+  await requireRealMembership(slug); // support may read the inbox, never act in it (109)
   const actor = await actorFor(slug);
   await setInboxAvailability(appPool(), actor, available, userId ?? actor.userId);
   inbox(slug);

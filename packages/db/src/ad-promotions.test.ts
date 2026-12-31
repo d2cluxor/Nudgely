@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { DEFAULT_TARGETING, type AdInsightDay, type PromotionInput } from '@nudgely/core';
+import { DEFAULT_TARGETING, normalizePhoneForMeta, type AdInsightDay, type PromotionInput } from '@nudgely/core';
 import { ProviderError, type AdsProvider } from '@nudgely/core/ports';
 import { LocalKeyProvider } from '@nudgely/crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -10,6 +10,11 @@ import {
   adAccountChoices,
   adPromotionsToSync,
   approveAndLaunchPromotion,
+  audienceRemovalsDue,
+  decideErasure,
+  pendingAudienceRemovals,
+  processAudienceRemovals,
+  requestErasure,
   chooseAdAccount,
   connectAdsToken,
   consentedAudienceCount,
@@ -80,11 +85,46 @@ class FakeAds implements AdsProvider {
   deleteAudience = async (_c: unknown, id: string) => {
     this.audiences.delete(id);
   };
+  readonly removals: Array<{ audienceId: string; hashes: string[] }> = [];
+  removeAudienceUsers = async (_c: unknown, id: string, hashes: string[]) => {
+    this.calls.push('remove_audience_users');
+    if (this.failNext === 'remove_audience_users') {
+      this.failNext = null;
+      throw new ProviderError('provider_unavailable', true, 'http_503');
+    }
+    this.removals.push({ audienceId: id, hashes: [...hashes] });
+    const list = this.audiences.get(id);
+    if (list) this.audiences.set(id, list.filter((h) => !hashes.includes(h)));
+    return hashes.length;
+  };
+  videoChecksUntilReady = 1;
+  videoChecks = 0;
+  videoError = false;
+  uploadVideo = async (_c: unknown, bytes: Buffer) => this.#create('advideos', { bytes: bytes.length });
+  videoStatus = async (): Promise<'ready' | 'processing' | 'error'> => {
+    this.calls.push('video_status');
+    if (this.videoError) return 'error';
+    return ++this.videoChecks >= this.videoChecksUntilReady ? 'ready' : 'processing';
+  };
   adStatus = async (_c: unknown, id: string) => ({ effectiveStatus: this.objects.get(id)?.status === 'ACTIVE' ? 'ACTIVE' : 'PAUSED', feedback: null });
   insights = async (_c: unknown, _id: string, since: string): Promise<AdInsightDay[]> => [
     { day: since, spendInr: 450, impressions: 12000, reach: 9000, clicks: 240, conversations: 18 },
   ];
 }
+
+/** A tiny MP4-shaped buffer: ftyp, mvhd with the length, and an H.264 sample entry. */
+function fakeMp4(seconds: number): Buffer {
+  const ftyp = Buffer.concat([Buffer.from([0, 0, 0, 16]), Buffer.from('ftypisom'), Buffer.alloc(4)]);
+  const mvhd = Buffer.alloc(40);
+  mvhd.write('mvhd', 4);
+  mvhd.writeUInt32BE(1000, 20);
+  mvhd.writeUInt32BE(Math.round(seconds * 1000), 24);
+  const stsd = Buffer.alloc(32);
+  stsd.write('stsd', 4);
+  stsd.write('avc1', 20);
+  return Buffer.concat([ftyp, mvhd, stsd, Buffer.alloc(64)]);
+}
+const metaHash = (e164: string) => createHash('sha256').update(normalizePhoneForMeta(e164)!).digest('hex');
 
 const url = process.env.DATABASE_URL_TEST;
 
@@ -256,5 +296,130 @@ describe.skipIf(!url)('Promote a winning message against Postgres', () => {
     const n = ads.calls.filter((c) => c === 'campaigns').length;
     expect((await approveAndLaunchPromotion(pool, vault, as(), resolve, id, { confirmInr: max })).status).toBe('paused');
     expect(ads.calls.filter((c) => c === 'campaigns').length).toBe(n);
+  });
+  it('video ads: uploads the video, waits until Meta has processed it, and uses video_data', async () => {
+    const videoId = (
+      await pool.query<{ id: string }>(
+        `insert into media_files (workspace_id, direction, kind, mime, filename, status, bytes, created_by, stored_at)
+         values ($1, 'out', 'video', 'video/mp4', 'chai.mp4', 'stored', $2, $3, now()) returning id`,
+        [ws.workspaceId, fakeMp4(20), owner.id],
+      )
+    ).rows[0]!.id;
+    const longId = (
+      await pool.query<{ id: string }>(
+        `insert into media_files (workspace_id, direction, kind, mime, filename, status, bytes, created_by, stored_at)
+         values ($1, 'out', 'video', 'video/mp4', 'long.mp4', 'stored', $2, $3, now()) returning id`,
+        [ws.workspaceId, fakeMp4(90), owner.id],
+      )
+    ).rows[0]!.id;
+    // Status ads are at most 60 seconds.
+    await expect(createPromotion(pool, as(), { ...draft({ placement: 'status', videoFileId: longId, launchAs: 'PAUSED' }), sourceCampaignId: null })).rejects.toThrow(/60 seconds/);
+
+    const id = await createPromotion(pool, as(), { ...draft({ placement: 'status', videoFileId: videoId, launchAs: 'PAUSED' }), sourceCampaignId: null });
+    expect((await getPromotion(pool, as(), id))?.input.videoFileId).toBe(videoId);
+    await submitPromotion(pool, as(), id);
+    const max = (await getPromotion(pool, as(), id))!.maxSpendInr;
+
+    // Meta still processing: the launch stops before the creative and keeps the video id.
+    ads.videoChecks = 0;
+    ads.videoChecksUntilReady = 1000;
+    const first = await approveAndLaunchPromotion(pool, vault, as(), resolve, id, { confirmInr: max, videoWaitMs: 0 });
+    expect(first).toMatchObject({ status: 'failed', error: expect.stringMatching(/still processing the video/) });
+    const waiting = await getPromotion(pool, as(), id);
+    expect(waiting?.meta.videoId).toMatch(/^\d+$/);
+    expect(waiting?.meta.creativeId).toBeNull();
+
+    // Ready now: approving again carries on without uploading the video twice.
+    ads.videoChecksUntilReady = 0;
+    const uploads = ads.calls.filter((c) => c === 'advideos').length;
+    expect((await approveAndLaunchPromotion(pool, vault, as(), resolve, id, { confirmInr: max, videoWaitMs: 0 })).status).toBe('paused');
+    expect(ads.calls.filter((c) => c === 'advideos').length).toBe(uploads);
+    const done = await getPromotion(pool, as(), id);
+    const creative = ads.objects.get(done!.meta.creativeId!)!.body;
+    expect((creative.object_story_spec as Record<string, unknown>).video_data).toMatchObject({
+      video_id: done!.meta.videoId,
+      image_hash: 'imghash',
+      call_to_action: { type: 'WHATSAPP_MESSAGE' },
+    });
+    ads.videoChecksUntilReady = 1;
+  });
+
+  it('removes people who opt out, are suppressed or erased from every live audience within a day', async () => {
+    const phones = ['+919822200001', '+919822200002', '+919822200003', '+919822200004'];
+    const ids: string[] = [];
+    for (const [i, phone] of phones.entries()) {
+      const c = await upsertContact(pool, hasher, as(), { phone, firstName: `Aud${i}`, source: 'manual' });
+      ids.push(c.contactId);
+      await pool.query(
+        `insert into consent_events (workspace_id, contact_id, channel, purpose, action, notice_version, source, actor_type, actor_id, evidence, occurred_at)
+         values ($1, $2, 'whatsapp', 'marketing', 'grant', 'v1', 'optin_widget', 'contact', $2, '{}', now())`,
+        [ws.workspaceId, c.contactId],
+      );
+    }
+    // No live audience yet (the earlier one was deleted when its promotion ended): nothing is queued.
+    await pool.query(
+      `insert into consent_events (workspace_id, contact_id, channel, purpose, action, notice_version, source, actor_type, actor_id, evidence, occurred_at)
+       values ($1, $2, 'whatsapp', 'marketing', 'withdraw', 'v1', 'keyword', 'contact', $2, '{}', now())`,
+      [ws.workspaceId, ids[3]],
+    );
+    expect(await pendingAudienceRemovals(pool, as())).toBe(0);
+
+    const id = await createPromotion(pool, as(), { ...draft({ useCustomAudience: true, launchAs: 'PAUSED' }), sourceCampaignId: null });
+    await submitPromotion(pool, as(), id);
+    const max = (await getPromotion(pool, as(), id))!.maxSpendInr;
+    expect((await approveAndLaunchPromotion(pool, vault, as(), resolve, id, { confirmInr: max })).status).toBe('paused');
+    const audienceId = (await getPromotion(pool, as(), id))!.meta.audienceId!;
+    for (const p of phones.slice(0, 3)) expect(ads.audiences.get(audienceId)).toContain(metaHash(p));
+
+    // 1. Opt-out (STOP), 2. suppression, 3. erasure.
+    await pool.query(
+      `insert into consent_events (workspace_id, contact_id, channel, purpose, action, notice_version, source, actor_type, actor_id, evidence, occurred_at)
+       values ($1, $2, 'whatsapp', 'marketing', 'withdraw', 'v1', 'keyword', 'contact', $2, '{}', now())`,
+      [ws.workspaceId, ids[0]],
+    );
+    await pool.query(
+      `insert into suppression_list (workspace_id, channel, address_hmac, reason, source)
+       select workspace_id, 'whatsapp', value_hmac, 'manual', 'test' from contact_identities where contact_id = $1 and type = 'phone'`,
+      [ids[1]],
+    );
+    const req = await requestErasure(pool, as(), ids[2]!, { verification: 'Customer asked on WhatsApp from this number', customerAsked: true });
+    await decideErasure(pool, as(), req.id, { approve: true });
+    expect((await pool.query(`select phone_e164 from contacts where id = $1`, [ids[2]])).rows[0]?.phone_e164).toBeNull();
+
+    // Only the codes are queued, never a number.
+    const q = await pool.query<{ phone_hash: string; reason: string }>(`select phone_hash, reason from ad_audience_removals where workspace_id = $1 order by reason`, [ws.workspaceId]);
+    expect(q.rows.map((r) => r.phone_hash).sort()).toEqual(phones.slice(0, 3).map(metaHash).sort());
+    expect(JSON.stringify(q.rows)).not.toMatch(/9822200/);
+    expect(await pendingAudienceRemovals(pool, as())).toBe(3);
+    expect(await audienceRemovalsDue(pool, 1000)).toContain(ws.workspaceId);
+
+    // A failed call is retried later; the rows stay.
+    ads.failNext = 'remove_audience_users';
+    const failed = await processAudienceRemovals(pool, vault, ws.workspaceId, resolve);
+    expect(failed).toMatchObject({ removed: 0, failed: 3 });
+    const retry = await pool.query<{ attempts: number; next_attempt_at: Date }>(`select attempts, next_attempt_at from ad_audience_removals where workspace_id = $1`, [ws.workspaceId]);
+    expect(retry.rows.every((r) => r.attempts === 1 && r.next_attempt_at.getTime() > Date.now() + 50 * 60_000)).toBe(true);
+    expect(await audienceRemovalsDue(pool, 1000)).not.toContain(ws.workspaceId);
+
+    const ok = await processAudienceRemovals(pool, vault, ws.workspaceId, resolve, new Date(Date.now() + 2 * 3_600_000));
+    expect(ok).toMatchObject({ removed: 3, audiences: 1, failed: 0 });
+    const sent = ads.removals.at(-1)!;
+    expect(sent.audienceId).toBe(audienceId);
+    expect(sent.hashes.sort()).toEqual(phones.slice(0, 3).map(metaHash).sort());
+    for (const p of phones.slice(0, 3)) expect(ads.audiences.get(audienceId)).not.toContain(metaHash(p));
+    expect(await pendingAudienceRemovals(pool, as())).toBe(0);
+    const audits = await pool.query<{ action: string; after: unknown }>(
+      `select action, after from audit_logs where workspace_id = $1 and target_type = 'ad_audience_removals' order by occurred_at`,
+      [ws.workspaceId],
+    );
+    expect(audits.rows.map((r) => r.action)).toEqual(['ad_audience.removal_failed', 'ad_audience.people_removed']);
+    expect(JSON.stringify(audits.rows)).not.toMatch(/[0-9a-f]{64}/);
+
+    // Rows that keep failing are dropped after 7 days.
+    await pool.query(`update contacts set phone_e164 = '+919822200099' where id = $1`, [ids[3]]);
+    expect(await pendingAudienceRemovals(pool, as())).toBe(1);
+    const dropped = await processAudienceRemovals(pool, vault, ws.workspaceId, resolve, new Date(Date.now() + 8 * 86_400_000));
+    expect(dropped.dropped).toBe(1);
+    expect(await pendingAudienceRemovals(pool, as())).toBe(0);
   });
 });

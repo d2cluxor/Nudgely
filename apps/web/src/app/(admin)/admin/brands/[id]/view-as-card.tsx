@@ -18,6 +18,8 @@ export function ViewAsCard({
   joined,
   level,
   allowChanges,
+  allowInbox = false,
+  inboxShowContacts = false,
   sessions,
   mine,
   ended,
@@ -27,6 +29,10 @@ export function ViewAsCard({
   joined: boolean;
   level: StaffLevel;
   allowChanges: boolean;
+  /** 109: the brand lets support read its inbox (read only). */
+  allowInbox?: boolean;
+  /** 109: ...with phone numbers and emails shown. */
+  inboxShowContacts?: boolean;
   sessions: ViewAsSession[];
   mine: ViewAsSession | null;
   ended: boolean;
@@ -87,6 +93,13 @@ export function ViewAsCard({
       ) : (
         <ViewAsForm action={start} canWrite={writeLevel && allowChanges} writeNote={writeNote} />
       )}
+      <p className="mt-3 text-sm text-fg-muted" data-testid="view-as-inbox-note">
+        Inbox:{' '}
+        {allowInbox
+          ? `the brand lets support read chats (read only${inboxShowContacts ? ', with phone numbers and emails' : ', numbers and emails hidden'}). Every chat you open is shown to the brand.`
+          : 'hidden. The brand’s owner can let support read it in Settings › Team › Access review.'}{' '}
+        Starting sends (journeys, campaigns, tests, replies, calls) is never possible from here.
+      </p>
       <h3 className="mt-5 text-sm font-semibold">Recent sessions</h3>
       {sessions.length ? (
         <ul className="mt-2 space-y-1.5 text-sm">
@@ -94,7 +107,8 @@ export function ViewAsCard({
             <li key={s.id}>
               <span className="text-fg-muted">{fmtTime(s.startedAt)}</span> · {s.staff} ·{' '}
               {s.mode === 'write' ? 'make changes' : 'read only'}
-              {s.ticket ? ` · ticket #${s.ticket}` : ''} · {s.pageViews} pages, {s.writes} changes ·{' '}
+              {s.ticket ? ` · ticket #${s.ticket}` : ''} · {s.pageViews} pages, {s.writes} changes
+              {s.inboxViews ? `, ${s.inboxViews} inbox views` : ''} ·{' '}
               {s.endedAt ? END_LABEL[s.endReason ?? 'ended'] : 'open'}
               <span className="text-fg-muted"> — {s.reason}</span>
             </li>

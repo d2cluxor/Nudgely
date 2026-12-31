@@ -46,6 +46,7 @@ const SKIP_LABEL: Record<string, string> = {
   product_unavailable: 'product no longer sold',
   out_of_stock: 'out of stock',
   too_late: 'found too late',
+  reorder_already_nudged: 'already reminded by “Running low? (predicted)”',
 };
 
 export default async function OffersPage({
@@ -298,7 +299,9 @@ export default async function OffersPage({
                 For products people buy again (oils, supplements, skincare), we work out when each
                 order runs out and start the &ldquo;Time to reorder&rdquo; journey a few days
                 before. The message has a one-tap link that opens checkout with the same product and
-                quantity in the cart. Install the journey from Journeys → Playbooks.
+                quantity in the cart. Install the journey from Journeys → Playbooks. It shares one
+                reorder slot with &ldquo;Running low? (predicted)&rdquo;: if both are on, a customer
+                gets only the one that triggers first.
               </p>
               <p className="text-sm">
                 Waiting: {stats.scheduled.toLocaleString('en-IN')} · Started in the last 30 days:{' '}

@@ -17,6 +17,7 @@ import {
 import { brandMarkupTerms, noteShopifyMarkupPeriod, quoteAgencyMarkup } from './agency-markup';
 import { BillingError } from './billing';
 import type { CredentialVault } from './credentials';
+import { endShopifyOutcomeOnUninstall, shopifyOutcomeBlocksPlanCharge } from './outcome-pricing';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -192,6 +193,9 @@ export async function startShopifyBilling(
     );
     const p = plan.rows[0];
     if (!p?.price) throw new BillingError('invalid', 'This plan has custom pricing. Contact us.');
+    // Outcome pricing through Shopify (111) uses the app's one subscription until its last month is charged.
+    if (await shopifyOutcomeBlocksPlanCharge(db))
+      throw new BillingError('conflict', 'You are on outcome pricing through Shopify, or its last month is still being charged. Switch back on the Outcome pricing page, or pay directly until the last charge is posted.');
     const current = await db.query<{ plan_id: string }>(`select plan_id from shopify_billing_charges where status = 'active' limit 1`);
     if (current.rows[0]?.plan_id === p.id) throw new BillingError('conflict', `You already pay for ${p.name} through Shopify.`);
     const token = await storeToken(db, vault, actor.workspaceId, store);
@@ -523,6 +527,8 @@ export async function endShopifyBillingOnUninstall(db: Queryable, workspaceId: s
       where c.status in ('pending', 'active', 'frozen')`,
   );
   for (const c of rows.rows) await end(db, workspaceId, c, c.status === 'pending' ? 'expired' : 'cancelled', new Date());
+  // An outcome plan billed through Shopify ends too (111).
+  await endShopifyOutcomeOnUninstall(db, workspaceId);
 }
 
 /** Worker sweep: workspaces with a Shopify charge to check now. */

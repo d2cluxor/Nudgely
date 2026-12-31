@@ -26,7 +26,7 @@ import {
 import { appPool } from '@/lib/db';
 import { sandboxChannelEnabled } from '@/lib/flags';
 import { credentialVault } from '@/lib/keys';
-import { requireMembership, verificationBlock } from '@/lib/session';
+import { membershipUnlessViewAs, requireMembership, verificationBlock } from '@/lib/session';
 
 /** Every call action answers with this: never throws, so the browser can show plain words. */
 export type CallActionResult<T = unknown> =
@@ -51,6 +51,16 @@ export type TestPhoneCall = {
   offerSdp: string | null;
   answerSdp: string | null;
 };
+
+/** Calls reach customers: never from a Nudgely support view-as session, in any mode (109). */
+const VIEW_AS_NO_CALLS = {
+  ok: false as const,
+  code: 'view_as',
+  error: "Staff can't call a brand's customers. Ask the brand's team to call.",
+};
+async function viewAsCannotCall(slug: string): Promise<boolean> {
+  return (await membershipUnlessViewAs(slug)) === null;
+}
 
 async function actorFor(slug: string) {
   const { user, membership } = await requireMembership(slug);
@@ -91,6 +101,7 @@ export async function answerCallAction(
   callId: string,
   answerSdp: string,
 ): Promise<CallActionResult> {
+  if (await viewAsCannotCall(slug)) return VIEW_AS_NO_CALLS;
   if (!isId(callId) || !isSdp(answerSdp)) return bad('Could not set up the call audio.');
   try {
     const actor = await actorFor(slug);
@@ -129,6 +140,7 @@ export async function startCallAction(
   contactId: string,
   offerSdp: string,
 ): Promise<CallActionResult<{ id: string }>> {
+  if (await viewAsCannotCall(slug)) return VIEW_AS_NO_CALLS;
   if (!isId(contactId) || !isSdp(offerSdp)) return bad('Could not set up the call audio.');
   const blocked = await verificationBlock(slug);
   if (blocked) return { ok: false, code: 'verify', error: blocked };
@@ -178,6 +190,7 @@ export async function requestCallPermissionAction(
   slug: string,
   contactId: string,
 ): Promise<CallActionResult> {
+  if (await viewAsCannotCall(slug)) return VIEW_AS_NO_CALLS;
   if (!isId(contactId)) return bad('Unknown customer.');
   const blocked = await verificationBlock(slug);
   if (blocked) return { ok: false, code: 'verify', error: blocked };
@@ -293,6 +306,7 @@ export async function simulateInboundCallAction(
 export async function testPhoneCallsAction(
   slug: string,
 ): Promise<CallActionResult<{ calls: TestPhoneCall[] }>> {
+  if (await viewAsCannotCall(slug)) return VIEW_AS_NO_CALLS;
   if (!sandboxChannelEnabled()) return SANDBOX_OFF;
   try {
     const actor = await actorFor(slug);

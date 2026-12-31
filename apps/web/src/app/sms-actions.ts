@@ -18,7 +18,7 @@ import {
 import { checkActionLimit } from '@/lib/action-limits';
 import { appPool } from '@/lib/db';
 import { credentialVault } from '@/lib/keys';
-import { requireMembership } from '@/lib/session';
+import { requireMembership, requireNoSendDuringViewAs } from '@/lib/session';
 import type { FormState } from './actions';
 
 async function actorFor(slug: string) {
@@ -139,6 +139,7 @@ export async function testSmsTemplateAction(
   _prev: FormState,
   form: FormData,
 ): Promise<FormState> {
+  await requireNoSendDuringViewAs(slug); // starts sending to customers: never from view-as (109)
   const actor = await actorFor(slug);
   const over = await checkActionLimit('testSms', actor.workspaceId);
   if (over) return { error: over.message };

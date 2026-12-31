@@ -11,7 +11,14 @@ import {
 import { getAuth } from './auth';
 import { appPool } from './db';
 import { VERIFY_FIRST, needsVerification } from './verification';
-import { PATH_HEADER, ViewAsBlockedError, isActionRequest, viewAsRole } from './view-as';
+import {
+  PATH_HEADER,
+  VIEW_AS_DIGEST,
+  ViewAsBlockedError,
+  ViewAsSendBlockedError,
+  isActionRequest,
+  viewAsRole,
+} from './view-as';
 
 /** Current Better Auth session (cached per request). */
 export const getSession = cache(async () => {
@@ -32,6 +39,10 @@ export interface ViewAsContext {
   mode: 'read' | 'write';
   expiresAt: string;
   brandName: string;
+  /** 109: the brand lets support read the inbox (always read only). */
+  inbox: boolean;
+  /** 109: ...with customers' phone numbers and emails shown (else masked). */
+  inboxContacts: boolean;
 }
 
 type MembershipResult = {
@@ -39,6 +50,9 @@ type MembershipResult = {
   membership: Membership;
   viewAs?: ViewAsContext;
 };
+
+/** Resolved once per request; `readOnlyAction` marks a server action in a read-only session. */
+type Resolved = MembershipResult & { readOnlyAction?: true };
 
 /**
  * Signed-in user + their active membership in /w/[slug]; 404 for non-members (no existence leak).
@@ -48,7 +62,17 @@ type MembershipResult = {
  * page or action in the platform and brand audit logs. In read only mode every server action is
  * refused here, before it can call anything outside the database.
  */
-export const requireMembership = cache(async (slug: string): Promise<MembershipResult> => {
+export async function requireMembership(slug: string): Promise<MembershipResult> {
+  const r = await resolveMembership(slug);
+  if (r.readOnlyAction)
+    throw new ViewAsBlockedError(
+      'Nudgely support is viewing this brand read only.',
+      VIEW_AS_DIGEST.readOnly,
+    );
+  return strip(r);
+}
+
+const resolveMembership = cache(async (slug: string): Promise<Resolved> => {
   const user = await requireUser(`/w/${slug}`);
   const membership = await membershipBySlug(appPool(), user.id, slug);
   if (membership) return { user, membership };
@@ -56,6 +80,12 @@ export const requireMembership = cache(async (slug: string): Promise<MembershipR
   if (!viewAs) notFound();
   return viewAs.result(user);
 });
+
+function strip(r: Resolved): MembershipResult {
+  return r.viewAs
+    ? { user: r.user, membership: r.membership, viewAs: r.viewAs }
+    : { user: r.user, membership: r.membership };
+}
 
 async function viewAsFor(userId: string, slug: string) {
   const h = await headers();
@@ -73,10 +103,8 @@ async function viewAsFor(userId: string, slug: string) {
   const { mfaState, staffMfaRequired } = await import('./mfa');
   if (staffMfaRequired() && !(await mfaState())?.sessionFresh)
     redirect('/account/verify?next=/admin');
-  if (action && v.effectiveMode === 'read')
-    throw new ViewAsBlockedError('Nudgely support is viewing this brand read only.');
   return {
-    result: (user: MembershipResult['user']): MembershipResult => ({
+    result: (user: MembershipResult['user']): Resolved => ({
       user,
       membership: toMembership(v),
       viewAs: {
@@ -84,7 +112,12 @@ async function viewAsFor(userId: string, slug: string) {
         mode: v.effectiveMode,
         expiresAt: v.expiresAt,
         brandName: v.name,
+        inbox: v.inbox === true,
+        inboxContacts: v.inboxContacts === true,
       },
+      // In read only mode every server action is refused (requireMembership throws), before it
+      // can call anything outside the database.
+      ...(action && v.effectiveMode === 'read' ? { readOnlyAction: true as const } : {}),
     }),
   };
 }
@@ -109,6 +142,29 @@ export async function requireRealMembership(slug: string): Promise<MembershipRes
   const r = await requireMembership(slug);
   if (r.viewAs) throw new ViewAsBlockedError();
   return r;
+}
+
+/**
+ * 109: for anything that starts sending to the brand's customers: turning a journey or playbook
+ * on, launching, scheduling, approving or resuming a campaign, test sends, replies, calls, ad
+ * launches, group posts and invites, the voice agent's outbound calls. Refuses every view-as
+ * session (make changes included) with "Staff can't start sending for a brand"; editing drafts
+ * and settings still uses requireMembership. The database guard (NV003) is the second wall.
+ */
+export async function requireNoSendDuringViewAs(slug: string): Promise<MembershipResult> {
+  const r = await requireMembership(slug);
+  if (r.viewAs) throw new ViewAsSendBlockedError();
+  return r;
+}
+
+/**
+ * 109: for harmless automatic writes (marking notifications or release notes read, dismissing a
+ * banner, "seen" markers). Returns null during any view-as session, without throwing even in read
+ * only mode, so the caller skips the write silently and the brand's own read state never changes.
+ */
+export async function membershipUnlessViewAs(slug: string): Promise<MembershipResult | null> {
+  const r = await resolveMembership(slug);
+  return r.viewAs ? null : strip(r);
 }
 
 /** For actions that send or connect: an error message if the user must verify their email first. */

@@ -20,6 +20,7 @@ export function OutcomeOptInForm({
   liftModeAllowed,
   holdoutReady,
   holdoutNote,
+  shopify = false,
 }: {
   action: Action;
   planCode: string;
@@ -27,6 +28,8 @@ export function OutcomeOptInForm({
   liftModeAllowed: boolean;
   holdoutReady: boolean;
   holdoutNote: string;
+  /** Paid through Shopify: the button opens Shopify's approval page. */
+  shopify?: boolean;
 }) {
   const [state, formAction, pending] = useActionState(action, {});
   const [mode, setMode] = useState<'attributed' | 'lift'>('attributed');
@@ -82,20 +85,36 @@ export function OutcomeOptInForm({
         <input type="checkbox" name="accept" required className="mt-1" />
         <span>
           I have read how orders are counted for the {planName} outcome plan and agree to be billed
-          this way from today.
+          this way from {shopify ? 'the day I approve it on Shopify' : 'today'}.
         </span>
       </label>
       <Alerts state={state} ok="Done. You are on outcome pricing from today." />
       <button type="submit" disabled={pending} className={btnPrimary}>
-        Switch to outcome pricing
+        {shopify ? 'Approve on Shopify' : 'Switch to outcome pricing'}
       </button>
     </form>
   );
 }
 
-export function OutcomeOptOutForm({ action }: { action: Plain }) {
+export function OutcomeOptOutForm({
+  action,
+  shopify,
+}: {
+  action: Plain;
+  /** pending: drop a Shopify approval not given yet; active: an outcome plan billed by Shopify. */
+  shopify?: 'pending' | 'active';
+}) {
   const [state, formAction, pending] = useActionState(action, {});
   const [sure, setSure] = useState(false);
+  if (shopify === 'pending')
+    return (
+      <form action={formAction} className="space-y-2">
+        <Alerts state={state} />
+        <button type="submit" disabled={pending} className={btnSecondary}>
+          Cancel this request
+        </button>
+      </form>
+    );
   return (
     <form action={formAction} className="space-y-2">
       <label className="flex items-start gap-2 text-sm">
@@ -108,6 +127,9 @@ export function OutcomeOptOutForm({ action }: { action: Plain }) {
         <span>
           Switch back to the flat plan from today. This month&apos;s statement covers the days up to
           today, and you pay for the flat plan from today.
+          {shopify === 'active'
+            ? ' The Shopify charge stays open until we post this month’s last usage charge (about 15 days after the month ends), then we cancel it. Until then, pay for the flat plan directly.'
+            : ''}
         </span>
       </label>
       <Alerts state={state} />

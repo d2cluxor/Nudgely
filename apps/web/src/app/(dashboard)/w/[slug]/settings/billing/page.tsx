@@ -397,6 +397,20 @@ export default async function BillingPage({
               </dt>
               <dd className="tabular-nums">≈ {formatPaise(s.metaEstimateMinor)}</dd>
             </div>
+            {s.voice.amountMinor > 0 ? (
+              <div className="flex justify-between gap-3 py-2" data-testid="spend-voice">
+                <dt>
+                  AI voice agent minutes
+                  <span className="block text-fg-muted">
+                    {s.voice.minutes} min over {num(s.voice.calls)} answered call
+                    {s.voice.calls === 1 ? '' : 's'}, paid from your wallet. GST of{' '}
+                    {formatPaise(s.voice.gstMinor)} (18%) was on the top-up invoices that paid for
+                    it, so it is not billed again. Never part of an outcome fee.
+                  </span>
+                </dt>
+                <dd className="tabular-nums">{formatPaise(s.voice.amountMinor)}</dd>
+              </div>
+            ) : null}
           </dl>
         </section>
 
@@ -492,7 +506,7 @@ export default async function BillingPage({
                   {o.wallet.entries.map((e, i) => (
                     <tr key={i}>
                       <td className="py-1.5 text-fg-muted">{day(e.at)}</td>
-                      <td className="py-1.5">{e.description ?? e.type}</td>
+                      <td className="py-1.5">{e.label}</td>
                       <td
                         className={`py-1.5 text-right tabular-nums ${e.amountMinor < 0 ? 'text-danger' : 'text-success'}`}
                       >

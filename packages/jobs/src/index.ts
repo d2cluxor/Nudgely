@@ -41,7 +41,12 @@ import {
 import { erasuresRun, erasuresSweep } from './tasks/erasure';
 import { campaignSend, campaignStart, campaignsDueSweep } from './tasks/campaigns';
 import { adConversions, adConversionsSweep } from './tasks/ads';
-import { adPromotionsSync, adPromotionsSweep } from './tasks/ad-promotions';
+import {
+  adAudienceRemovals,
+  adAudienceRemovalsSweep,
+  adPromotionsSync,
+  adPromotionsSweep,
+} from './tasks/ad-promotions';
 import { birthdaysSweep } from './tasks/birthdays';
 import { catalogSync, catalogSyncSweep } from './tasks/catalog';
 import { journeysAdvance, journeysSweep } from './tasks/journeys';
@@ -190,6 +195,7 @@ export const ALL_TASKS: AnyTask[] = [
   shopifyBillingCheck,
   adConversions,
   adPromotionsSync,
+  adAudienceRemovals,
   catalogSync,
   instagramEventsProcess,
   instagramWork,
@@ -240,6 +246,7 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   whatsappAppSyncSweep,
   adConversionsSweep,
   adPromotionsSweep,
+  adAudienceRemovalsSweep,
   catalogSyncSweep,
   birthdaysSweep,
   emailEventsSweep,

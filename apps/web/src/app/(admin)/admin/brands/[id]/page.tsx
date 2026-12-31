@@ -215,6 +215,8 @@ export default async function BrandPage({
           joined={b.joined}
           level={staff.level}
           allowChanges={viewAsHistory.allowChanges}
+          allowInbox={viewAsHistory.allowInbox}
+          inboxShowContacts={viewAsHistory.inboxShowContacts}
           sessions={viewAsHistory.sessions}
           mine={myViewAs}
           ended={viewAsParam === 'ended'}

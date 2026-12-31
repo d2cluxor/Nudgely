@@ -1021,11 +1021,28 @@ interface FailedRow {
   rendered: Record<string, unknown> | null;
   pricing_category: string | null;
   retried: boolean;
+  template_category: string | null;
 }
 
 const FAILED_COLS = `m.id, m.created_at, m.contact_id, m.channel_account_id, m.to_address, m.purpose::text as purpose, m.template_id, m.template_version_id,
   m.campaign_id, m.journey_id, m.status::text as status, m.error_code, m.error_message, m.rendered, m.pricing_category,
-  exists (select 1 from message_retries r where r.original_message_id = m.id) as retried`;
+  exists (select 1 from message_retries r where r.original_message_id = m.id) as retried,
+  (select t.category::text from templates t where t.id = m.template_id) as template_category`;
+
+/** The category a resend of this template message would go out as (the template's, else what was recorded). */
+function templateCategory(m: FailedRow): string {
+  return m.template_category ?? (typeof m.rendered?.category === 'string' ? m.rendered.category : m.purpose === 'marketing' ? 'marketing' : 'utility');
+}
+
+/**
+ * G1: a retry of a marketing template to someone in the holdout (the account's, or the journey's
+ * the message came from) would be skipped, so it is not offered. The same marketingHeldOut()
+ * check the send paths use. Free-form replies, service and utility messages are never held out.
+ */
+async function retryHeldOut(db: Queryable, m: FailedRow): Promise<boolean> {
+  if (!m.contact_id || messageKind(m) !== 'template' || templateCategory(m) !== 'marketing') return false;
+  return marketingHeldOut(db, m.contact_id, m.journey_id);
+}
 
 function messageKind(m: FailedRow): 'session' | 'template' | 'other' {
   const kind = m.rendered?.kind;
@@ -1035,8 +1052,8 @@ function messageKind(m: FailedRow): 'session' | 'template' | 'other' {
   return typeof m.rendered.text === 'string' || m.rendered.media || m.rendered.interactive ? 'session' : 'other';
 }
 
-function stateOf(m: FailedRow, windowOpen: boolean): InboxRetryState & { check: InboxRetryCheck } {
-  const check = inboxRetryCheck({ status: m.status, errorCode: m.error_code, errorDetail: m.error_message, kind: messageKind(m), windowOpen, alreadyRetried: m.retried });
+function stateOf(m: FailedRow, windowOpen: boolean, heldOut: boolean): InboxRetryState & { check: InboxRetryCheck } {
+  const check = inboxRetryCheck({ status: m.status, errorCode: m.error_code, errorDetail: m.error_message, kind: messageKind(m), windowOpen, alreadyRetried: m.retried, heldOut });
   const code = LIMIT_CODES.includes(m.error_message ?? '') ? m.error_message : m.error_code;
   return { check, ok: check.ok, reason: failureInfo(code).label, why: check.ok ? null : INBOX_RETRY_LABELS[check.reason] };
 }
@@ -1056,7 +1073,7 @@ export async function inboxRetryStates(pool: Pool, actor: Actor, contactId: stri
     const w = await windowFor(db, contactId);
     const out: Record<string, InboxRetryState> = {};
     for (const m of r.rows) {
-      const { check: _c, ...s } = stateOf(m, w.open);
+      const { check: _c, ...s } = stateOf(m, w.open, await retryHeldOut(db, m));
       out[m.id] = s;
     }
     return out;
@@ -1080,7 +1097,7 @@ export async function retryInboxMessage(pool: Pool, actor: Actor, messageId: str
     if (!m || !m.contact_id) throw new SmartRetryError('not_found', 'Message not found.');
     const kind = messageKind(m);
     const w = await windowFor(db, m.contact_id);
-    const s = stateOf(m, w.open);
+    const s = stateOf(m, w.open, await retryHeldOut(db, m));
     if (!s.check.ok) throw new SmartRetryError('not_allowed', s.why!);
     if (w.reason === 'opted_out') throw new SmartRetryError('not_allowed', 'They opted out of all WhatsApp messages.');
     let accountId = m.channel_account_id;
@@ -1090,26 +1107,23 @@ export async function retryInboxMessage(pool: Pool, actor: Actor, messageId: str
       to = w.to ?? to;
     } else {
       // A template: the number must still work and the customer must still allow it.
-      const g = await db.query<{ account_ok: boolean; phone: string | null; live: boolean; suppressed: boolean; marketing: string | null; transactional: string | null; category: string | null }>(
+      const g = await db.query<{ account_ok: boolean; phone: string | null; live: boolean; suppressed: boolean; marketing: string | null; transactional: string | null }>(
         `select (select a.status = 'active' from channel_accounts a where a.id = $2) as account_ok, c.phone_e164 as phone,
                 (c.deleted_at is null and c.pseudonymised_at is null) as live,
                 exists (select 1 from contact_identities i join suppression_list s on s.address_hmac = i.value_hmac and s.channel = 'whatsapp'
                           and (s.expires_at is null or s.expires_at > now()) where i.contact_id = c.id and i.type = 'phone' and i.value = c.phone_e164) as suppressed,
                 (select k.status::text from consents k where k.contact_id = c.id and k.channel = 'whatsapp' and k.purpose = 'marketing') as marketing,
                 (select k.status::text from consents k where k.contact_id = c.id and k.channel = 'whatsapp' and k.purpose = 'transactional') as transactional,
-                (select t.category from templates t where t.id = $3) as category
            from contacts c where c.id = $1`,
-        [m.contact_id, m.channel_account_id, m.template_id],
+        [m.contact_id, m.channel_account_id],
       );
       const x = g.rows[0];
-      const category = x?.category ?? (typeof m.rendered?.category === 'string' ? m.rendered.category : m.purpose === 'marketing' ? 'marketing' : 'utility');
+      const category = templateCategory(m);
       if (!x || !x.live || !x.phone) throw new SmartRetryError('not_allowed', 'The contact has no WhatsApp number any more.');
       if (!x.account_ok) throw new SmartRetryError('not_allowed', 'The WhatsApp number it was sent from is not connected.');
       if (x.suppressed) throw new SmartRetryError('not_allowed', 'The customer opted out.');
       if (category === 'marketing' && x.marketing !== 'granted') throw new SmartRetryError('not_allowed', 'The customer has no marketing consent now.');
-      // G1: a marketing template is held back from someone in the holdout (the journey's too).
-      if (category === 'marketing' && (await marketingHeldOut(db, m.contact_id, m.journey_id)))
-        throw new SmartRetryError('not_allowed', 'The customer is in the holdout group, so marketing is not sent to them.');
+      // G1 (held-out marketing) was refused above with the label the inbox shows.
       if (category !== 'marketing' && x.transactional === 'withdrawn') throw new SmartRetryError('not_allowed', 'They opted out of all WhatsApp messages.');
       to = x.phone;
     }

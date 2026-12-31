@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
-import { metaErrorKind, metaGraphVersion, parseInsightRow, type AdInsightDay } from '@nudgely/core';
+import {
+  metaErrorKind,
+  metaGraphVersion,
+  parseInsightRow,
+  type AdInsightDay,
+  type AdVideoState,
+} from '@nudgely/core';
 import {
   ProviderError,
   type AdsContext,
@@ -16,6 +22,9 @@ import {
  *   POST /act_{id}/campaigns, /adsets, /adcreatives, /ads     Click-to-WhatsApp guide
  *   POST /act_{id}/adimages  (bytes, base64)                   ad image reference
  *   POST /act_{id}/customaudiences, POST /{audience}/users     custom audience guide
+ *   DELETE /{audience}/users  {payload:{schema,data}}         custom audience guide (remove users)
+ *   POST /act_{id}/advideos  (multipart `source`, `name`)      ad videos reference
+ *   GET  /{video}?fields=status                                video processing state [VERIFY]
  *   GET  /act_{id}/reachestimate?targeting_spec=…              reach estimate reference
  *   GET  /{campaign}/insights?time_increment=1                 insights reference
  *   GET  /search?type=adgeolocation                            targeting search
@@ -58,9 +67,10 @@ export class MetaMarketingAdsProvider implements AdsProvider {
     token: string | null,
     method: string,
     path: string,
-    body?: Json,
+    body?: Json | FormData,
     signal?: AbortSignal,
   ): Promise<Json> {
+    const form = typeof FormData !== 'undefined' && body instanceof FormData;
     const s = signal
       ? AbortSignal.any([signal, AbortSignal.timeout(this.#timeout)])
       : AbortSignal.timeout(this.#timeout);
@@ -70,9 +80,9 @@ export class MetaMarketingAdsProvider implements AdsProvider {
         method,
         headers: {
           ...(token ? { authorization: `Bearer ${token}` } : {}),
-          ...(body ? { 'content-type': 'application/json' } : {}),
+          ...(body && !form ? { 'content-type': 'application/json' } : {}),
         },
-        body: body ? JSON.stringify(body) : undefined,
+        body: form ? (body as FormData) : body ? JSON.stringify(body) : undefined,
         signal: s,
       });
     } catch {
@@ -257,6 +267,59 @@ export class MetaMarketingAdsProvider implements AdsProvider {
     return Number(r.num_received ?? hashes.length);
   }
 
+  /**
+   * DELETE /{audience}/users with the same PHONE schema the upload used. Meta's guide shows the
+   * removal as DELETE with `payload` (schema, data) and no session; POST with method=DELETE is
+   * its documented alternative. [VERIFY] the 10,000 batch limit applies to removals too.
+   */
+  async removeAudienceUsers(
+    ctx: AdsContext,
+    audienceId: string,
+    hashes: string[],
+  ): Promise<number> {
+    if (!ID.test(audienceId)) throw new ProviderError('bad_request', false, 'bad_audience_id');
+    if (hashes.length > 10_000) throw new ProviderError('bad_request', false, 'batch_too_large');
+    if (hashes.some((h) => !/^[0-9a-f]{64}$/.test(h)))
+      throw new ProviderError('bad_request', false, 'not_hashed');
+    if (!hashes.length) return 0;
+    const r = await this.#with(ctx, (t) =>
+      this.#request(
+        t,
+        'DELETE',
+        `/${audienceId}/users`,
+        { payload: { schema: 'PHONE', data: hashes } },
+        ctx.signal,
+      ),
+    );
+    return Number(r.num_received ?? hashes.length);
+  }
+
+  /** Simple (non-resumable) upload: our library keeps files up to 16 MB. */
+  async uploadVideo(ctx: AdsContext, bytes: Buffer, filename: string): Promise<string> {
+    const name = filename.replace(/[^\w.-]/g, '_').slice(0, 80) || 'ad.mp4';
+    const form = new FormData();
+    form.append('name', name);
+    form.append('source', new Blob([new Uint8Array(bytes)], { type: 'video/mp4' }), name);
+    const r = await this.#with(ctx, (t) =>
+      this.#request(t, 'POST', `${this.#act(ctx)}/advideos`, form, ctx.signal),
+    );
+    const id = str(r.id);
+    if (!ID.test(id)) throw new ProviderError('unknown', false, 'no_advideos_id');
+    return id;
+  }
+
+  /** status.video_status: 'ready', 'processing', 'error' (and upload states) [VERIFY]. */
+  async videoStatus(ctx: AdsContext, videoId: string): Promise<AdVideoState> {
+    if (!ID.test(videoId)) throw new ProviderError('bad_request', false, 'bad_video_id');
+    const r = await this.#with(ctx, (t) =>
+      this.#request(t, 'GET', `/${videoId}?fields=status`, undefined, ctx.signal),
+    );
+    const st = str((r.status as Json | undefined)?.video_status).toLowerCase();
+    if (st === 'ready') return 'ready';
+    if (st === 'error' || st === 'upload_failed' || st === 'expired') return 'error';
+    return 'processing';
+  }
+
   async deleteAudience(ctx: AdsContext, audienceId: string): Promise<void> {
     if (!ID.test(audienceId)) return;
     await this.#with(ctx, (t) =>
@@ -435,6 +498,44 @@ export class SandboxAdsProvider implements AdsProvider {
       throw new ProviderError('bad_request', false, 'not_hashed');
     this.audiences.get(audienceId)?.push(...hashes);
     return hashes.length;
+  }
+  /** Every removal, in order (tests check what left each audience). */
+  readonly removals: Array<{ audienceId: string; hashes: string[] }> = [];
+  async removeAudienceUsers(
+    _ctx: AdsContext,
+    audienceId: string,
+    hashes: string[],
+  ): Promise<number> {
+    this.calls.push('remove_audience_users');
+    if (this.failNext === 'remove_audience_users') {
+      this.failNext = null;
+      throw new ProviderError('provider_unavailable', true, 'http_503');
+    }
+    if (hashes.some((h) => !/^[0-9a-f]{64}$/.test(h)))
+      throw new ProviderError('bad_request', false, 'not_hashed');
+    this.removals.push({ audienceId, hashes: [...hashes] });
+    const list = this.audiences.get(audienceId);
+    if (list)
+      this.audiences.set(
+        audienceId,
+        list.filter((h) => !hashes.includes(h)),
+      );
+    return hashes.length;
+  }
+  /** Status checks a video needs before it is ready (tests can raise it). */
+  videoChecksUntilReady = 1;
+  readonly #videoChecks = new Map<string, number>();
+  async uploadVideo(_ctx: AdsContext, bytes: Buffer, filename: string): Promise<string> {
+    const id = await this.#create('advideos', { filename, bytes: bytes.length });
+    this.#videoChecks.set(id, 0);
+    return id;
+  }
+  async videoStatus(_ctx: AdsContext, videoId: string): Promise<AdVideoState> {
+    this.calls.push('video_status');
+    if (!this.#videoChecks.has(videoId)) return 'error';
+    const n = (this.#videoChecks.get(videoId) ?? 0) + 1;
+    this.#videoChecks.set(videoId, n);
+    return n >= this.videoChecksUntilReady ? 'ready' : 'processing';
   }
   async deleteAudience(_ctx: AdsContext, audienceId: string): Promise<void> {
     this.calls.push('delete_audience');

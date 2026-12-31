@@ -45,6 +45,7 @@ import {
   listSavedReplies,
   listConversations,
   listKeywordRules,
+  noteViewAsInbox,
   listMemories,
   replyWindow,
   type ConversationFilter,
@@ -113,6 +114,7 @@ import { RetryMessageButton } from '@/components/smart-retry-forms';
 import { appPool } from '@/lib/db';
 import { sandboxChannelEnabled } from '@/lib/flags';
 import { requireMembership } from '@/lib/session';
+import { inboxAccess, maskChatRows } from '@/lib/view-as';
 
 export const metadata: Metadata = { title: 'Inbox' };
 export const dynamic = 'force-dynamic';
@@ -262,27 +264,48 @@ export default async function InboxPage({
 }) {
   const { slug } = await params;
   const q = await searchParams;
-  const { user, membership } = await requireMembership(slug);
-  const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
-  if (!can(membership.role, 'timeline.read'))
+  const { user, membership: realMembership, viewAs } = await requireMembership(slug);
+  // Nudgely support viewing the brand (109): the inbox only when the brand allows it, always read
+  // only (every button below uses the analyst role), contacts masked unless the brand shows them.
+  const access = inboxAccess(viewAs);
+  const membership =
+    access.kind === 'support' ? { ...realMembership, role: access.uiRole } : realMembership;
+  const actor = {
+    workspaceId: membership.workspaceId,
+    userId: user.id,
+    role: access.kind === 'support' ? access.readRole : membership.role,
+  };
+  const maskContacts = access.kind === 'support' && access.maskContacts;
+  const selected = isUuid(q.c) ? q.c : null;
+  if (
+    access.kind === 'hidden' ||
+    (access.kind === 'member' && !can(membership.role, 'timeline.read')) ||
+    (access.kind === 'support' &&
+      !(await noteViewAsInbox(appPool(), user.id, membership.workspaceId, selected)))
+  )
     return (
       <>
         <TopBar title="Inbox" />
         <main className="p-4 lg:p-6">
-          <p className="text-fg-muted">Your role cannot see customer chats.</p>
+          <p className="text-fg-muted" data-testid="inbox-hidden">
+            {access.kind === 'member'
+              ? 'Your role cannot see customer chats.'
+              : 'This brand has not let Nudgely support read its inbox. The owner can turn it on in Settings › Team › Access review.'}
+          </p>
         </main>
       </>
     );
   const filter = (CONVERSATION_FILTERS as readonly string[]).includes(q.filter ?? '')
     ? (q.filter as ConversationFilter)
     : 'all';
-  const search = (q.q ?? '').slice(0, 60);
-  const selected = isUuid(q.c) ? q.c : null;
+  // With masked contacts, searching by number would confirm a number: names only then.
+  const rawSearch = (q.q ?? '').slice(0, 60);
+  const search = maskContacts && /\d{4,}/.test(rawSearch) ? '' : rawSearch;
   const canManageKeywords = can(membership.role, 'workspace.settings.edit');
   const pool = appPool();
   const [chats, keywords, accounts, autoReplies, ai, members, savedReplies, inboxSettings] =
     await Promise.all([
-      listConversations(pool, actor, { filter, search }),
+      listConversations(pool, actor, { filter, search }).then((r) => maskChatRows(r, maskContacts)),
       can(membership.role, 'consents.read') ? listKeywordRules(pool, actor) : Promise.resolve([]),
       can(membership.role, 'channels.read')
         ? listChannelAccounts(pool, actor)
@@ -305,7 +328,11 @@ export default async function InboxPage({
     ? await Promise.all([
         contactTimeline(pool, actor, selected, { limit: 120 }),
         replyWindow(pool, actor, selected),
-        getContact(pool, actor, selected),
+        getContact(
+          pool,
+          access.kind === 'support' ? { ...actor, role: access.profileRole } : actor,
+          selected,
+        ),
         getChatAi(pool, actor, selected),
         listMemories(pool, actor, selected),
         activeHelpdesk(pool, actor),
@@ -374,9 +401,10 @@ export default async function InboxPage({
   const chatState =
     openChat ??
     (selected
-      ? ((await listConversations(pool, actor, { search: '', limit: 200 })).find(
-          (c) => c.contactId === selected,
-        ) ?? null)
+      ? (maskChatRows(
+          await listConversations(pool, actor, { search: '', limit: 200 }),
+          maskContacts,
+        ).find((c) => c.contactId === selected) ?? null)
       : null);
   const ig = window?.channel === 'instagram';
   const locked = !window

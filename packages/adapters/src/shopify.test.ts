@@ -312,4 +312,42 @@ describe('ShopifyAdminClient billing', () => {
       },
     ]);
   });
+  it('reads one app subscription by id with its usage balance (outcome pricing, 111)', async () => {
+    const { fn, calls } = fakeFetch([
+      {
+        body: {
+          data: {
+            node: {
+              id: 'gid://shopify/AppSubscription/77',
+              status: 'DECLINED',
+              test: false,
+              currentPeriodEnd: null,
+              lineItems: [
+                {
+                  id: 'gid://shopify/AppSubscriptionLineItem/77?v=1&index=1',
+                  plan: {
+                    pricingDetails: {
+                      __typename: 'AppUsagePricing',
+                      balanceUsed: { amount: '0.0', currencyCode: 'INR' },
+                      cappedAmount: { amount: '5000.0', currencyCode: 'INR' },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+      { body: { data: { node: null } } },
+    ]);
+    const c = client(fn);
+    const n = await c.appSubscription(shop, 'tok', 'gid://shopify/AppSubscription/77');
+    expect(n).toMatchObject({
+      status: 'DECLINED',
+      usage: { cappedMinor: 500_000, balanceUsedMinor: 0 },
+    });
+    expect(calls[0]!.body.query).toContain('... on AppSubscription');
+    expect(calls[0]!.body.variables).toEqual({ id: 'gid://shopify/AppSubscription/77' });
+    expect(await c.appSubscription(shop, 'tok', 'gid://shopify/AppSubscription/78')).toBeNull();
+  });
 });

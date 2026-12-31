@@ -94,6 +94,7 @@ export async function updateWarehouseAction(
       schedule: text(form, 'schedule'),
       includePii: form.get('includePii') === 'on',
       tables: form.getAll('tables').map(String),
+      alertAfterFailures: text(form, 'alertAfterFailures'),
     });
   } catch (err) {
     const msg = friendly(err);

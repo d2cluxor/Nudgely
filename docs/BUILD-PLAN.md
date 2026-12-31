@@ -227,3 +227,12 @@ All planned code is built. Before launch:
 | H3  | WhatsApp Groups (create, invite link/QR, consented invites, posts, group chat in inbox, moderation, analytics)                                             | 106       | ✅ built; needs blue tick + group webhooks                     |
 | H4  | Data export to BigQuery / S3 / R2, and "You vs similar brands" benchmarks (k ≥ 10)                                                                         | 107       | ✅ built                                                       |
 | H5  | Outcome-based pricing (share of attributed or lift revenue, caps, statements, disputes, GST invoices)                                                      | 108       | ✅ built; off until the owner sets terms                       |
+
+## Phase I: code follow-ups (1 January 2027) ✅
+
+| #   | Item                                                                                                                                                                           | Migration | Status |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------- | ------ |
+| I1  | Support staff: brand-controlled inbox reading (numbers masked by default), no sending in "make changes" mode, quiet read-only page views, invites accepted once a session ends | 109       | ✅     |
+| I2  | One shared reorder slot for "Running low? (predicted)" and "Time to reorder"; retry label for held-out contacts                                                                | 110       | ✅     |
+| I3  | Outcome pricing for Shopify-billed brands (usage charges, capped); `voice_minutes` wallet entry                                                                                | 111       | ✅     |
+| I4  | Ad audiences updated on opt-out/erasure within a day; video ads; per-export alert threshold; production-safe index script                                                      | 112       | ✅     |

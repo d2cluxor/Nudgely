@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { whatsAppProviderFor } from '@nudgely/adapters';
 import {
+  isViewAsSendBlocked,
   JourneyError,
   TemplateError,
   applyPlaybookUpdate,
@@ -18,7 +19,7 @@ import {
 import { appPool } from '@/lib/db';
 import { accountContext } from '@/lib/whatsapp';
 import { linkBase } from '@/lib/links';
-import { requireMembership, verificationBlock } from '@/lib/session';
+import { requireMembership, requireNoSendDuringViewAs, verificationBlock } from '@/lib/session';
 import type { FormState } from './actions';
 
 async function actorFor(slug: string) {
@@ -29,6 +30,8 @@ async function actorFor(slug: string) {
 function friendly(err: unknown): string | null {
   if (err instanceof JourneyError || err instanceof TemplateError) return err.message;
   if (err instanceof Error && err.name === 'ForbiddenError') return 'Your role cannot do this.';
+  if (isViewAsSendBlocked(err))
+    return "Staff can't start sending for a brand. Ask the brand to turn this on themselves.";
   return null;
 }
 
@@ -172,6 +175,8 @@ export async function setJourneyStatusAction(
   _prev: FormState,
 ): Promise<FormState> {
   if (status === 'active') {
+    // Turning a journey on starts sending to customers: never from a view-as session (109).
+    await requireNoSendDuringViewAs(slug);
     const blocked = await verificationBlock(slug);
     if (blocked) return { error: blocked };
   }

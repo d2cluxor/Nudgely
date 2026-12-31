@@ -208,6 +208,33 @@ describe.skipIf(!url)('warehouse export against Postgres', () => {
     expect(after).toMatchObject({ consecutiveFailures: 0, lastError: null });
   });
 
+  it('alerts after the export\'s own number of failures (1–10, default 3)', async () => {
+    expect((await listWarehouseExports(pool, as()))[0]?.alertAfterFailures).toBe(3);
+    await expect(updateWarehouseExport(pool, as(), exportId, { alertAfterFailures: 11 })).rejects.toMatchObject({ code: 'invalid', field: 'alertAfterFailures' });
+    await expect(updateWarehouseExport(pool, as(), exportId, { alertAfterFailures: '0' })).rejects.toMatchObject({ code: 'invalid' });
+    await updateWarehouseExport(pool, as(), exportId, { alertAfterFailures: '5' });
+    expect((await listWarehouseExports(pool, as()))[0]?.alertAfterFailures).toBe(5);
+    const audit = await pool.query(`select after from audit_logs where target_id = $1 and action = 'warehouse_export.changed' order by occurred_at desc limit 1`, [exportId]);
+    expect(audit.rows[0]?.after).toMatchObject({ after: { alertAfterFailures: 5 } });
+    const open = async () =>
+      (await pool.query(`select 1 from health_alerts where workspace_id = $1 and kind = 'connection_broken' and status = 'open' and details->>'id' = $2`, [ws.workspaceId, exportId])).rowCount;
+    writer.failWith = new WarehouseError('forbidden', false, 'AccessDenied');
+    for (let i = 0; i < 4; i++) {
+      await pool.query(`update contacts set updated_at = now() where workspace_id = $1`, [ws.workspaceId]);
+      const s = await runWarehouseExport(pool, vault, writerFor, ws.workspaceId, exportId, later());
+      expect(s.alerted).toBe(false);
+    }
+    await runHealthCheck(pool, ws.workspaceId);
+    expect(await open()).toBe(0);
+    await pool.query(`update contacts set updated_at = now() where workspace_id = $1`, [ws.workspaceId]);
+    expect((await runWarehouseExport(pool, vault, writerFor, ws.workspaceId, exportId, later())).alerted).toBe(true);
+    await runHealthCheck(pool, ws.workspaceId);
+    expect(await open()).toBe(1);
+    writer.failWith = null;
+    await runWarehouseExport(pool, vault, writerFor, ws.workspaceId, exportId, later());
+    await updateWarehouseExport(pool, as(), exportId, { alertAfterFailures: 3 });
+  });
+
   it('disconnect destroys the keys; RLS hides exports from other brands', async () => {
     const other = await createWorkspace(pool, owner.id, { name: 'Other', slug: `wh2-${run}` });
     expect(await listWarehouseExports(pool, { workspaceId: other.workspaceId, userId: owner.id, role: 'owner' })).toEqual([]);

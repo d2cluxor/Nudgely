@@ -185,3 +185,75 @@ describe('SandboxAdsProvider', () => {
     });
   });
 });
+
+describe('audience removals and video ads (migration 112)', () => {
+  const h1 = 'a'.repeat(64);
+  const h2 = 'b'.repeat(64);
+
+  it('removes hashed phones with DELETE /{audience}/users and the PHONE schema', async () => {
+    const f = fakeFetch([{ json: { audience_id: '5000000001', num_received: 2 } }]);
+    const p = new MetaMarketingAdsProvider({ fetch: f.fn, graphVersion: 'v27.0' });
+    expect(await p.removeAudienceUsers(ctx, '5000000001', [h1, h2])).toBe(2);
+    expect(f.calls[0]).toMatchObject({
+      method: 'DELETE',
+      url: 'https://graph.facebook.com/v27.0/5000000001/users',
+      auth: 'Bearer EAAtoken',
+      body: { payload: { schema: 'PHONE', data: [h1, h2] } },
+    });
+    await expect(p.removeAudienceUsers(ctx, '5000000001', ['919876543210'])).rejects.toThrow();
+    await expect(p.removeAudienceUsers(ctx, 'x', [h1])).rejects.toThrow();
+    expect(f.calls).toHaveLength(1);
+  });
+
+  it('uploads a video as multipart to act_<id>/advideos and reads its processing state', async () => {
+    const calls: Array<{ method: string; url: string; body: unknown; type: string | null }> = [];
+    const replies = [
+      { id: '6000000001' },
+      { status: { video_status: 'processing' } },
+      { status: { video_status: 'ready' } },
+      { status: { video_status: 'error' } },
+    ];
+    const fn = (async (input: string | URL | Request, init?: RequestInit) => {
+      calls.push({
+        method: init?.method ?? 'GET',
+        url: String(input),
+        body: init?.body,
+        type: new Headers(init?.headers).get('content-type'),
+      });
+      return new Response(JSON.stringify(replies.shift() ?? {}), { status: 200 });
+    }) as typeof fetch;
+    const p = new MetaMarketingAdsProvider({ fetch: fn, graphVersion: 'v27.0' });
+    expect(await p.uploadVideo(ctx, Buffer.from('mp4-bytes'), 'chai offer.mp4')).toBe('6000000001');
+    expect(calls[0]).toMatchObject({
+      method: 'POST',
+      url: 'https://graph.facebook.com/v27.0/act_1234567890/advideos',
+      type: null,
+    });
+    const form = calls[0]!.body as FormData;
+    expect(form.get('name')).toBe('chai_offer.mp4');
+    expect((form.get('source') as Blob).size).toBe(9);
+    expect(await p.videoStatus(ctx, '6000000001')).toBe('processing');
+    expect(calls[1]!.url).toBe('https://graph.facebook.com/v27.0/6000000001?fields=status');
+    expect(await p.videoStatus(ctx, '6000000001')).toBe('ready');
+    expect(await p.videoStatus(ctx, '6000000001')).toBe('error');
+  });
+
+  it('sandbox records removals and takes the people out of the audience', async () => {
+    const s = new SandboxAdsProvider();
+    const aud = await s.createCustomAudience(ctx, 'x');
+    await s.addAudienceUsers(ctx, aud, [h1, h2]);
+    expect(await s.removeAudienceUsers(ctx, aud, [h1])).toBe(1);
+    expect(s.removals).toEqual([{ audienceId: aud, hashes: [h1] }]);
+    expect(s.audiences.get(aud)).toEqual([h2]);
+    await expect(s.removeAudienceUsers(ctx, aud, ['919876543210'])).rejects.toThrow();
+  });
+
+  it('sandbox videos are ready after the set number of checks', async () => {
+    const s = new SandboxAdsProvider();
+    s.videoChecksUntilReady = 2;
+    const v = await s.uploadVideo(ctx, Buffer.from('x'), 'a.mp4');
+    expect(await s.videoStatus(ctx, v)).toBe('processing');
+    expect(await s.videoStatus(ctx, v)).toBe('ready');
+    expect(await s.videoStatus(ctx, '1')).toBe('error');
+  });
+});

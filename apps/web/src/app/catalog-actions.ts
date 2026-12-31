@@ -17,7 +17,7 @@ import {
   type ChatProducts,
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
-import { requireMembership } from '@/lib/session';
+import { requireMembership, requireNoSendDuringViewAs } from '@/lib/session';
 import { accountContext } from '@/lib/whatsapp';
 
 async function actorFor(slug: string) {
@@ -174,6 +174,7 @@ export async function sendProductsAction(
   contactId: string,
   input: { retailerIds: string[]; catalog?: boolean; header?: string; body?: string },
 ): Promise<Result> {
+  await requireNoSendDuringViewAs(slug); // starts sending to customers: never from view-as (109)
   const actor = await actorFor(slug);
   try {
     await sendProductMessage(appPool(), actor, contactId, {

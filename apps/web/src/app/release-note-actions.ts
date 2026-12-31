@@ -14,7 +14,7 @@ import {
   unsubscribeReleaseEmails,
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
-import { requireMembership } from '@/lib/session';
+import { membershipUnlessViewAs, requireMembership } from '@/lib/session';
 import { requireStaff } from '@/lib/staff';
 import type { FormState } from './actions';
 
@@ -126,13 +126,26 @@ async function memberFor(slug: string) {
 /** The What's new page was opened: mark these notes read for this member. */
 export async function markWhatsNewReadAction(slug: string, ids: string[]): Promise<void> {
   if (!Array.isArray(ids) || !ids.length) return;
-  await markReleaseNotesRead(appPool(), await memberFor(slug), ids.map(String));
+  // Nudgely support viewing the brand (109): skip quietly, nothing is marked read.
+  const m = await membershipUnlessViewAs(slug);
+  if (!m) return;
+  await markReleaseNotesRead(
+    appPool(),
+    { workspaceId: m.membership.workspaceId, userId: m.user.id },
+    ids.map(String),
+  );
   revalidatePath(`/w/${slug}`, 'layout');
 }
 
 /** Hide an action-needed banner for this member. */
 export async function dismissReleaseNoteAction(slug: string, id: string): Promise<void> {
-  await dismissReleaseNote(appPool(), await memberFor(slug), String(id));
+  const m = await membershipUnlessViewAs(slug); // view-as (109): skip quietly
+  if (!m) return;
+  await dismissReleaseNote(
+    appPool(),
+    { workspaceId: m.membership.workspaceId, userId: m.user.id },
+    String(id),
+  );
   revalidatePath(`/w/${slug}`, 'layout');
 }
 

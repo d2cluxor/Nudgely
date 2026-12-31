@@ -713,3 +713,41 @@ export function supportReplyEmail(input: {
 </div></div></body></html>`;
   return { to: input.to, subject, text, html };
 }
+
+// ---------------------------------------------------------------------------
+// Wallet statement labels (wallet_ledger.entry_type, migrations 008 and 111)
+// ---------------------------------------------------------------------------
+export const WALLET_ENTRY_TYPES = [
+  'topup',
+  'message_debit',
+  'refund',
+  'adjustment',
+  'reversal',
+  'gateway_fee',
+  'promo_credit',
+  'voice_minutes',
+] as const;
+export type WalletEntryType = (typeof WALLET_ENTRY_TYPES)[number];
+
+export const WALLET_ENTRY_LABELS: Record<WalletEntryType, string> = {
+  topup: 'Wallet top-up',
+  message_debit: 'Message charges',
+  refund: 'Refund',
+  adjustment: 'Adjustment',
+  reversal: 'Correction',
+  gateway_fee: 'Payment gateway fee',
+  promo_credit: 'Promotional credit',
+  voice_minutes: 'AI voice agent minutes',
+};
+
+/** Plain label for a wallet statement row (unknown types fall back to the stored text). */
+export function walletEntryLabel(type: string, description?: string | null): string {
+  const label = (WALLET_ENTRY_LABELS as Record<string, string>)[type];
+  if (!label) return description || type;
+  // Voice rows: "AI voice agent minutes · 2.5 min"; others keep their own description.
+  if (type === 'voice_minutes') {
+    const min = /([\d.]+)\s*min/.exec(description ?? '')?.[1];
+    return min ? `${label} · ${min} min` : label;
+  }
+  return description || label;
+}

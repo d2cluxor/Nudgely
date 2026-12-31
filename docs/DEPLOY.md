@@ -268,6 +268,20 @@ localhost can reach it).
 
 It backs up, pulls the branch, installs, applies migrations, builds and reloads the apps.
 
+### Before applying migrations on a large database
+
+Migrations run in one transaction, so a new index on a big table blocks writes while it builds.
+If the server already has a lot of data (roughly a million or more messages) and has not had
+migration 107 yet, build the big indexes first without blocking writes, then update:
+
+```bash
+psql "postgres://postgres:CHOOSE-A-LONG-PASSWORD@localhost:5432/nudgely" -v ON_ERROR_STOP=1 -f db/ops/concurrent-indexes.sql
+```
+
+Run it inside `tmux` (it can take a while; the apps keep running). It ends with "All 13
+large-table indexes … are built and valid". Then run `./deploy/update.sh`. Safe to repeat if it was
+interrupted. Details: `db/ops/README-indexes.md`. A new install does not need this step.
+
 ## Security checklist before the first real store
 
 - [ ] Sign-up verification email arrives (unverified users cannot connect WhatsApp or send).

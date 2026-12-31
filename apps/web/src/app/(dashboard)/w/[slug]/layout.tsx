@@ -132,7 +132,8 @@ export default async function WorkspaceLayout({
           </div>
         </div>
         <ServiceWorkerRegister />
-        {can(membership.role, 'inbox.reply') && membership.status !== 'suspended' ? (
+        {/* No calls for Nudgely support viewing the brand, in any mode (109). */}
+        {can(membership.role, 'inbox.reply') && membership.status !== 'suspended' && !viewAs ? (
           <CallBar slug={slug} iceServers={callIceServers()} />
         ) : null}
         <Suspense fallback={null}>

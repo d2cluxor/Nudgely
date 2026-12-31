@@ -1,6 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { ROUTE_HANDLER_PATH } from './security-headers';
-import { isActionRequest, minutesLeft, viewAsBannerText, viewAsRole } from './view-as';
+import {
+  VIEW_AS_DIGEST,
+  ViewAsBlockedError,
+  ViewAsSendBlockedError,
+  inboxAccess,
+  isActionRequest,
+  maskChatRows,
+  minutesLeft,
+  viewAsBannerText,
+  viewAsErrorKind,
+  viewAsRole,
+} from './view-as';
+import { can } from '@nudgely/core';
 
 const headers = (h: Record<string, string>) => ({ get: (n: string) => h[n.toLowerCase()] ?? null });
 
@@ -42,5 +54,61 @@ describe('view as brand helpers', () => {
     ])
       expect(ROUTE_HANDLER_PATH.test(p), p).toBe(true);
     expect(ROUTE_HANDLER_PATH.test('/w/ghee/campaigns')).toBe(false);
+  });
+
+  it('inbox: members use their role; support only with the brand switch, read only, masked by default', () => {
+    expect(inboxAccess(undefined)).toEqual({ kind: 'member' });
+    expect(inboxAccess({ inbox: false, inboxContacts: true })).toEqual({ kind: 'hidden' });
+    const masked = inboxAccess({ inbox: true, inboxContacts: false });
+    expect(masked).toMatchObject({ kind: 'support', maskContacts: true, profileRole: 'analyst' });
+    if (masked.kind !== 'support') throw new Error('expected support');
+    // Reads chats (customers' messages show), can never reply, note, assign or send.
+    expect(can(masked.readRole, 'timeline.read')).toBe(true);
+    for (const p of [
+      'inbox.reply',
+      'campaigns.send',
+      'members.manage',
+      'workspace.settings.edit',
+    ] as const)
+      expect(can(masked.uiRole, p), p).toBe(false);
+    expect(can(masked.profileRole, 'contacts.read_pii')).toBe(false);
+    const shown = inboxAccess({ inbox: true, inboxContacts: true });
+    expect(shown).toMatchObject({ kind: 'support', maskContacts: false });
+    if (shown.kind === 'support') expect(can(shown.profileRole, 'contacts.read_pii')).toBe(true);
+  });
+
+  it('masks chat-list numbers and emails only when asked', () => {
+    const rows = [
+      { contactId: 'a', phone: '+919876543210', email: 'asha@example.test' },
+      { contactId: 'b', phone: null },
+    ];
+    expect(maskChatRows(rows, false)).toBe(rows);
+    expect(maskChatRows(rows, true)).toEqual([
+      { contactId: 'a', phone: '•••• 3210', email: 'a•••@example.test' },
+      { contactId: 'b', phone: null },
+    ]);
+  });
+
+  it('view-as errors carry digests the brand error page can read in production', () => {
+    expect(new ViewAsBlockedError().digest).toBe(VIEW_AS_DIGEST.blocked);
+    const send = new ViewAsSendBlockedError();
+    expect(send.digest).toBe(VIEW_AS_DIGEST.noSend);
+    expect(send.name).toBe('ViewAsBlocked');
+    expect(send.message).toMatch(/Staff can't start sending for a brand/);
+  });
+
+  it('picks the friendly card: read only, no sending, blocked, or the normal error page', () => {
+    const prod = (digest: string) => ({ message: 'An error occurred', digest });
+    expect(viewAsErrorKind(prod('123'), null)).toBeNull();
+    expect(viewAsErrorKind(prod(VIEW_AS_DIGEST.noSend), null)).toBeNull();
+    // Read only: any error is most likely a refused change.
+    expect(viewAsErrorKind(prod('123'), 'read')).toBe('read_only');
+    expect(viewAsErrorKind(prod(VIEW_AS_DIGEST.noSend), 'write')).toBe('no_send');
+    expect(viewAsErrorKind({ code: 'NV003' }, 'write')).toBe('no_send');
+    expect(viewAsErrorKind(prod(VIEW_AS_DIGEST.blocked), 'write')).toBe('blocked');
+    expect(viewAsErrorKind({ message: 'view_as_blocked' }, 'write')).toBe('blocked');
+    // A real bug in make-changes mode still shows the normal error page.
+    expect(viewAsErrorKind(prod('123'), 'write')).toBeNull();
+    expect(viewAsErrorKind(new ViewAsSendBlockedError(), 'write')).toBe('no_send');
   });
 });

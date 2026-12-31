@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { whatsNewFeed } from '@nudgely/db';
+import { publicReleaseNotes, whatsNewFeed } from '@nudgely/db';
 import {
   dismissReleaseNoteAction,
   markWhatsNewReadAction,
@@ -18,19 +18,27 @@ const dateFmt = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone
 
 export default async function WhatsNewPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
-  const { user, membership } = await requireMembership(slug);
-  const { emailOff, items } = await whatsNewFeed(appPool(), {
-    workspaceId: membership.workspaceId,
-    userId: user.id,
-  });
-  const unread = items.filter((i) => !i.read).map((i) => i.id);
-  const canEmail = membership.role === 'owner' || membership.role === 'admin';
+  const { user, membership, viewAs } = await requireMembership(slug);
+  // Nudgely support viewing the brand is not a member: show the public notes, mark nothing read
+  // and offer no email setting (the brand's own read state stays untouched).
+  const { emailOff, items } = viewAs
+    ? {
+        emailOff: true,
+        items: (await publicReleaseNotes(appPool())).map((n) => ({
+          ...n,
+          read: true,
+          dismissed: false,
+        })),
+      }
+    : await whatsNewFeed(appPool(), { workspaceId: membership.workspaceId, userId: user.id });
+  const unread = viewAs ? [] : items.filter((i) => !i.read).map((i) => i.id);
+  const canEmail = !viewAs && (membership.role === 'owner' || membership.role === 'admin');
 
   return (
     <>
       <TopBar title="What's new" />
       <main className="max-w-3xl space-y-4 p-4 lg:p-6">
-        <MarkSeen ids={unread} action={markWhatsNewReadAction.bind(null, slug)} />
+        {viewAs ? null : <MarkSeen ids={unread} action={markWhatsNewReadAction.bind(null, slug)} />}
         <p className="text-sm text-fg-muted">
           New features, improvements and fixes in Nudgely, newest first.
         </p>
@@ -74,7 +82,7 @@ export default async function WhatsNewPage({ params }: { params: Promise<{ slug:
                       Read the docs
                     </a>
                   ) : null}
-                  {n.category === 'action_needed' && !n.dismissed ? (
+                  {!viewAs && n.category === 'action_needed' && !n.dismissed ? (
                     <DismissButton action={dismissReleaseNoteAction.bind(null, slug, n.id)} />
                   ) : null}
                 </div>

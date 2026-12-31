@@ -21,7 +21,7 @@ import {
 import { appPool } from '@/lib/db';
 import { sandboxChannelEnabled } from '@/lib/flags';
 import { identityHasher } from '@/lib/keys';
-import { requireMembership, verificationBlock } from '@/lib/session';
+import { requireMembership, requireNoSendDuringViewAs, verificationBlock } from '@/lib/session';
 import { accountContext, flowEndpointSetup } from '@/lib/whatsapp';
 import type { FormState } from './actions';
 
@@ -153,6 +153,7 @@ export async function sendFormAction(
   formId: string,
   body?: string,
 ): Promise<{ ok?: boolean; error?: string }> {
+  await requireNoSendDuringViewAs(slug); // starts sending to customers: never from view-as (109)
   const blocked = await verificationBlock(slug);
   if (blocked) return { error: blocked };
   const actor = await actorFor(slug);

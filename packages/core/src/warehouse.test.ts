@@ -343,3 +343,25 @@ describe('files and rows', () => {
     expect(toNdjson([])).toBe('');
   });
 });
+
+import { WAREHOUSE_ALERT_AFTER, parseAlertAfterFailures } from './index';
+
+describe('data export alert threshold (migration 112)', () => {
+  it('takes whole numbers from 1 to 10, default 3', () => {
+    expect(WAREHOUSE_ALERT_AFTER.default).toBe(3);
+    expect(parseAlertAfterFailures('1')).toBe(1);
+    expect(parseAlertAfterFailures(10)).toBe(10);
+    expect(parseAlertAfterFailures(' 5 ')).toBe(5);
+    for (const bad of ['0', '11', '2.5', '', 'three', null, undefined, -1])
+      expect(parseAlertAfterFailures(bad)).toBeNull();
+  });
+});
+
+describe('shouldAlertExport with the export setting', () => {
+  it('uses the per-export threshold, falling back to 3', () => {
+    expect(shouldAlertExport(1, 1)).toBe(true);
+    expect(shouldAlertExport(4, 5)).toBe(false);
+    expect(shouldAlertExport(5, 5)).toBe(true);
+    expect(shouldAlertExport(3, 99)).toBe(true);
+  });
+});

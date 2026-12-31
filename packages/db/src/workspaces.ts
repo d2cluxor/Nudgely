@@ -31,7 +31,8 @@ export class WorkspaceError extends Error {
       | 'invalid_invitation'
       | 'wrong_account'
       | 'not_found'
-      | 'owner_protected',
+      | 'owner_protected'
+      | 'view_as_active',
     message: string,
   ) {
     super(message);
@@ -177,23 +178,45 @@ export async function acceptInvitation(pool: Pool, user: { id: string; email: st
     throw new WorkspaceError('wrong_account', `This invitation is for ${inv.email}. Sign in with that email to accept it.`);
   }
 
-  return withWorkspace(pool, { workspaceId: inv.workspace_id, userId: user.id, actorType: 'user' }, async (db) => {
-    // Claim the invitation first so two concurrent accepts cannot both succeed.
-    const claimed = await db.query(
-      `update invitations set accepted_at = now()
-        where id = $1 and accepted_at is null and revoked_at is null and expires_at > now()`,
-      [inv.invitation_id],
-    );
-    if (!claimed.rowCount) throw new WorkspaceError('invalid_invitation', 'This invitation has expired or was already used.');
-    await db.query(
-      `insert into workspace_members (workspace_id, user_id, role, invited_by)
-       select $1, $2, i.role, i.invited_by from invitations i where i.id = $3
-       on conflict (workspace_id, user_id) do update set status = 'active', role = excluded.role`,
-      [inv.workspace_id, user.id, inv.invitation_id],
-    );
-    const r = await db.query<MembershipRow>(`${MEMBERSHIP_SQL} and w.id = $1`, [inv.workspace_id]);
-    return toMembership(r.rows[0]!);
-  });
+  try {
+    return await withWorkspace(pool, { workspaceId: inv.workspace_id, userId: user.id, actorType: 'user' }, async (db) => {
+      // Claim the invitation first so two concurrent accepts cannot both succeed.
+      const claimed = await db.query(
+        `update invitations set accepted_at = now()
+          where id = $1 and accepted_at is null and revoked_at is null and expires_at > now()`,
+        [inv.invitation_id],
+      );
+      if (!claimed.rowCount) throw new WorkspaceError('invalid_invitation', 'This invitation has expired or was already used.');
+      await db.query(
+        `insert into workspace_members (workspace_id, user_id, role, invited_by)
+         select $1, $2, i.role, i.invited_by from invitations i where i.id = $3
+         on conflict (workspace_id, user_id) do update set status = 'active', role = excluded.role`,
+        [inv.workspace_id, user.id, inv.invitation_id],
+      );
+      // 109: a Nudgely staff member who viewed this brand as support and now joins it for real:
+      // say so in the brand's audit log, next to their past sessions.
+      await db.query(
+        `insert into audit_logs (workspace_id, actor_type, actor_id, action, target_type, target_id, metadata)
+         select $1, 'user', $2, 'support_view.joined_brand', 'staff_view_session', s.id,
+                jsonb_build_object('session_ended_at', coalesce(s.ended_at, s.expires_at), 'invitation_id', $3::uuid)
+           from staff_view_sessions s
+          where s.staff_user_id = $2 and s.workspace_id = $1
+          order by s.started_at desc limit 1`,
+        [inv.workspace_id, user.id, inv.invitation_id],
+      );
+      const r = await db.query<MembershipRow>(`${MEMBERSHIP_SQL} and w.id = $1`, [inv.workspace_id]);
+      return toMembership(r.rows[0]!);
+    });
+  } catch (err) {
+    // The view-as guard (migrations 103/109) refuses accepting while a session on this brand is open.
+    const code = (err as { code?: string } | null)?.code;
+    if (code === 'NV001' || code === 'NV002' || code === 'NV003')
+      throw new WorkspaceError(
+        'view_as_active',
+        'You are viewing this brand as Nudgely support. End that session in the console first, then accept the invitation.',
+      );
+    throw err;
+  }
 }
 
 export interface PendingInvitation {

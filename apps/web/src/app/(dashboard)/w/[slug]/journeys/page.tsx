@@ -1,7 +1,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Sparkles } from 'lucide-react';
-import { EDITOR_TRIGGERS, TRIGGER_LABELS, can } from '@nudgely/core';
+import {
+  EDITOR_TRIGGERS,
+  TRIGGER_LABELS,
+  can,
+  reorderSlotNote,
+  reorderSlotShortNote,
+} from '@nudgely/core';
 import { listJourneys, listPlaybooks } from '@nudgely/db';
 import { createBlankJourneyAction } from '@/app/journey-editor-actions';
 import { BlankJourneyForm } from '@/components/journey-forms';
@@ -92,6 +98,11 @@ export default async function JourneysPage({ params }: { params: Promise<{ slug:
                         {j.name}
                       </Link>
                       <p className="text-xs text-fg-muted">When: {j.trigger}</p>
+                      {reorderSlotShortNote(j.playbookKey, j.triggerType) ? (
+                        <p className="text-xs text-fg-muted" data-testid="reorder-slot-note">
+                          {reorderSlotShortNote(j.playbookKey, j.triggerType)}
+                        </p>
+                      ) : null}
                       {j.updateAvailable ? (
                         <p className="mt-1 text-xs font-medium text-info">
                           Playbook update available
@@ -159,6 +170,14 @@ export default async function JourneysPage({ params }: { params: Promise<{ slug:
                   <h3 className="font-semibold">{p.name}</h3>
                   <p className="mt-1 text-sm text-fg-muted">{p.description}</p>
                   <p className="mt-2 text-xs text-fg-muted">Starts when: {p.trigger}</p>
+                  {reorderSlotNote(p.key) ? (
+                    <p
+                      className="mt-2 rounded-md bg-info/10 p-2 text-xs text-fg-muted"
+                      data-testid="reorder-slot-note"
+                    >
+                      {reorderSlotNote(p.key)}
+                    </p>
+                  ) : null}
                   {canInstall ? (
                     <Link
                       href={`/w/${slug}/journeys/new?playbook=${p.key}`}

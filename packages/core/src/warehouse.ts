@@ -31,6 +31,20 @@ export type WarehouseSchedule = (typeof WAREHOUSE_SCHEDULES)[number];
 
 /** At most this many exports per brand. */
 export const MAX_WAREHOUSE_EXPORTS = 3;
+
+/**
+ * Failed runs in a row before the "data export is failing" health alert opens (migration 112:
+ * warehouse_exports.alert_after_failures). Hourly exports may want a higher number.
+ */
+export const WAREHOUSE_ALERT_AFTER = { default: 3, min: 1, max: 10 } as const;
+
+/** The alert threshold from a form or stored value, or null when it is not a whole number 1–10. */
+export function parseAlertAfterFailures(v: unknown): number | null {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v.trim()) : NaN;
+  return Number.isInteger(n) && n >= WAREHOUSE_ALERT_AFTER.min && n <= WAREHOUSE_ALERT_AFTER.max
+    ? n
+    : null;
+}
 /** Rows still being written are left for the next run. */
 export const SETTLE_LAG_MS = 5 * 60_000;
 /** Rows per page read from the database and per file / load job written. */
@@ -38,7 +52,7 @@ export const EXPORT_PAGE_ROWS = 20_000;
 /** Rows per table per run; a big backfill continues in the next run (soon after). */
 export const EXPORT_MAX_ROWS_PER_RUN = 500_000;
 /** After this many failed runs in a row the brand gets a health alert. */
-export const EXPORT_ALERT_AFTER_FAILURES = 3;
+export const EXPORT_ALERT_AFTER_FAILURES: number = WAREHOUSE_ALERT_AFTER.default;
 /** Daily runs start at 02:00 IST (20:30 UTC), when the database is quiet. */
 export const DAILY_EXPORT_HOUR_IST = 2;
 
@@ -477,8 +491,12 @@ export function nextRunAfterFailure(
   return new Date(Math.min(retry, nextScheduledRun(schedule, now).getTime()));
 }
 
-export function shouldAlertExport(consecutiveFailures: number): boolean {
-  return consecutiveFailures >= EXPORT_ALERT_AFTER_FAILURES;
+/** `threshold` is the export's own setting (alert_after_failures, 1–10); default 3. */
+export function shouldAlertExport(
+  consecutiveFailures: number,
+  threshold: number = EXPORT_ALERT_AFTER_FAILURES,
+): boolean {
+  return consecutiveFailures >= (parseAlertAfterFailures(threshold) ?? EXPORT_ALERT_AFTER_FAILURES);
 }
 
 // ---------------------------------------------------------------------------------------------

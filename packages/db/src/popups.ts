@@ -24,6 +24,7 @@ import { prepareContact, upsertPrepared } from './contacts';
 import { assignDiscountCode } from './discount-pools';
 import type { IdentityHasher } from './identity-hasher';
 import { ProductAlertError, saveProductAlert } from './product-journeys';
+import { viewAsModeIn } from './view-as';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -87,13 +88,17 @@ export interface PopupSiteView {
 export async function getPopupSite(pool: Pool, actor: Actor): Promise<PopupSiteView> {
   assertCan(actor.role, 'workspace.settings.read');
   return withWorkspace(pool, ctx(actor), async (db) => {
-    await db.query(`insert into popup_sites (workspace_id, public_token) values ($1, $2) on conflict (workspace_id) do nothing`, [
-      actor.workspaceId,
-      newToken(),
-    ]);
+    // Staff viewing the brand (migration 109) never create the row on a page view.
+    const viewing = await viewAsModeIn(db);
+    if (!viewing)
+      await db.query(`insert into popup_sites (workspace_id, public_token) values ($1, $2) on conflict (workspace_id) do nothing`, [
+        actor.workspaceId,
+        newToken(),
+      ]);
     const s = await db.query<{ public_token: string; enabled: boolean; channel_account_id: string | null; doi_template_id: string | null }>(
       `select public_token, enabled, channel_account_id, doi_template_id from popup_sites`,
     );
+    if (!s.rows.length) s.rows.push({ public_token: '', enabled: false, channel_account_id: null, doi_template_id: null });
     const n = await db.query<{ id: string; display_name: string; phone_e164: string | null }>(
       `select id, display_name, phone_e164 from channel_accounts where channel = 'whatsapp' and status <> 'disconnected' order by created_at`,
     );

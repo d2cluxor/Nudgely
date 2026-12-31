@@ -3,6 +3,7 @@ import {
   checkAutoRetryNow,
   failureClass,
   fallbackWanted,
+  INBOX_RETRY_LABELS,
   inboxRetryCheck,
   isAutoRetryHours,
   isResendable,
@@ -239,5 +240,12 @@ describe('inboxRetryCheck', () => {
     expect(
       inboxRetryCheck({ ...base, kind: 'template', windowOpen: false, errorCode: '131049' }),
     ).toEqual({ ok: true });
+  });
+  it('does not offer a retry of a marketing message to someone in the holdout group', () => {
+    const t = { ...base, kind: 'template' as const, errorCode: '131049' };
+    expect(inboxRetryCheck({ ...t, heldOut: true })).toEqual({ ok: false, reason: 'held_out' });
+    expect(INBOX_RETRY_LABELS.held_out).toBe('Not retried: customer is in the holdout group');
+    // Service and utility messages are never held out (the caller passes false).
+    expect(inboxRetryCheck({ ...t, heldOut: false })).toEqual({ ok: true });
   });
 });

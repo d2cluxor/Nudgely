@@ -495,6 +495,18 @@ describe.skipIf(!url)('smart retries against Postgres', () => {
       )
     ).rows[0]!.id;
     await expect(retryInboxMessage(pool, as(), failed)).rejects.toMatchObject({ code: 'not_allowed', message: expect.stringContaining('holdout') });
+    // …and the inbox says so up front instead of offering the retry button.
+    const utility = (
+      await pool.query<{ id: string }>(
+        `insert into messages (workspace_id, channel, channel_account_id, contact_id, to_address, purpose, idempotency_key, status, rendered, error_code, failed_at)
+         values ($1, 'whatsapp', $2, $3, '+919876543220', 'transactional', $4, 'failed', $5, 'provider_unavailable', now()) returning id`,
+        [ws.workspaceId, accountId, c.held, `g1:inbox:u:${run}`, { kind: 'template', category: 'utility', template_name: 'order_update', components: [] }],
+      )
+    ).rows[0]!.id;
+    const heldStates = await inboxRetryStates(pool, as(), c.held!);
+    expect(heldStates[failed]).toMatchObject({ ok: false, why: 'Not retried: customer is in the holdout group' });
+    // A utility (service) message to the same held-out customer can still be retried.
+    expect(heldStates[utility]).toMatchObject({ ok: true, why: null });
     // Marketing email (campaign sends, backups, journeys) checks it at send time as well.
     const eg = await withWorkspace(pool, { workspaceId: ws.workspaceId, actorType: 'system' }, (db) => emailGate(db, c.held!, 'marketing'));
     expect(eg.reason).toBe('held_out');

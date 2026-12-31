@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Loader2, X } from 'lucide-react';
 import {
   AD_AUDIENCE_NOTICE,
+  AD_AUDIENCE_SYNC_NOTICE,
   AD_LIMITS,
   AD_PLACEMENT_LABEL,
   maxPromotionSpend,
@@ -338,6 +339,8 @@ export interface PromotionFormValues {
   headline: string;
   welcomeText: string;
   mediaFileId: string;
+  /** Optional MP4 from the media library; the image is then its cover picture. */
+  videoFileId: string;
   channelAccountId: string;
   dailyBudgetInr: string;
   startAt: string;
@@ -359,6 +362,7 @@ export function PromotionEditor({
   initial,
   numbers,
   images,
+  videos = [],
   sourceCampaignId,
   capInr,
   consentedContacts,
@@ -370,6 +374,7 @@ export function PromotionEditor({
   initial: PromotionFormValues;
   numbers: Array<{ id: string; name: string }>;
   images: Array<{ id: string; label: string }>;
+  videos?: Array<{ id: string; label: string }>;
   sourceCampaignId: string | null;
   capInr: number;
   consentedContacts: number;
@@ -493,7 +498,7 @@ export function PromotionEditor({
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
             <label htmlFor="p-image" className="block text-sm font-medium">
-              Image
+              Image (the cover picture when you add a video)
             </label>
             <select
               id="p-image"
@@ -512,6 +517,29 @@ export function PromotionEditor({
             <p className="mt-1 text-xs text-fg-muted">
               Upload images in Media. Square (1080×1080) works everywhere; Status and Stories crop
               to tall.
+            </p>
+          </div>
+          <div>
+            <label htmlFor="p-video" className="block text-sm font-medium">
+              Video (optional)
+            </label>
+            <select
+              id="p-video"
+              name="videoFileId"
+              defaultValue={v?.videoFileId ?? initial.videoFileId}
+              className={inputCls}
+            >
+              <option value="">No video, use the image</option>
+              {videos.map((i) => (
+                <option key={i.id} value={i.id}>
+                  {i.label}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-xs text-fg-muted">
+              MP4 (H.264) up to 16 MB from Media. Status ads up to 60 seconds, other ads up to 4
+              minutes. Tall (9:16) video suits Status and Stories. Videos often stop more thumbs
+              than a photo.
             </p>
           </div>
           <div>
@@ -668,6 +696,9 @@ export function PromotionEditor({
                 contacts)
               </span>
               <span className="mt-0.5 block text-fg-muted">{AD_AUDIENCE_NOTICE}</span>
+              <span className="mt-0.5 block text-fg-muted" data-testid="audience-sync-notice">
+                {AD_AUDIENCE_SYNC_NOTICE}
+              </span>
             </span>
           </label>
         </fieldset>

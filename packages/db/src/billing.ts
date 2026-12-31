@@ -22,6 +22,8 @@ import {
   planPriceMinor,
   prorate,
   toMinor,
+  walletEntryLabel,
+  GST_RATE_BP,
   type BillingHold,
   type BillingInterval,
   type BillingNoticeType,
@@ -107,6 +109,8 @@ export interface LedgerEntry {
   type: string;
   amountMinor: number;
   description: string | null;
+  /** Plain words for the statement ("AI voice agent minutes · 2.5 min"). */
+  label: string;
 }
 
 export interface InvoiceSummary {
@@ -169,6 +173,12 @@ export interface BillingOverview {
     metaMessages: Record<'marketing' | 'utility' | 'authentication', number>;
     /** The estimate includes the agency's messaging service (billed by the agency, not Meta). */
     messagingIncludesAgency: boolean;
+    /**
+     * AI voice agent minutes taken from the wallet this month (wallet_ledger 'voice_minutes', net of
+     * corrections). Wallet usage is taxable value: its GST was invoiced on the top-ups that paid it,
+     * so it is shown here and never added to the Nudgely invoices line again.
+     */
+    voice: { minutes: number; calls: number; amountMinor: number; gstMinor: number };
   };
 }
 
@@ -339,6 +349,17 @@ export async function billingOverview(pool: Pool, actor: Actor, now = new Date()
       (sum, k) => sum + messagesCostMinor(META_PLANNING_RATE_INR[k], metaMessages[k], terms.messagePercent),
       0,
     );
+    // AI voice agent minutes (111): debits and any corrections of them, this month.
+    const voice = await db.query<{ amount: string; minutes: string; calls: number }>(
+      `select (select -coalesce(sum(l.amount), 0) from wallet_ledger l
+                where l.created_at >= $1
+                  and (l.entry_type = 'voice_minutes'
+                       or (l.entry_type = 'reversal' and exists (select 1 from wallet_ledger o where o.id = l.reverses_entry_id and o.entry_type = 'voice_minutes'))))::text as amount,
+              (select coalesce(sum(billed_seconds), 0) / 60.0 from voice_sessions where finalized_at >= $1 and charge_inr > 0)::text as minutes,
+              (select count(*)::int from voice_sessions where finalized_at >= $1 and charge_inr > 0) as calls`,
+      [from],
+    );
+    const voiceMinor = Math.max(0, toMinor(Number(voice.rows[0]?.amount ?? 0)));
     const o = open.rows[0];
     const u = usage.rows[0]!;
     return {
@@ -360,7 +381,13 @@ export async function billingOverview(pool: Pool, actor: Actor, now = new Date()
       profile,
       wallet: {
         balanceMinor: toMinor(Number(wallet.rows[0]?.balance ?? 0)),
-        entries: entries.rows.map((e) => ({ at: e.created_at, type: e.entry_type, amountMinor: toMinor(Number(e.amount)), description: e.description })),
+        entries: entries.rows.map((e) => ({
+          at: e.created_at,
+          type: e.entry_type,
+          amountMinor: toMinor(Number(e.amount)),
+          description: e.description,
+          label: walletEntryLabel(e.entry_type, e.description),
+        })),
       },
       invoices: invoices.rows.map((i) => ({
         id: i.id, number: i.invoice_number, issuedAt: i.issued_at, purpose: i.purpose,
@@ -390,6 +417,12 @@ export async function billingOverview(pool: Pool, actor: Actor, now = new Date()
         metaEstimateMinor,
         metaMessages,
         messagingIncludesAgency: terms.messagePercent > 0,
+        voice: {
+          minutes: Math.round(Number(voice.rows[0]?.minutes ?? 0) * 10) / 10,
+          calls: voice.rows[0]?.calls ?? 0,
+          amountMinor: voiceMinor,
+          gstMinor: Math.round((voiceMinor * GST_RATE_BP) / 10_000),
+        },
       },
     };
   });

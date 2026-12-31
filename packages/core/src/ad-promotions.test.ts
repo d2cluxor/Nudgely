@@ -298,3 +298,134 @@ describe('results', () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Migration 112: video ads, audience removals
+// ---------------------------------------------------------------------------
+import { createHash } from 'node:crypto';
+import {
+  AD_AUDIENCE_SYNC_NOTICE,
+  AD_VIDEO_LIMITS,
+  adVideoProblem,
+  audienceRemovalRetryMinutes,
+  mp4DurationSeconds,
+} from './index';
+
+/** A tiny MP4-shaped buffer: ftyp, an mvhd box with the length, and an stsd sample entry. */
+function fakeMp4(seconds: number, codec = 'avc1', version: 0 | 1 = 0): Buffer {
+  const ftyp = Buffer.concat([
+    Buffer.from([0, 0, 0, 16]),
+    Buffer.from('ftypisom'),
+    Buffer.alloc(4),
+  ]);
+  const mvhd = Buffer.alloc(version === 0 ? 40 : 52);
+  mvhd.write('mvhd', 4);
+  mvhd[8] = version;
+  if (version === 0) {
+    mvhd.writeUInt32BE(1000, 20);
+    mvhd.writeUInt32BE(Math.round(seconds * 1000), 24);
+  } else {
+    mvhd.writeUInt32BE(1000, 28);
+    mvhd.writeUInt32BE(0, 32);
+    mvhd.writeUInt32BE(Math.round(seconds * 1000), 36);
+  }
+  const stsd = Buffer.alloc(32);
+  stsd.write('stsd', 4);
+  stsd.write(codec, 20);
+  return Buffer.concat([ftyp, mvhd, stsd, Buffer.alloc(64)]);
+}
+
+describe('video ads', () => {
+  it('reads the length of an MP4 (mvhd version 0 and 1)', () => {
+    expect(mp4DurationSeconds(fakeMp4(15))).toBe(15);
+    expect(mp4DurationSeconds(fakeMp4(42.5, 'avc1', 1))).toBe(42.5);
+    expect(mp4DurationSeconds(Buffer.from('not a video at all, no boxes here'))).toBeNull();
+  });
+
+  it('checks format, codec and length per placement', () => {
+    expect(adVideoProblem(fakeMp4(20), 'status')).toBeNull();
+    expect(adVideoProblem(fakeMp4(90), 'ctwa')).toBeNull();
+    expect(adVideoProblem(fakeMp4(90), 'status')).toMatch(/60 seconds/);
+    expect(adVideoProblem(fakeMp4(300), 'ctwa')).toMatch(/4 minutes/);
+    expect(adVideoProblem(fakeMp4(0.2), 'ctwa')).toMatch(/too short/);
+    expect(adVideoProblem(fakeMp4(20, 'hvc1'), 'ctwa')).toMatch(/H\.264/);
+    expect(adVideoProblem(Buffer.from('\x89PNG....................'), 'ctwa')).toMatch(/MP4/);
+    const big = Buffer.concat([fakeMp4(20), Buffer.alloc(AD_VIDEO_LIMITS.maxBytes)]);
+    expect(adVideoProblem(big, 'ctwa')).toMatch(/16 MB/);
+  });
+
+  it('asks for a cover picture when a video is chosen without one', () => {
+    const p = promotionProblems(
+      {
+        name: 'x',
+        placement: 'ctwa',
+        primaryText: 'Chai',
+        headline: null,
+        welcomeText: 'Hi',
+        mediaFileId: null,
+        videoFileId: '00000000-0000-4000-8000-000000000001',
+        channelAccountId: 'c',
+        dailyBudgetInr: 500,
+        startAt: new Date(now.getTime() + 3_600_000),
+        endAt: new Date(now.getTime() + 3 * day),
+        targeting: DEFAULT_TARGETING,
+        useCustomAudience: false,
+        launchAs: 'PAUSED',
+      },
+      { now, capInr: 2000 },
+    );
+    expect(p).toContain('Choose a cover picture for the video (Meta needs one).');
+  });
+
+  it('builds a video creative with video_data, the cover and the WhatsApp button', () => {
+    const body = metaCreativeBody({
+      name: 'Chai',
+      placement: 'status',
+      primaryText: 'Masala chai, 20% off',
+      headline: 'Chai offer',
+      welcomeText: 'Hi! I want the chai offer.',
+      dailyBudgetInr: 500,
+      startAt: now,
+      endAt: new Date(now.getTime() + 3 * day),
+      targeting: DEFAULT_TARGETING,
+      pageId: '2000000001',
+      whatsappE164: '+919800000000',
+      audienceId: null,
+      imageHash: 'coverhash',
+      videoId: '3000000001',
+      phoneNumberId: '4000000001',
+    });
+    const story = body.object_story_spec as Record<string, unknown>;
+    expect(story.link_data).toBeUndefined();
+    expect(story.video_data).toMatchObject({
+      video_id: '3000000001',
+      image_hash: 'coverhash',
+      message: 'Masala chai, 20% off',
+      title: 'Chai offer',
+      call_to_action: { type: 'WHATSAPP_MESSAGE', value: { app_destination: 'WHATSAPP' } },
+      page_welcome_message: { text_format: { message: { text: 'Hi! I want the chai offer.' } } },
+    });
+    expect(body.wamo_whatsapp_identity_spec).toMatchObject({
+      wamo_whatsapp_identity_id: '4000000001',
+    });
+  });
+});
+
+describe('audience removals', () => {
+  it('retries within a day: 1, 2, 4 then every 6 hours', () => {
+    expect([1, 2, 3, 4, 5, 9].map(audienceRemovalRetryMinutes)).toEqual([
+      60, 120, 240, 360, 360, 360,
+    ]);
+  });
+  it('says the audience is kept up to date', () => {
+    expect(AD_AUDIENCE_SYNC_NOTICE).toBe(
+      'Audience kept up to date: people who opt out or are deleted are removed within a day.',
+    );
+  });
+  it('hashes what Meta matches on (same as the database trigger)', () => {
+    const n = normalizePhoneForMeta('+91 98111 00001');
+    expect(createHash('sha256').update(n!).digest('hex')).toBe(
+      createHash('sha256').update('919811100001').digest('hex'),
+    );
+  });
+});

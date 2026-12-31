@@ -192,8 +192,8 @@ export default async function PredictionsPage({ params }: { params: Promise<{ sl
                 <JourneyLink
                   slug={slug}
                   playbook="order_due_reminder"
-                  title="Remind when the next order is due"
-                  body="Nudges customers around the date we predict they will reorder."
+                  title="Running low? (predicted)"
+                  body="Nudges each customer on their own predicted next order date. Shares one reorder slot with “Time to reorder” (each product’s usual reorder time): the first to trigger wins."
                   enabled={canJourneys}
                 />
               </ul>

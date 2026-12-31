@@ -1,7 +1,12 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { ViewAsError, endViewAsByBrand, setSupportWriteAccess } from '@nudgely/db';
+import {
+  ViewAsError,
+  endViewAsByBrand,
+  setSupportInboxAccess,
+  setSupportWriteAccess,
+} from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { requireRealMembership } from '@/lib/session';
 import type { FormState } from './actions';
@@ -23,6 +28,28 @@ function failure(err: unknown): FormState {
 export async function setSupportAccessAction(slug: string, allow: boolean): Promise<FormState> {
   try {
     await setSupportWriteAccess(appPool(), await actorFor(slug), allow);
+  } catch (err) {
+    return failure(err);
+  }
+  revalidatePath(`/w/${slug}/settings/team/access-review`);
+  return { ok: true };
+}
+
+/**
+ * Owner only (109): "Let support read the inbox" and "Show customers' phone numbers and emails".
+ * A plain form post (works without JavaScript); the contacts box only counts with the inbox on.
+ */
+export async function setSupportInboxAction(
+  slug: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const allowInbox = form.get('allowInbox') === 'on';
+  try {
+    await setSupportInboxAccess(appPool(), await actorFor(slug), {
+      allowInbox,
+      showContacts: allowInbox && form.get('showContacts') === 'on',
+    });
   } catch (err) {
     return failure(err);
   }

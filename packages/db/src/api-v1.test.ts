@@ -99,7 +99,7 @@ describe.skipIf(!url)('Public API v1 against Postgres', () => {
     test = await authenticateApiKey(pool, pepper, `Bearer ${tk.key}`, null);
     expect(live).toMatchObject({ workspaceId: ws.workspaceId, environment: 'live' });
     expect(test.environment).toBe('test');
-    expect((await err(authenticateApiKey(pool, pepper, `Bearer ${k.key.slice(0, -1)}x`, null))).status).toBe(401);
+    expect((await err(authenticateApiKey(pool, pepper, `Bearer ${k.key.slice(0, -1)}${k.key.endsWith('x') ? 'y' : 'x'}`, null))).status).toBe(401);
     expect((await err(authenticateApiKey(pool, pepper, null, null))).status).toBe(401);
     const listed = await listApiKeys(pool, as());
     expect(listed.find((x) => x.prefix === k.prefix)).toMatchObject({ name: 'Backend' });

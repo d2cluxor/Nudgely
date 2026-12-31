@@ -1,4 +1,4 @@
-import type { AdInsightDay } from '../ad-promotions';
+import type { AdInsightDay, AdVideoState } from '../ad-promotions';
 import type { SecretHandle } from './common';
 
 /**
@@ -68,7 +68,16 @@ export interface AdsProvider {
     hashes: string[],
     session: { id: number; batch: number; last: boolean; estimatedTotal: number },
   ): Promise<number>;
+  /**
+   * Removes SHA-256 hashed phones from a custom audience (DELETE /{audience}/users, PHONE
+   * schema). One call per batch of at most 10,000 [VERIFY the removal batch limit].
+   */
+  removeAudienceUsers(ctx: AdsContext, audienceId: string, hashes: string[]): Promise<number>;
   deleteAudience(ctx: AdsContext, audienceId: string): Promise<void>;
+  /** Uploads an ad video to the ad account's library; returns Meta's video id. */
+  uploadVideo(ctx: AdsContext, bytes: Buffer, filename: string): Promise<string>;
+  /** Whether Meta has finished processing an uploaded video. */
+  videoStatus(ctx: AdsContext, videoId: string): Promise<AdVideoState>;
   adStatus(
     ctx: AdsContext,
     adId: string,

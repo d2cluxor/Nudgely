@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import {
+  AD_AUDIENCE_SYNC_NOTICE,
   AD_PLACEMENT_LABEL,
   AD_PROMOTION_STATUS_LABEL,
   META_AD_STATE_LABEL,
@@ -13,6 +14,7 @@ import {
 } from '@nudgely/core';
 import {
   adImageChoices,
+  adVideoChoices,
   consentedAudienceCount,
   getAdsSetup,
   listChannelAccounts,
@@ -73,9 +75,10 @@ export default async function PromotionPage({
     (p.status === 'draft' ||
       p.status === 'pending_approval' ||
       (p.status === 'failed' && !p.meta.campaignId));
-  const [setup, images, numbers, consented] = await Promise.all([
+  const [setup, images, videos, numbers, consented] = await Promise.all([
     getAdsSetup(appPool(), actor),
     editable ? adImageChoices(appPool(), actor) : Promise.resolve([]),
+    editable ? adVideoChoices(appPool(), actor) : Promise.resolve([]),
     editable && can(membership.role, 'channels.read')
       ? listChannelAccounts(appPool(), actor)
       : Promise.resolve([]),
@@ -91,6 +94,7 @@ export default async function PromotionPage({
     headline: p.input.headline ?? '',
     welcomeText: p.input.welcomeText,
     mediaFileId: p.input.mediaFileId ?? '',
+    videoFileId: p.input.videoFileId ?? '',
     channelAccountId: p.input.channelAccountId,
     dailyBudgetInr: String(p.input.dailyBudgetInr),
     startAt: isoToIstLocal(p.input.startAt),
@@ -136,7 +140,13 @@ export default async function PromotionPage({
                 {t.ageMax === 65 ? '+' : ''},{' '}
                 {t.gender === 'all' ? 'everyone' : t.gender === 'female' ? 'women' : 'men'}
                 {p.input.useCustomAudience ? ', only opted-in customers' : ''}.
+                {p.input.videoFileId ? ' Video ad.' : ''}
               </p>
+              {p.input.useCustomAudience ? (
+                <p className="mt-1 text-sm text-fg-muted" data-testid="audience-sync-notice">
+                  {AD_AUDIENCE_SYNC_NOTICE}
+                </p>
+              ) : null}
               {p.sourceCampaignId ? (
                 <p className="mt-1 text-sm">
                   From{' '}
@@ -397,6 +407,12 @@ export default async function PromotionPage({
                   ? [{ id: p.input.mediaFileId, label: 'Current image' }]
                   : []),
                 ...images.map((i) => ({ id: i.id, label: i.filename ?? 'Image' })),
+              ]}
+              videos={[
+                ...(p.input.videoFileId && !videos.some((i) => i.id === p.input.videoFileId)
+                  ? [{ id: p.input.videoFileId, label: 'Current video' }]
+                  : []),
+                ...videos.map((i) => ({ id: i.id, label: i.filename ?? 'Video' })),
               ]}
               sourceCampaignId={null}
               capInr={setup.capInr}

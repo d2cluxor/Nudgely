@@ -4,6 +4,7 @@ import { redirect } from 'next/navigation';
 import { DEFAULT_TARGETING, DEFAULT_WELCOME_TEXT, can } from '@nudgely/core';
 import {
   adImageChoices,
+  adVideoChoices,
   consentedAudienceCount,
   getAdsSetup,
   listChannelAccounts,
@@ -47,9 +48,10 @@ export default async function NewPromotionPage({
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
   const setup = await getAdsSetup(appPool(), actor);
   if (setup.account?.status !== 'connected') redirect(`${W}/settings/ads`);
-  const [source, images, numbers, consented] = await Promise.all([
+  const [source, images, videos, numbers, consented] = await Promise.all([
     campaign ? promotionSource(appPool(), actor, campaign) : Promise.resolve(null),
     adImageChoices(appPool(), actor),
+    adVideoChoices(appPool(), actor),
     listChannelAccounts(appPool(), actor),
     consentedAudienceCount(appPool(), actor),
   ]);
@@ -67,6 +69,7 @@ export default async function NewPromotionPage({
     headline: source?.headline ?? '',
     welcomeText: DEFAULT_WELCOME_TEXT,
     mediaFileId: source?.mediaFileId ?? '',
+    videoFileId: '',
     channelAccountId:
       (source?.channelAccountId && usable.some((n) => n.id === source.channelAccountId)
         ? source.channelAccountId
@@ -135,6 +138,10 @@ export default async function NewPromotionPage({
             name: `${n.displayName}${n.phone ? ` (${n.phone})` : ''}`,
           }))}
           images={imageList}
+          videos={videos.map((i) => ({
+            id: i.id,
+            label: `${i.filename ?? 'Video'} (${dateFmt.format(i.createdAt)})`,
+          }))}
           sourceCampaignId={source?.campaignId ?? null}
           capInr={setup.capInr}
           consentedContacts={consented}

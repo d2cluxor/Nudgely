@@ -8,6 +8,12 @@ import {
   evaluateRules,
   formatButtonPayload,
   formatInr,
+  isReorderSlotTrigger,
+  REORDER_SLOT_DEFAULT_DAYS,
+  reorderSlotDays,
+  reorderSlotNote,
+  reorderSlotShortNote,
+  reorderSlotTaken,
   matchTextChoice,
   nextNodeId,
   objectLookup,
@@ -392,5 +398,43 @@ describe('playbook update changes', () => {
       'Changes when people leave early.',
       'Changes its sending rules (quiet hours, message limits or how long someone can stay in it).',
     ]);
+  });
+});
+
+describe('shared reorder slot', () => {
+  const now = new Date('2026-12-31T06:00:00Z');
+  const daysAgo = (d: number) => new Date(now.getTime() - d * 86_400_000);
+  it('covers the two reorder triggers only', () => {
+    expect(isReorderSlotTrigger('order_due')).toBe(true);
+    expect(isReorderSlotTrigger('reorder_due')).toBe(true);
+    expect(isReorderSlotTrigger('churn_risk_high')).toBe(false);
+  });
+  it('uses the larger of the two windows, 21 days by default', () => {
+    expect(reorderSlotDays(undefined, undefined)).toBe(REORDER_SLOT_DEFAULT_DAYS);
+    expect(reorderSlotDays(30, undefined)).toBe(30);
+    expect(reorderSlotDays(10, 45)).toBe(45);
+    expect(reorderSlotDays('bad', 0, 999)).toBe(21);
+  });
+  it('is taken while the other journey runs or sent within the window', () => {
+    expect(reorderSlotTaken([], undefined, now)).toBe(false);
+    expect(reorderSlotTaken([{ active: true, lastSentAt: null }], undefined, now)).toBe(true);
+    expect(reorderSlotTaken([{ active: false, lastSentAt: daysAgo(20) }], undefined, now)).toBe(
+      true,
+    );
+    expect(reorderSlotTaken([{ active: false, lastSentAt: daysAgo(22) }], undefined, now)).toBe(
+      false,
+    );
+    expect(
+      reorderSlotTaken([{ active: false, lastSentAt: daysAgo(22), slotDays: 30 }], undefined, now),
+    ).toBe(true);
+    expect(reorderSlotTaken([{ active: false, lastSentAt: daysAgo(22) }], 30, now)).toBe(true);
+  });
+  it('explains on each card which one wins and how they differ', () => {
+    expect(reorderSlotNote('order_due_reminder')).toContain('only the one that triggers first');
+    expect(reorderSlotNote('order_due_reminder')).toContain('own predicted next order date');
+    expect(reorderSlotNote('product_reorder')).toContain('each product’s usual reorder time');
+    expect(reorderSlotNote(null, 'reorder_due')).toBe(reorderSlotNote('product_reorder'));
+    expect(reorderSlotNote('win_back')).toBeNull();
+    expect(reorderSlotShortNote(null, 'order_due')).toContain('first to trigger wins');
   });
 });

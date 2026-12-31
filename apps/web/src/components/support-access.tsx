@@ -1,7 +1,13 @@
+import Link from 'next/link';
 import { supportAccessState } from '@nudgely/db';
-import { endSupportSessionAction, setSupportAccessAction } from '@/app/view-as-actions';
+import {
+  endSupportSessionAction,
+  setSupportAccessAction,
+  setSupportInboxAction,
+} from '@/app/view-as-actions';
 import { ActionButton } from '@/components/forms';
 import { nowMs } from '@/components/security-ui';
+import { SupportInboxForm } from '@/components/support-inbox-form';
 import { appPool } from '@/lib/db';
 
 const timeFmt = new Intl.DateTimeFormat('en-IN', {
@@ -43,7 +49,8 @@ export async function SupportAccessSection({
         When you ask for help, Nudgely support can view your workspace for up to an hour, as
         themselves, with a written reason. You get a notification each time and every page they open
         is in your audit log. They can never change billing, payment or API credentials, your team,
-        export or delete data, or send campaigns.
+        export or delete data, or start sending to your customers (campaigns, journeys, tests,
+        replies or calls), even when changes are allowed.
       </p>
       <div className="flex flex-wrap items-center gap-3 text-sm">
         <span>
@@ -63,6 +70,27 @@ export async function SupportAccessSection({
           />
         ) : (
           <span className="text-fg-muted">Only the owner can change this.</span>
+        )}
+      </div>
+      <div className="space-y-2 border-t border-border pt-4" data-testid="support-inbox">
+        <p className="text-sm">
+          Inbox:{' '}
+          <strong>
+            {state.allowInbox
+              ? state.inboxShowContacts
+                ? 'Support can read chats, with phone numbers and emails'
+                : 'Support can read chats, phone numbers and emails hidden'
+              : 'Hidden from support'}
+          </strong>
+        </p>
+        {actor.role === 'owner' ? (
+          <SupportInboxForm
+            action={setSupportInboxAction.bind(null, slug)}
+            allowInbox={state.allowInbox}
+            showContacts={state.inboxShowContacts}
+          />
+        ) : (
+          <p className="text-sm text-fg-muted">Only the owner can change this.</p>
         )}
       </div>
       {state.sessions.length === 0 ? (
@@ -97,7 +125,11 @@ export async function SupportAccessSection({
                   <td className="py-2">
                     {s.mode === 'write' ? 'Could make changes' : 'View only'} · {s.pageViews}{' '}
                     {s.pageViews === 1 ? 'page' : 'pages'}, {s.writes}{' '}
-                    {s.writes === 1 ? 'change' : 'changes'} ·{' '}
+                    {s.writes === 1 ? 'change' : 'changes'}
+                    {s.inboxViews
+                      ? `, ${s.inboxViews} inbox ${s.inboxViews === 1 ? 'view' : 'views'}`
+                      : ''}{' '}
+                    ·{' '}
                     {open ? (
                       <>
                         <strong>Open now</strong>{' '}
@@ -110,6 +142,28 @@ export async function SupportAccessSection({
                     ) : (
                       END_LABEL[s.endReason ?? 'expired']
                     )}
+                    {s.conversations.length ? (
+                      <details className="mt-1" data-testid="support-conversations">
+                        <summary className="cursor-pointer text-fg-muted">
+                          Chats they opened ({s.conversations.length})
+                        </summary>
+                        <ul className="mt-1 space-y-0.5">
+                          {s.conversations.map((c) => (
+                            <li key={`${c.contactId}-${c.at}`}>
+                              <Link
+                                href={`/w/${slug}/inbox?c=${c.contactId}`}
+                                className="text-primary underline underline-offset-2"
+                              >
+                                {c.label}
+                              </Link>{' '}
+                              <span className="text-fg-muted tabular-nums">
+                                {timeFmt.format(new Date(c.at))}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    ) : null}
                   </td>
                 </tr>
               );

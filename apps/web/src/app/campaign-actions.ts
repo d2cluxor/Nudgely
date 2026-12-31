@@ -23,7 +23,11 @@ import {
 } from '@nudgely/db';
 import type { AbMetric, DripRule, RecurrenceFreq } from '@nudgely/core/campaign-plans';
 import { appPool } from '@/lib/db';
-import { requireRealMembership as requireMembership, verificationBlock } from '@/lib/session';
+import {
+  requireNoSendDuringViewAs,
+  requireRealMembership as requireMembership,
+  verificationBlock,
+} from '@/lib/session';
 import { sandboxChannelEnabled } from '@/lib/flags';
 import { istLocalToIso } from '@/lib/ist';
 import type { FormState } from './actions';
@@ -168,6 +172,7 @@ export async function chooseAbWinnerAction(
   winner: 'a' | 'b',
   _prev: FormState,
 ): Promise<FormState> {
+  await requireNoSendDuringViewAs(slug); // starts sending to customers: never from view-as (109)
   const blocked = await verificationBlock(slug);
   if (blocked) return { error: blocked };
   const actor = await actorFor(slug);
@@ -189,6 +194,7 @@ export async function scheduleCampaignAction(
   _prev: FormState,
   form: FormData,
 ): Promise<FormState> {
+  await requireNoSendDuringViewAs(slug); // starts sending to customers: never from view-as (109)
   const blocked = await verificationBlock(slug);
   if (blocked) return { error: blocked };
   const actor = await actorFor(slug);
@@ -215,6 +221,7 @@ export async function approveCampaignAction(
   _prev: FormState,
   form: FormData,
 ): Promise<FormState> {
+  await requireNoSendDuringViewAs(slug); // starts sending to customers: never from view-as (109)
   const blocked = await verificationBlock(slug);
   if (blocked) return { error: blocked };
   const actor = await actorFor(slug);
@@ -288,6 +295,7 @@ export async function campaignStateAction(
   _prev: FormState,
 ): Promise<FormState> {
   if (action === 'resume') {
+    await requireNoSendDuringViewAs(slug); // starts sending to customers: never from view-as (109)
     const blocked = await verificationBlock(slug);
     if (blocked) return { error: blocked };
   }

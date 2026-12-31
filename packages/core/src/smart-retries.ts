@@ -302,7 +302,8 @@ export type InboxRetryCheck =
         | 'unknown_outcome'
         | 'window_closed'
         | 'already_retried'
-        | 'not_supported';
+        | 'not_supported'
+        | 'held_out';
     };
 
 export const INBOX_RETRY_LABELS: Record<Exclude<InboxRetryCheck, { ok: true }>['reason'], string> =
@@ -314,6 +315,7 @@ export const INBOX_RETRY_LABELS: Record<Exclude<InboxRetryCheck, { ok: true }>['
     window_closed: 'More than 24 hours since their last message: only a template can be sent now.',
     already_retried: 'This message was already retried.',
     not_supported: 'This message cannot be retried from the inbox. Resend it from its campaign.',
+    held_out: 'Not retried: customer is in the holdout group',
   };
 
 /** Whether a failed outgoing message can be retried from the inbox. */
@@ -325,10 +327,16 @@ export function inboxRetryCheck(m: {
   kind: 'session' | 'template' | 'other';
   windowOpen: boolean;
   alreadyRetried: boolean;
+  /**
+   * A marketing message to someone in the holdout group (marketingHeldOut in the db package):
+   * the resend would be skipped, so it is not offered. Service and utility messages pass false.
+   */
+  heldOut?: boolean;
 }): InboxRetryCheck {
   if (m.status !== 'failed') return { ok: false, reason: 'not_failed' };
   if (m.alreadyRetried) return { ok: false, reason: 'already_retried' };
   if (m.kind === 'other') return { ok: false, reason: 'not_supported' };
+  if (m.heldOut) return { ok: false, reason: 'held_out' };
   const cls = failureClass(m.errorCode, m.errorDetail);
   if (cls === 'unknown_outcome') return { ok: false, reason: 'unknown_outcome' };
   if (cls === 'permanent') return { ok: false, reason: 'permanent' };

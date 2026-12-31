@@ -145,7 +145,11 @@ export default async function OutcomeStatementPage({
             ) : null}
             {s.creditAppliedMinor > 0 ? (
               <>
-                <dt className="text-fg-muted">Credit used</dt>
+                <dt className="text-fg-muted">
+                  {s.channel === 'shopify'
+                    ? 'Credit from accepted disputes (taken off)'
+                    : 'Credit used'}
+                </dt>
                 <dd className="tabular-nums">{formatPaise(s.creditAppliedMinor)}</dd>
               </>
             ) : null}
@@ -160,7 +164,26 @@ export default async function OutcomeStatementPage({
             </div>
           ) : null}
           {s.channel === 'shopify' && s.status !== 'draft' ? (
-            <p className="mt-3 text-sm text-fg-muted">This fee is charged on your Shopify bill.</p>
+            <div className="mt-3 space-y-1 text-sm" data-testid="outcome-shopify-charge">
+              <p className="text-fg-muted">
+                Charged on your Shopify bill. Shopify bills the fixed fee on its 30-day recurring
+                charge; the rest of the fee is one usage charge, capped at the plan&apos;s monthly
+                cap. Shopify adds any tax on its own bill.
+              </p>
+              {s.shopifyChargedMinor !== null ? (
+                <p>
+                  Shopify usage charge: <strong>{formatPaise(s.shopifyChargedMinor)}</strong>
+                </p>
+              ) : null}
+              {s.chargeNote ? <p>{s.chargeNote}</p> : null}
+              {s.status === 'final' && s.chargeError ? (
+                <p className="text-warning">{s.chargeError}</p>
+              ) : null}
+              <p className="text-fg-muted">
+                Shopify cannot refund a usage charge: an order we accept after this month was
+                charged comes off your next Shopify charge.
+              </p>
+            </div>
           ) : null}
         </section>
 

@@ -2,6 +2,8 @@ import { createHmac, randomBytes } from 'node:crypto';
 import {
   MAX_WAREHOUSE_EXPORTS,
   EXPORT_MAX_ROWS_PER_RUN,
+  WAREHOUSE_ALERT_AFTER,
+  parseAlertAfterFailures,
   EXPORT_PAGE_ROWS,
   WAREHOUSE_TABLES,
   WAREHOUSE_TABLE_NAMES,
@@ -98,6 +100,8 @@ export interface WarehouseExportView {
   nextRunAt: Date | null;
   running: boolean;
   consecutiveFailures: number;
+  /** Failed runs in a row that raise the health alert (1–10, default 3). */
+  alertAfterFailures: number;
   lastRunAt: Date | null;
   lastSuccessAt: Date | null;
   lastError: string | null;
@@ -135,6 +139,7 @@ interface ExportRow {
   running_since: Date | null;
   run_requested_at: Date | null;
   consecutive_failures: number;
+  alert_after_failures?: number;
   last_run_at: Date | null;
   last_success_at: Date | null;
   last_error: string | null;
@@ -156,6 +161,7 @@ function view(r: ExportRow, progress: WarehouseExportView['progress']): Warehous
     nextRunAt: r.next_run_at,
     running: !!r.running_since && Date.now() - r.running_since.getTime() < RUNNING_STALE_MS,
     consecutiveFailures: r.consecutive_failures,
+    alertAfterFailures: r.alert_after_failures ?? WAREHOUSE_ALERT_AFTER.default,
     lastRunAt: r.last_run_at,
     lastSuccessAt: r.last_success_at,
     lastError: r.last_error,
@@ -339,6 +345,8 @@ export interface UpdateWarehouseExportInput {
   includePii?: boolean;
   tables?: string[];
   status?: 'active' | 'paused';
+  /** Failed runs in a row before the health alert (1–10). */
+  alertAfterFailures?: number | string;
 }
 
 /** Change schedule, tables, personal data, or pause / resume. */
@@ -354,19 +362,31 @@ export async function updateWarehouseExport(pool: Pool, actor: Actor, exportId: 
       throw new WarehouseExportError('forbidden', 'Only the owner or an admin can change whether phone numbers and emails are included.', 'includePii');
     const tables = input.tables === undefined ? cur.tables : cleanTables(input.tables);
     const status = input.status ?? cur.status;
+    const curAlert = cur.alert_after_failures ?? WAREHOUSE_ALERT_AFTER.default;
+    let alertAfter = curAlert;
+    if (input.alertAfterFailures !== undefined && input.alertAfterFailures !== '') {
+      const n = parseAlertAfterFailures(input.alertAfterFailures);
+      if (n === null)
+        throw new WarehouseExportError(
+          'invalid',
+          `Alert after a whole number of failed runs from ${WAREHOUSE_ALERT_AFTER.min} to ${WAREHOUSE_ALERT_AFTER.max}.`,
+          'alertAfterFailures',
+        );
+      alertAfter = n;
+    }
     const resumed = cur.status === 'paused' && status === 'active';
     const nextRun = status !== 'active' ? cur.next_run_at : resumed || schedule !== cur.schedule ? nextScheduledRun(schedule, new Date()) : cur.next_run_at;
     await db.query(
       `update warehouse_exports set schedule = $2, include_pii = $3, tables = $4, status = $5, next_run_at = $6,
-              consecutive_failures = case when $7 then 0 else consecutive_failures end
+              consecutive_failures = case when $7 then 0 else consecutive_failures end, alert_after_failures = $8
         where id = $1`,
-      [exportId, schedule, includePii, tables, status, nextRun, resumed],
+      [exportId, schedule, includePii, tables, status, nextRun, resumed, alertAfter],
     );
     // Turning personal data on: copy contacts again so the warehouse gets the plain values.
     if (includePii && !cur.include_pii) await db.query(`delete from warehouse_export_watermarks where export_id = $1 and table_name = 'contacts'`, [exportId]);
     await audit(db, actor, 'warehouse_export.changed', exportId, {
-      before: { schedule: cur.schedule, includePii: cur.include_pii, tables: cur.tables, status: cur.status },
-      after: { schedule, includePii, tables, status },
+      before: { schedule: cur.schedule, includePii: cur.include_pii, tables: cur.tables, status: cur.status, alertAfterFailures: curAlert },
+      after: { schedule, includePii, tables, status, alertAfterFailures: alertAfter },
     });
   });
 }
@@ -688,7 +708,7 @@ export async function runWarehouseExport(
   const status: WarehouseRunSummary['status'] = fatal || (failedTables && failedTables >= tables.length) ? 'failed' : failedTables ? 'partial' : 'succeeded';
   const errorCode = fatal ?? Object.values(errors)[0] ?? null;
   const failures = status === 'succeeded' ? 0 : e.consecutive_failures + 1;
-  const alerted = status !== 'succeeded' && shouldAlertExport(failures);
+  const alerted = status !== 'succeeded' && shouldAlertExport(failures, e.alert_after_failures ?? WAREHOUSE_ALERT_AFTER.default);
   const nextRun =
     status === 'succeeded'
       ? more

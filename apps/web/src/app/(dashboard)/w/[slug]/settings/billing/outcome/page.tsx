@@ -1,9 +1,20 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { can, formatPaise, formatRateBp } from '@nudgely/core';
+import {
+  SHOPIFY_MANAGED_OUTCOME_NOTE,
+  SHOPIFY_OUTCOME_REFUND_NOTE,
+  can,
+  formatPaise,
+  formatRateBp,
+  shopifyPricingMode,
+} from '@nudgely/core';
 import { outcomeOverview, type OutcomeStatementSummary } from '@nudgely/db';
-import { optInOutcomeAction, optOutOutcomeAction } from '@/app/outcome-actions';
+import {
+  optInOutcomeAction,
+  optOutOutcomeAction,
+  startShopifyOutcomeAction,
+} from '@/app/outcome-actions';
 import { OutcomeOptInForm, OutcomeOptOutForm } from '@/components/outcome-forms';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
@@ -27,12 +38,32 @@ const STATUS: Record<OutcomeStatementSummary['status'], string> = {
  * it on), "you'd have paid ₹X last month", the exact rules, opt-in and switching back, and the
  * monthly statements.
  */
+const SHOPIFY_RETURN: Record<string, { cls: string; text: string }> = {
+  active: {
+    cls: 'border-success bg-success-bg',
+    text: 'Approved on Shopify. You are on outcome pricing from today.',
+  },
+  pending: {
+    cls: 'border-info bg-info-bg',
+    text: 'Shopify has not confirmed the approval yet. We check again shortly; this page updates by itself after that.',
+  },
+  declined: {
+    cls: 'border-warning bg-warning-bg',
+    text: 'The Shopify approval was declined or has expired, so nothing changed: you are still on your flat plan.',
+  },
+};
+
 export default async function OutcomePricingPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ slug: string }>;
+  searchParams: Promise<{ shopify?: string }>;
 }) {
   const { slug } = await params;
+  const sp = await searchParams;
+  const shopifyMode = shopifyPricingMode(process.env);
+  const returned = sp.shopify ? SHOPIFY_RETURN[sp.shopify] : undefined;
   const { user, membership } = await requireMembership(slug);
   if (!can(membership.role, 'subscription.read')) notFound();
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
@@ -51,6 +82,15 @@ export default async function OutcomePricingPage({
             ← Billing
           </Link>
         </p>
+        {returned ? (
+          <p
+            role="status"
+            className={`rounded-md border p-3 text-sm ${returned.cls}`}
+            data-testid="outcome-shopify-return"
+          >
+            {returned.text}
+          </p>
+        ) : null}
         <section
           className="rounded-lg border border-border bg-surface p-5"
           aria-labelledby="how-title"
@@ -66,7 +106,44 @@ export default async function OutcomePricingPage({
           <p className="mt-2 text-sm text-fg-muted">{o.walletNote}</p>
         </section>
 
-        {e ? (
+        {e && e.status === 'pending' ? (
+          <section
+            className="rounded-lg border border-info bg-surface p-5"
+            aria-labelledby="pending-title"
+            data-testid="outcome-shopify-pending"
+          >
+            <h2 id="pending-title" className="text-h3 font-semibold">
+              Waiting for your approval on Shopify
+            </h2>
+            <p className="mt-1 text-sm">
+              You asked to move to the {e.planName} outcome plan. It starts once you approve the
+              charge on Shopify: {formatPaise(e.terms.fixedFeeMinor)} every 30 days plus usage of at
+              most {formatPaise(e.shopify?.cappedMinor ?? e.terms.capMinor)} a month. Until then
+              nothing changes.
+              {e.shopify?.test ? ' (Test charge: nothing is billed.)' : ''}
+            </p>
+            {e.shopify?.confirmationUrl && canManage ? (
+              <p className="mt-3">
+                <a
+                  href={e.shopify.confirmationUrl}
+                  className="inline-flex min-h-10 items-center rounded-md bg-primary px-3 text-sm font-medium text-primary-fg"
+                >
+                  Open Shopify to approve
+                </a>
+              </p>
+            ) : null}
+            {canManage ? (
+              <div className="mt-3">
+                <OutcomeOptOutForm
+                  action={optOutOutcomeAction.bind(null, slug)}
+                  shopify="pending"
+                />
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+
+        {e && e.status === 'active' ? (
           <section
             className="rounded-lg border border-primary bg-surface p-5"
             aria-labelledby="enrolled-title"
@@ -93,15 +170,32 @@ export default async function OutcomePricingPage({
                 <li key={r}>{r}</li>
               ))}
             </ul>
+            {e.channel === 'shopify' ? (
+              <div className="mt-3 space-y-1 text-sm" data-testid="outcome-shopify-how">
+                <p>
+                  Paid through your Shopify bill: Shopify charges the fixed fee every 30 days, and
+                  after each month&apos;s statement is final we add the rest of that month&apos;s
+                  fee as one Shopify usage charge, never more than{' '}
+                  {formatPaise(e.shopify?.cappedMinor ?? e.terms.capMinor)}. Shopify adds any tax on
+                  its own bill, so there is no separate Nudgely GST invoice for these charges.
+                </p>
+                <p className="text-fg-muted">{SHOPIFY_OUTCOME_REFUND_NOTE}</p>
+              </div>
+            ) : null}
             {o.creditAvailableMinor > 0 ? (
               <p className="mt-3 text-sm">
-                Credit waiting to come off your next payment: {formatPaise(o.creditAvailableMinor)}{' '}
-                (incl. GST).
+                Credit waiting to come off your next{' '}
+                {e.channel === 'shopify' ? 'Shopify charge' : 'payment'}:{' '}
+                {formatPaise(o.creditAvailableMinor)}
+                {e.channel === 'shopify' ? ' (before tax).' : ' (incl. GST).'}
               </p>
             ) : null}
             {canManage ? (
               <div className="mt-4">
-                <OutcomeOptOutForm action={optOutOutcomeAction.bind(null, slug)} />
+                <OutcomeOptOutForm
+                  action={optOutOutcomeAction.bind(null, slug)}
+                  {...(e.channel === 'shopify' ? { shopify: 'active' as const } : {})}
+                />
               </div>
             ) : null}
           </section>
@@ -112,7 +206,7 @@ export default async function OutcomePricingPage({
             <h2 id="offers-title" className="text-h3 font-semibold">
               Plans you can switch to
             </h2>
-            {!o.hasProfile ? (
+            {!o.hasProfile && o.current.channel === 'direct' ? (
               <p className="rounded-md border border-warning bg-warning-bg p-3 text-sm">
                 Add your billing details on the{' '}
                 <Link href={`/w/${slug}/settings/billing#details-title`} className="underline">
@@ -122,11 +216,21 @@ export default async function OutcomePricingPage({
               </p>
             ) : null}
             {o.current.channel === 'shopify' ? (
-              <p className="rounded-md border border-info bg-info-bg p-3 text-sm">
-                Your plan is paid through Shopify. Outcome pricing is billed on a Nudgely GST
-                invoice for now, so cancel the Shopify charge first or ask support to set up a
-                Shopify usage charge.
-              </p>
+              shopifyMode === 'managed' ? (
+                <p
+                  className="rounded-md border border-warning bg-warning-bg p-3 text-sm"
+                  data-testid="outcome-shopify-managed"
+                >
+                  {SHOPIFY_MANAGED_OUTCOME_NOTE}
+                </p>
+              ) : (
+                <p className="rounded-md border border-info bg-info-bg p-3 text-sm">
+                  Your plan is paid through Shopify, so outcome pricing is too. You approve one
+                  Shopify charge: the fixed fee every 30 days plus a monthly usage charge capped at
+                  the plan&apos;s cap. It replaces your current Shopify plan charge once approved.{' '}
+                  {SHOPIFY_OUTCOME_REFUND_NOTE}
+                </p>
+              )
             ) : null}
             {o.offers.map((offer) => (
               <article
@@ -170,6 +274,20 @@ export default async function OutcomePricingPage({
                       liftModeAllowed={offer.terms.liftModeAllowed}
                       holdoutReady={o.holdout.ready}
                       holdoutNote={o.holdout.note}
+                    />
+                  </div>
+                ) : canManage &&
+                  o.current.channel === 'shopify' &&
+                  shopifyMode === 'billing_api' ? (
+                  <div className="mt-4">
+                    <OutcomeOptInForm
+                      action={startShopifyOutcomeAction.bind(null, slug)}
+                      planCode={offer.planCode}
+                      planName={offer.planName}
+                      liftModeAllowed={offer.terms.liftModeAllowed}
+                      holdoutReady={o.holdout.ready}
+                      holdoutNote={o.holdout.note}
+                      shopify
                     />
                   </div>
                 ) : !canManage ? (
@@ -232,6 +350,18 @@ export default async function OutcomePricingPage({
                       ) : null}
                       {s.status === 'final' && s.dueAt ? (
                         <span className="block text-xs text-warning">Due {day(s.dueAt)}</span>
+                      ) : null}
+                      {s.channel === 'shopify' && s.status === 'final' ? (
+                        <span className="block text-xs text-fg-muted">
+                          {s.chargeError ?? 'Charging on your Shopify bill'}
+                        </span>
+                      ) : null}
+                      {s.channel === 'shopify' &&
+                      s.status === 'paid' &&
+                      s.shopifyChargedMinor !== null ? (
+                        <span className="block text-xs text-fg-muted">
+                          Shopify usage charge {formatPaise(s.shopifyChargedMinor)}
+                        </span>
                       ) : null}
                     </td>
                   </tr>

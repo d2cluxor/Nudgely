@@ -126,6 +126,7 @@ export default async function DataExportPage({ params }: { params: Promise<{ slu
                   {e.nextRunAt && e.status === 'active'
                     ? ` · next ${timeFmt.format(e.nextRunAt)}`
                     : ''}
+                  {` · alert after ${e.alertAfterFailures} failed ${e.alertAfterFailures === 1 ? 'run' : 'runs'} in a row`}
                 </p>
                 {e.lastError ? (
                   <p
@@ -248,7 +249,7 @@ export default async function DataExportPage({ params }: { params: Promise<{ slu
             {canManage ? (
               <details>
                 <summary className="cursor-pointer text-sm font-medium">
-                  Change schedule, tables or personal data
+                  Change schedule, tables, personal data or alerts
                 </summary>
                 <div className="mt-3">
                   <ExportSettingsForm
@@ -258,6 +259,7 @@ export default async function DataExportPage({ params }: { params: Promise<{ slu
                     tables={e.tables}
                     canPii={canPii}
                     prefix={`ex-${e.id.slice(0, 8)}`}
+                    alertAfterFailures={e.alertAfterFailures}
                   />
                 </div>
               </details>

@@ -1,4 +1,4 @@
-import type { WorkspaceRole } from '@nudgely/core';
+import { maskEmail, maskPhone, type WorkspaceRole } from '@nudgely/core';
 
 /**
  * Pure helpers for staff "view as brand" (migration 103). The database is the real wall (a write
@@ -43,9 +43,119 @@ export function viewAsBannerText(
   return `Viewing as ${brand} — ${mode === 'write' ? 'can make changes' : 'read only'} — ${ends}`;
 }
 
+/**
+ * Digests the view-as errors carry. Next.js keeps an error's own `digest` (production hides the
+ * message), so the brand error page can tell these apart from a real failure.
+ */
+export const VIEW_AS_DIGEST = {
+  readOnly: 'NUDGELY_VIEW_AS_READ_ONLY',
+  blocked: 'NUDGELY_VIEW_AS_BLOCKED',
+  noSend: 'NUDGELY_VIEW_AS_NO_SEND',
+} as const;
+
 export class ViewAsBlockedError extends Error {
-  constructor(message = 'Not available while Nudgely support is viewing this brand.') {
+  readonly digest: string;
+  constructor(
+    message = 'Not available while Nudgely support is viewing this brand.',
+    digest: string = VIEW_AS_DIGEST.blocked,
+  ) {
     super(message);
     this.name = 'ViewAsBlocked';
+    this.digest = digest;
   }
+}
+
+/** 109: make-changes mode tried something that would start sending to the brand's customers. */
+export class ViewAsSendBlockedError extends ViewAsBlockedError {
+  constructor() {
+    super(
+      "Staff can't start sending for a brand. Ask the brand to turn this on themselves.",
+      VIEW_AS_DIGEST.noSend,
+    );
+  }
+}
+
+export type ViewAsErrorKind = 'read_only' | 'no_send' | 'blocked';
+
+/**
+ * Which friendly card the brand error page shows (null = the normal error page). Read only: any
+ * error is most likely a refused change. Make changes: only errors marked as view-as refusals
+ * (digest in production, name/message in development, SQLSTATE NV001-NV003 from the guard).
+ */
+export function viewAsErrorKind(
+  error: unknown,
+  mode: 'read' | 'write' | null,
+): ViewAsErrorKind | null {
+  if (!mode) return null;
+  const e = (error ?? {}) as { digest?: unknown; message?: unknown; code?: unknown };
+  const digest = typeof e.digest === 'string' ? e.digest : '';
+  const message = typeof e.message === 'string' ? e.message : '';
+  const code = typeof e.code === 'string' ? e.code : '';
+  if (
+    digest === VIEW_AS_DIGEST.noSend ||
+    code === 'NV003' ||
+    /view_as_no_send|can't start sending/i.test(message)
+  )
+    return 'no_send';
+  if (mode === 'read') return 'read_only';
+  if (
+    digest === VIEW_AS_DIGEST.blocked ||
+    digest === VIEW_AS_DIGEST.readOnly ||
+    code === 'NV001' ||
+    code === 'NV002' ||
+    /view_as_(blocked|read_only|ended)|while Nudgely support is viewing/i.test(message)
+  )
+    return 'blocked';
+  return null;
+}
+
+/** 109: what a view-as session may see in the inbox, from the brand's switches. */
+export interface ViewAsInboxSwitches {
+  inbox: boolean;
+  inboxContacts: boolean;
+}
+
+export type InboxAccess =
+  | { kind: 'member' }
+  | { kind: 'hidden' }
+  | {
+      kind: 'support';
+      /** Role used to read chats (has timeline.read, so customers' messages show). */
+      readRole: WorkspaceRole;
+      /** Role used to read the contact profile: analyst masks phone and email. */
+      profileRole: WorkspaceRole;
+      /** Role for every button and form on the page: analyst, so nothing can be sent or changed. */
+      uiRole: WorkspaceRole;
+      maskContacts: boolean;
+    };
+
+/**
+ * Inbox access for this request. Brand members: their own role decides. Nudgely support (any
+ * mode): only when the brand turned on "Let support read the inbox", always read only (no
+ * replies, notes or assignment), with phone numbers and emails masked unless the brand chose to
+ * show them.
+ */
+export function inboxAccess(viewAs: ViewAsInboxSwitches | null | undefined): InboxAccess {
+  if (!viewAs) return { kind: 'member' };
+  if (!viewAs.inbox) return { kind: 'hidden' };
+  return {
+    kind: 'support',
+    readRole: 'support',
+    profileRole: viewAs.inboxContacts ? 'support' : 'analyst',
+    uiRole: 'analyst',
+    maskContacts: !viewAs.inboxContacts,
+  };
+}
+
+/** Masks the phone (and email) on chat-list rows when support may not see them. */
+export function maskChatRows<T extends { phone: string | null; email?: string | null }>(
+  rows: T[],
+  mask: boolean,
+): T[] {
+  if (!mask) return rows;
+  return rows.map((r) => ({
+    ...r,
+    phone: r.phone ? maskPhone(r.phone) : r.phone,
+    ...(r.email ? { email: maskEmail(r.email) } : {}),
+  }));
 }

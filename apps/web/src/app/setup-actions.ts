@@ -23,7 +23,7 @@ import {
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
 import { linkBase } from '@/lib/links';
-import { requireMembership, verificationBlock } from '@/lib/session';
+import { requireMembership, requireNoSendDuringViewAs, verificationBlock } from '@/lib/session';
 import { accountContext } from '@/lib/whatsapp';
 import type { FormState } from './actions';
 
@@ -72,6 +72,7 @@ export async function quickStartAction(
   _prev: FormState,
   form: FormData,
 ): Promise<FormState> {
+  await requireNoSendDuringViewAs(slug); // starts sending to customers: never from view-as (109)
   const block = await verificationBlock(slug);
   if (block) return { error: block };
   const key = String(form.get('playbook') ?? '');
@@ -128,6 +129,7 @@ export async function armJourneyAction(
   journeyId: string,
   _prev: FormState,
 ): Promise<FormState> {
+  await requireNoSendDuringViewAs(slug); // starts sending to customers: never from view-as (109)
   try {
     const r = await armJourney(appPool(), await actorFor(slug), journeyId);
     revalidatePath(`/w/${slug}/setup`);
@@ -144,6 +146,7 @@ export async function armJourneyAction(
 
 /** The merchant ticks “an order counts as agreement to order updates”. */
 export async function enableOrderUpdatesAction(slug: string, _prev: FormState): Promise<FormState> {
+  await requireNoSendDuringViewAs(slug); // starts sending to customers: never from view-as (109)
   try {
     await enableOrderUpdatesFromOrders(appPool(), await actorFor(slug));
   } catch (err) {

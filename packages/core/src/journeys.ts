@@ -68,6 +68,8 @@ export interface JourneyDefinition {
     entry_key?: string;
     cooldown?: string;
     on_retrigger_while_active?: string;
+    /** Reorder journeys (order_due, reorder_due): days the shared reorder slot stays taken (default 21). */
+    shared_slot_days?: number;
   };
   settings?: {
     max_enrollment_age?: string;
@@ -188,6 +190,80 @@ export const EVENT_TRIGGERS: Record<string, string> = {
   // Replenishment (G3): N days before a product they bought runs out.
   'product.reorder_due': 'reorder_due',
 };
+
+/**
+ * One reorder slot per customer. "Running low? (predicted)" (trigger order_due: the customer's
+ * own predicted next order date) and "Time to reorder" (trigger reorder_due: each product's usual
+ * reorder time) both ask the customer to buy again, so a customer gets only one of them per
+ * window: whichever triggers first wins, and the other is skipped with REORDER_SLOT_SKIP.
+ */
+export const REORDER_SLOT_TRIGGERS: readonly string[] = ['order_due', 'reorder_due'];
+export const REORDER_SLOT_DEFAULT_DAYS = 21;
+export const REORDER_SLOT_SKIP = 'reorder_already_nudged';
+export const REORDER_SLOT_PLAYBOOKS: Record<string, string> = {
+  order_due_reminder: 'order_due',
+  product_reorder: 'reorder_due',
+};
+
+export const isReorderSlotTrigger = (trigger: string | null | undefined): boolean =>
+  !!trigger && REORDER_SLOT_TRIGGERS.includes(trigger);
+
+/**
+ * The shared window in days: the larger of the two journeys' own windows
+ * (`reentry.shared_slot_days`, 1–180), each defaulting to 21 days.
+ */
+export function reorderSlotDays(...windows: Array<unknown>): number {
+  const days = windows.map((w) => {
+    const n = typeof w === 'string' && w.trim() !== '' ? Number(w) : w;
+    return typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 180
+      ? n
+      : REORDER_SLOT_DEFAULT_DAYS;
+  });
+  return days.length ? Math.max(...days) : REORDER_SLOT_DEFAULT_DAYS;
+}
+
+/**
+ * Whether the reorder slot is taken for this customer: the other reorder journey is still running
+ * for them, or sent them a message within the window.
+ */
+export function reorderSlotTaken(
+  others: Array<{ active: boolean; lastSentAt: Date | null; slotDays?: unknown }>,
+  ownSlotDays: unknown,
+  now: Date = new Date(),
+): boolean {
+  return others.some((o) => {
+    if (o.active) return true;
+    if (!o.lastSentAt) return false;
+    const days = reorderSlotDays(ownSlotDays, o.slotDays);
+    return now.getTime() - o.lastSentAt.getTime() < days * 86_400_000;
+  });
+}
+
+/** The note shown on the cards of both reorder journeys (playbook gallery and journey list). */
+export function reorderSlotNote(
+  key: string | null | undefined,
+  triggerType?: string | null,
+): string | null {
+  const trigger = (key ? REORDER_SLOT_PLAYBOOKS[key] : undefined) ?? triggerType ?? null;
+  if (trigger === 'order_due')
+    return `Shares one reorder slot with “Time to reorder”: if both are on, a customer gets only the one that triggers first, and the other is skipped for ${REORDER_SLOT_DEFAULT_DAYS} days. This one uses each customer’s own predicted next order date; “Time to reorder” uses each product’s usual reorder time.`;
+  if (trigger === 'reorder_due')
+    return `Shares one reorder slot with “Running low? (predicted)”: if both are on, a customer gets only the one that triggers first, and the other is skipped for ${REORDER_SLOT_DEFAULT_DAYS} days. This one uses each product’s usual reorder time; “Running low? (predicted)” uses each customer’s own predicted next order date.`;
+  return null;
+}
+
+/** One line for a journey list row: which journey it shares the slot with. */
+export function reorderSlotShortNote(
+  key: string | null | undefined,
+  triggerType?: string | null,
+): string | null {
+  const trigger = (key ? REORDER_SLOT_PLAYBOOKS[key] : undefined) ?? triggerType ?? null;
+  if (trigger === 'order_due')
+    return 'Shares one reorder slot with “Time to reorder”: the first to trigger wins.';
+  if (trigger === 'reorder_due')
+    return 'Shares one reorder slot with “Running low? (predicted)”: the first to trigger wins.';
+  return null;
+}
 
 /**
  * Domain event type → goal event names it satisfies. `custom_event` goals match on

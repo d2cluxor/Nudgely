@@ -17,7 +17,7 @@ import {
 import { appPool } from '@/lib/db';
 import { identityHasher } from '@/lib/keys';
 import { sandboxChannelEnabled } from '@/lib/flags';
-import { requireMembership, verificationBlock } from '@/lib/session';
+import { requireMembership, requireNoSendDuringViewAs, verificationBlock } from '@/lib/session';
 import type { FormState } from './actions';
 
 async function actorFor(slug: string) {
@@ -185,6 +185,7 @@ export async function sendReplyAction(
   _prev: FormState,
   form: FormData,
 ): Promise<FormState> {
+  await requireNoSendDuringViewAs(slug); // starts sending to customers: never from view-as (109)
   const blocked = await verificationBlock(slug);
   if (blocked) return { error: blocked };
   try {
@@ -208,6 +209,7 @@ export async function sendMediaAction(
   _prev: FormState,
   form: FormData,
 ): Promise<FormState> {
+  await requireNoSendDuringViewAs(slug); // starts sending to customers: never from view-as (109)
   const blocked = await verificationBlock(slug);
   if (blocked) return { error: blocked };
   const file = form.get('file');

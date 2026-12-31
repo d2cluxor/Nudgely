@@ -5,6 +5,9 @@ import {
   APP_SUBSCRIPTION_CREATE_MUTATION,
   APP_SUBSCRIPTION_CREATE_WITH_USAGE_MUTATION,
   APP_USAGE_RECORD_CREATE_MUTATION,
+  APP_SUBSCRIPTION_NODE_QUERY,
+  readSubscriptionNode,
+  type ShopifySubscriptionNode,
   readUsageLineItemId,
   ORDER_MARK_PAID_MUTATION,
   shopifyApiVersion,
@@ -468,6 +471,20 @@ export class ShopifyAdminClient {
     const id = d.appUsageRecordCreate?.appUsageRecord?.id;
     if (!id) throw new ProviderError('provider_unavailable', true, 'no_usage_record');
     return { id };
+  }
+
+  /**
+   * One app subscription by id, any status (ACTIVE, PENDING, DECLINED, EXPIRED, CANCELLED...),
+   * with its usage line's balance this cycle. Null when Shopify does not know it.
+   */
+  async appSubscription(
+    shop: string,
+    token: string,
+    id: string,
+  ): Promise<ShopifySubscriptionNode | null> {
+    return readSubscriptionNode(
+      await this.graphql(shop, token, APP_SUBSCRIPTION_NODE_QUERY, { id }),
+    );
   }
 
   /** The app's live charges on this shop (Shopify allows one plan charge at a time). */

@@ -57,6 +57,7 @@ import {
 import { approvedTemplate, messagingPolicies, sendRoute, type SendOutcome, type SendRequest } from './campaigns';
 import { libraryDraft } from '@nudgely/core/template-library';
 import { emailCommerceNeeds, templateCommerceNeeds, REC_STRATEGIES, type RecStrategy } from '@nudgely/core';
+import { REORDER_SLOT_SKIP, REORDER_SLOT_TRIGGERS, isReorderSlotTrigger, reorderSlotNote, reorderSlotTaken } from '@nudgely/core';
 import { commerceValues, emailCards, emailCommerceFields, type CommerceNeeds, type CommerceValues } from './commerce-values';
 import { catalogIdsFor } from './recommendations';
 import { createTemplate, saveTemplate } from './templates';
@@ -439,6 +440,8 @@ export function installNotes(def: JourneyDefinition): string[] {
     notes.push(
       'Starts on the day a customer’s predicted next order date arrives (worked out nightly from their own buying rhythm, or the store’s for one-time buyers). Not sent to customers at high churn risk. Stops if they order.',
     );
+  const slot = reorderSlotNote(null, def.trigger?.type);
+  if (slot) notes.push(slot);
   if (def.trigger?.type === 'api_event')
     notes.push(
       'Starts each time your system sends this event for a known contact through POST /v1/events. Put template values in properties.variables, for example {"body.3": "you are now a Gold member."}.',
@@ -1507,6 +1510,7 @@ export interface JourneyListItem {
   name: string;
   status: JourneyStatus;
   trigger: string;
+  triggerType: string;
   playbookKey: string | null;
   inProgress: number;
   entered: number;
@@ -1535,6 +1539,7 @@ export async function listJourneys(pool: Pool, actor: Actor): Promise<JourneyLis
       name: x.name,
       status: x.status,
       trigger: TRIGGER_LABELS[x.trigger_type] ?? x.trigger_type,
+      triggerType: x.trigger_type,
       playbookKey: x.playbook_key,
       inProgress: x.in_progress,
       entered: x.entered,
@@ -1606,6 +1611,7 @@ const EXIT_LABELS: Record<string, string> = {
   stayed_cod: 'Stayed cash on delivery',
   order_closed: 'Order no longer open',
   cart_started: 'Cart journey took over',
+  reorder_already_nudged: 'Skipped: the other reorder journey already reminded them',
 };
 /** Why an enrollment ended, for people. */
 export function exitLabel(reason: string | null): string {
@@ -1680,6 +1686,8 @@ export async function getJourney(pool: Pool, actor: Actor, id: string): Promise<
     const v = await latestVersion(db, id);
     if (!v) return null;
     const def = v.definition;
+    // Journeys set up before the shared reorder slot get its note too.
+    const slotNote = reorderSlotNote(null, row.trigger_type);
     const tids = def.nodes.map((n) => n.config.template_id).filter(isUuid);
     const names = new Map(
       (await db.query<{ id: string; name: string }>(`select id, name from templates where id = any($1::uuid[])`, [tids])).rows.map((t) => [t.id, t.name]),
@@ -1745,7 +1753,7 @@ export async function getJourney(pool: Pool, actor: Actor, id: string): Promise<
       trigger: TRIGGER_LABELS[row.trigger_type] ?? row.trigger_type,
       playbookKey: row.playbook_key,
       version: v.version,
-      notes: row.install_notes,
+      notes: slotNote && !row.install_notes.includes(slotNote) ? [...row.install_notes, slotNote] : row.install_notes,
       problems: await journeyProblems(db, def),
       steps,
       goals: (def.goals ?? []).map((g) =>
@@ -2247,6 +2255,21 @@ async function enroll(db: Queryable, workspaceId: string, ev: DomainEventRow): P
     if (need.length && !need.some((ch) => (ch === 'whatsapp' ? !!c.phone_e164 : ch === 'email' ? !!c.email : false))) continue;
     const key = renderPlaceholders(def.reentry?.entry_key ?? `${ev.aggregate_type}:{{event.${idKey}}}`, lookup);
     const dedupe = /:$/.test(key) || !key ? `event:${ev.id}` : key.slice(0, 200);
+    // One reorder slot: "Running low? (predicted)" and "Time to reorder" never both nudge the same
+    // customer in one window. The first to trigger wins; this one is recorded as skipped. The batch
+    // holds a lock per customer (see dispatchDomainEvents), so two workers can't both take the slot.
+    if (isReorderSlotTrigger(trigger) && (await reorderSlotBusy(db, j.id, ev.contact_id, def))) {
+      const s = await db.query(
+        `insert into journey_enrollments (workspace_id, journey_id, journey_version_id, contact_id, trigger_ref_type, trigger_ref_id,
+                                          dedupe_key, status, context, exited_at, exit_reason, next_run_at, trigger_run_id)
+         values ($1, $2, $3, $4, $5, $6, $7, 'exited', $8, now(), $9, null, $10)
+         on conflict (workspace_id, journey_id, dedupe_key) do nothing`,
+        [workspaceId, j.id, j.version_id, ev.contact_id, ev.aggregate_type, ev.aggregate_id, dedupe, { ...context, trigger_event: event }, REORDER_SLOT_SKIP, ev.id],
+      );
+      if (s.rowCount && ev.aggregate_type === 'reorder' && ev.aggregate_id)
+        await db.query(`update replenishment_reminders set status = 'skipped', skip_reason = $2 where id = $1 and status = 'raised'`, [ev.aggregate_id, REORDER_SLOT_SKIP]);
+      continue;
+    }
     const r = await db.query(
       `insert into journey_enrollments (workspace_id, journey_id, journey_version_id, contact_id, trigger_ref_type, trigger_ref_id,
                                         dedupe_key, status, context, next_run_at, trigger_run_id)
@@ -2264,9 +2287,33 @@ async function enroll(db: Queryable, workspaceId: string, ev: DomainEventRow): P
 }
 
 /**
+ * Whether another reorder journey (the other side of the shared reorder slot) is still running
+ * for this customer or sent them a message within the window (the larger of the two journeys'
+ * `reentry.shared_slot_days`, 21 days by default). Skipped enrollments do not count.
+ */
+async function reorderSlotBusy(db: Queryable, journeyId: string, contactId: string, def: JourneyDefinition): Promise<boolean> {
+  const r = await db.query<{ active: boolean; last_sent: Date | null; slot_days: unknown }>(
+    `select exists (select 1 from journey_enrollments e where e.journey_id = j.id and e.contact_id = $2 and e.status in ('active', 'waiting')) as active,
+            (select max(m.created_at) from messages m where m.journey_id = j.id and m.contact_id = $2
+                and m.status in ('sending', 'sent', 'delivered', 'read')) as last_sent,
+            v.definition -> 'reentry' -> 'shared_slot_days' as slot_days
+       from journeys j left join journey_versions v on v.id = j.active_version_id
+      where j.id <> $1 and j.trigger_type = any($3::text[])`,
+    [journeyId, contactId, REORDER_SLOT_TRIGGERS],
+  );
+  return reorderSlotTaken(
+    r.rows.map((x) => ({ active: x.active, lastSentAt: x.last_sent, slotDays: x.slot_days })),
+    def.reentry?.shared_slot_days,
+  );
+}
+
+/**
  * Fan out undispatched domain events of one workspace: first end enrollments whose goal the
  * event reached, then enroll contacts into active journeys it triggers. Marks events dispatched.
  */
+/** Domain events that trigger the two journeys sharing the reorder slot. */
+const REORDER_SLOT_EVENTS = ['prediction.order_due', 'product.reorder_due'];
+
 export async function dispatchDomainEvents(
   pool: Pool,
   workspaceId: string,
@@ -2279,6 +2326,10 @@ export async function dispatchDomainEvents(
         order by occurred_at, id limit $1 for update skip locked`,
       [Math.min(Math.max(limit, 1), 1000)],
     );
+    // Shared reorder slot: lock each customer with a reorder event, in one sorted order (no deadlocks
+    // between workers), held to commit, before any slot check reads the other journey's state.
+    const slotContacts = [...new Set(r.rows.filter((ev) => ev.contact_id && REORDER_SLOT_EVENTS.includes(ev.event_type)).map((ev) => ev.contact_id!))].sort();
+    for (const contactId of slotContacts) await db.query(`select pg_advisory_xact_lock(hashtext('reorder-slot:' || $1::text))`, [contactId]);
     let enrolled = 0;
     let goals = 0;
     for (const ev of r.rows) {

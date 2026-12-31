@@ -164,6 +164,7 @@ function readInput(form: FormData): { input: PromotionInput; values: Record<stri
     }),
     useCustomAudience: form.get('useCustomAudience') === 'on',
     launchAs: get('launchAs') === 'ACTIVE' ? 'ACTIVE' : 'PAUSED',
+    videoFileId: get('videoFileId') || null,
   };
   const values: Record<string, string> = {};
   for (const k of [
@@ -173,6 +174,7 @@ function readInput(form: FormData): { input: PromotionInput; values: Record<stri
     'headline',
     'welcomeText',
     'mediaFileId',
+    'videoFileId',
     'channelAccountId',
     'dailyBudgetInr',
     'startAt',

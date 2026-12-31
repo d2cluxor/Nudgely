@@ -25,8 +25,15 @@ import {
   outcomeOrderLine,
   outcomePaidThrough,
   previousIstMonth,
+  chargeStatus,
+  shopifyAmount,
+  shopifyOutcomeCharge,
+  shopifyOutcomeChargeName,
+  SHOPIFY_MANAGED_OUTCOME_NOTE,
+  shopifyUsageTerms,
   unusedPrepaidMinor,
   usageRecordKey,
+  type ShopifySubscriptionNode,
   type IstMonth,
   type OutcomeBasis,
   type OutcomeDisputeReason,
@@ -111,10 +118,25 @@ export interface ShopifyUsageApi {
   ): Promise<{ id: string }>;
 }
 
+/** Everything outcome pricing asks of Shopify (adapter: ShopifyAdminClient); tests pass a fake. */
+export interface ShopifyOutcomeApi extends ShopifyUsageApi {
+  createOutcomeSubscription(
+    shop: string,
+    token: string,
+    input: { name: string; amount: string; cap: string; terms: string; currency: string; returnUrl: string; test: boolean },
+  ): Promise<{ id: string; status: string; confirmationUrl: string; usageLineItemId: string }>;
+  /** One subscription by id, any status; null when Shopify does not know it. */
+  appSubscription(shop: string, token: string, id: string): Promise<ShopifySubscriptionNode | null>;
+  cancelAppSubscription(shop: string, token: string, id: string, prorate?: boolean): Promise<{ id: string; status: string }>;
+}
+
 export interface OutcomeBillingDeps {
   supplier: Supplier;
-  shopify?: { api: ShopifyUsageApi; vault: CredentialVault } | null;
+  shopify?: { api: ShopifyOutcomeApi; vault: CredentialVault } | null;
 }
+
+/** An approval the merchant never acted on is dropped after this long (as for plan charges). */
+export const OUTCOME_SHOPIFY_PENDING_MS = 2 * 86_400_000;
 
 // ---------------------------------------------------------------------------
 // Reading terms and the brand's state
@@ -184,6 +206,8 @@ export interface OutcomeEnrolmentView {
   channel: 'direct' | 'shopify';
   startedAt: Date;
   endedAt: Date | null;
+  /** Shopify-billed enrolments: Shopify's state and, while pending, the approval page. */
+  shopify: { status: string | null; confirmationUrl: string | null; test: boolean; cappedMinor: number | null } | null;
 }
 
 export interface OutcomeStatementSummary {
@@ -207,6 +231,10 @@ export interface OutcomeStatementSummary {
   paidAt: Date | null;
   finalAt: Date;
   channel: 'direct' | 'shopify';
+  /** Shopify usage record: what it charged, any note (cap, credit) and the last error. */
+  shopifyChargedMinor: number | null;
+  chargeNote: string | null;
+  chargeError: string | null;
 }
 
 export interface OutcomeOverview {
@@ -234,9 +262,17 @@ interface EnrolRow {
   started_at: Date;
   ended_at: Date | null;
   shopify_usage_line_item_gid: string | null;
+  shopify_subscription_gid: string | null;
+  shopify_status: string | null;
+  shopify_confirmation_url: string | null;
+  shopify_capped_minor: string | null;
+  shopify_test: boolean | null;
+  activated_at: Date | null;
+  agreed_by: string | null;
 }
 const ENROL_SQL = `select e.id, e.status, e.plan_id, p.code as plan_code, p.name as plan_name, e.mode, e.lift_fallback_agreed, e.terms,
-         e.channel, e.started_at, e.ended_at, e.shopify_usage_line_item_gid
+         e.channel, e.started_at, e.ended_at, e.shopify_usage_line_item_gid, e.shopify_subscription_gid, e.shopify_status,
+         e.shopify_confirmation_url, e.shopify_capped_minor::text, e.shopify_test, e.activated_at, e.agreed_by
     from outcome_enrolments e join plans p on p.id = e.plan_id`;
 
 const enrolView = (e: EnrolRow): OutcomeEnrolmentView => {
@@ -253,6 +289,15 @@ const enrolView = (e: EnrolRow): OutcomeEnrolmentView => {
     channel: e.channel,
     startedAt: e.started_at,
     endedAt: e.ended_at,
+    shopify:
+      e.channel === 'shopify'
+        ? {
+            status: e.shopify_status,
+            confirmationUrl: e.status === 'pending' ? e.shopify_confirmation_url : null,
+            test: e.shopify_test === true,
+            cappedMinor: e.shopify_capped_minor === null ? null : Number(e.shopify_capped_minor),
+          }
+        : null,
   };
 };
 
@@ -698,9 +743,14 @@ export interface OutcomeRunResult {
 export async function runOutcomeBilling(pool: Pool, workspaceId: string, deps: OutcomeBillingDeps, now = new Date()): Promise<OutcomeRunResult> {
   if (!UUID_RE.test(workspaceId)) throw new OutcomeError('not_found', 'Not found.');
   const out: OutcomeRunResult = { built: 0, finalised: 0, credited: 0, charged: 0, extended: false, notices: [] };
+  // Shopify-billed: confirm approvals still pending and notice subscriptions Shopify ended.
+  if (deps.shopify) await syncShopifyOutcome(pool, workspaceId, deps.shopify, now);
   await withWorkspace(pool, sys(workspaceId), async (db) => {
     const enrolments = (
-      await db.query<EnrolRow>(`${ENROL_SQL} where e.status = 'active' or (e.status = 'ended' and e.ended_at > $1) order by e.started_at`, [new Date(now.getTime() - 75 * DAY)])
+      await db.query<EnrolRow>(
+        `${ENROL_SQL} where e.activated_at is not null and (e.status = 'active' or (e.status = 'ended' and e.ended_at > $1)) order by e.started_at`,
+        [new Date(now.getTime() - 75 * DAY)],
+      )
     ).rows;
     // Months still open: up to three back, oldest first, so late COD and refunds land on the oldest draft.
     const months: IstMonth[] = [];
@@ -743,64 +793,402 @@ export async function runOutcomeBilling(pool: Pool, workspaceId: string, deps: O
     out.credited = credited.length;
     out.notices.push(...credited);
   });
-  if (deps.shopify) out.charged = await chargeShopifyStatements(pool, workspaceId, deps.shopify);
+  if (deps.shopify) {
+    out.charged = await chargeShopifyStatements(pool, workspaceId, deps.shopify);
+    await cancelSettledShopifyOutcome(pool, workspaceId, deps.shopify, now);
+  }
   return out;
 }
 
-/** Shopify-billed enrolments: one usage record per final statement (idempotent per statement). */
+/** The live Shopify store and its offline token (null when unlinked or uninstalled). */
+async function shopifyAccount(db: Queryable, vault: CredentialVault, workspaceId: string): Promise<{ storeId: string; shop: string; token: string } | null> {
+  const store = (
+    await db.query<{ id: string; shop: string; credential_id: string | null }>(
+      `select id, shop_domain::text as shop, credential_id from stores
+        where platform = 'shopify' and uninstalled_at is null and status in ('active', 'error') order by created_at desc limit 1`,
+    )
+  ).rows[0];
+  if (!store?.credential_id) return null;
+  const token = await vault.use(db, workspaceId, store.credential_id, async (secret) => secret.toString('utf8'));
+  return { storeId: store.id, shop: store.shop, token };
+}
+
+const errText = (err: unknown) => String((err as Error)?.message ?? err).slice(0, 300);
+
+/**
+ * Shopify-billed enrolments: one usage record per final statement, keyed by the statement (a
+ * retry never charges twice). Shopify bills the fixed fee on the recurring line, so the record is
+ * the rest of the fee less dispute credit, never above the usage cap; when the cap cuts it, the
+ * statement says so. When this 30-day cycle has no room left under the cap, the charge waits for
+ * the next cycle (charge_error says so) rather than being dropped.
+ */
 async function chargeShopifyStatements(pool: Pool, workspaceId: string, shopify: NonNullable<OutcomeBillingDeps['shopify']>): Promise<number> {
   const work = await withWorkspace(pool, sys(workspaceId), async (db) => {
-    const r = await db.query<{ id: string; fee_minor: string; month: string; line: string | null }>(
-      `select s.id, s.fee_minor::text, to_char(s.month, 'YYYY-MM') as month, e.shopify_usage_line_item_gid as line
+    const r = await db.query<{
+      id: string; fee_minor: string; fixed_minor: string; month: string; line: string | null; gid: string | null;
+      capped: string | null; shopify_status: string | null; cap_minor: string;
+    }>(
+      `select s.id, s.fee_minor::text, s.fixed_minor::text, to_char(s.month, 'YYYY-MM') as month, e.shopify_usage_line_item_gid as line,
+              e.shopify_subscription_gid as gid, e.shopify_capped_minor::text as capped, e.shopify_status, (e.terms ->> 'capMinor') as cap_minor
          from outcome_statements s join outcome_enrolments e on e.id = s.enrolment_id
-        where s.status = 'final' and e.channel = 'shopify' and s.shopify_usage_record_gid is null`,
+        where s.status = 'final' and e.channel = 'shopify' and s.shopify_usage_record_gid is null
+        order by s.month`,
     );
     if (!r.rows.length) return null;
-    const store = (
-      await db.query<{ shop: string; credential_id: string | null }>(
-        `select shop_domain::text as shop, credential_id from stores
-          where platform = 'shopify' and uninstalled_at is null and status in ('active', 'error') order by created_at desc limit 1`,
-      )
-    ).rows[0];
-    const token = store?.credential_id
-      ? await shopify.vault.use(db, workspaceId, store.credential_id, async (secret) => secret.toString('utf8'))
-      : null;
-    return { rows: r.rows, shop: store?.shop ?? null, token, credit: await creditAvailable(db, 'shopify') };
+    const acct = await shopifyAccount(db, shopify.vault, workspaceId);
+    return { rows: r.rows, acct, credit: await creditAvailable(db, 'shopify') };
   });
   if (!work) return 0;
+  const setError = (id: string, msg: string) =>
+    withWorkspace(pool, sys(workspaceId), (db) => db.query(`update outcome_statements set charge_error = $2 where id = $1`, [id, msg.slice(0, 300)]));
   let charged = 0;
   let credit = work.credit;
   for (const s of work.rows) {
-    if (!s.line || !work.shop || !work.token) {
-      await withWorkspace(pool, sys(workspaceId), (db) => db.query(`update outcome_statements set charge_error = 'Shopify store or usage line missing' where id = $1`, [s.id]));
+    if (s.shopify_status === 'uninstalled' || s.shopify_status === 'cancelled') {
+      await setError(s.id, 'The Shopify charge ended before this month could be charged (app uninstalled or charge cancelled). Nudgely support will contact you about this statement.');
       continue;
     }
-    const applied = Math.min(credit, Number(s.fee_minor));
-    const amount = Number(s.fee_minor) - applied;
+    if (!s.line || !work.acct) {
+      await setError(s.id, 'Shopify store or usage line missing');
+      continue;
+    }
+    const capped = Number(s.capped ?? s.cap_minor ?? 0);
+    const c = shopifyOutcomeCharge({ feeMinor: Number(s.fee_minor), fixedMinor: Number(s.fixed_minor), creditMinor: credit, cappedMinor: capped });
     try {
       let gid = 'none';
-      if (amount > 0) {
-        const rec = await shopify.api.createUsageRecord(work.shop, work.token, {
+      if (c.chargeMinor > 0) {
+        // Room left under the cap this 30-day cycle (another statement may have used some).
+        const node = s.gid ? await shopify.api.appSubscription(work.acct.shop, work.acct.token, s.gid).catch(() => null) : null;
+        if (node?.usage && node.usage.cappedMinor - node.usage.balanceUsedMinor < c.chargeMinor) {
+          await setError(s.id, 'Shopify’s usage cap for the current 30-day cycle is already used; we will charge this when the next cycle starts.');
+          continue;
+        }
+        const rec = await shopify.api.createUsageRecord(work.acct.shop, work.acct.token, {
           lineItemId: s.line,
-          amount: (amount / 100).toFixed(2),
+          amount: (c.chargeMinor / 100).toFixed(2),
           currency: 'INR',
           description: `Nudgely outcome fee for ${s.month}`,
           key: usageRecordKey(s.id),
         });
         gid = rec.id;
       }
-      credit -= applied;
-      await withWorkspace(pool, sys(workspaceId), (db) =>
-        db.query(`update outcome_statements set shopify_usage_record_gid = $2, status = 'paid', paid_at = now(), credit_applied_minor = $3, charge_error = null where id = $1`, [s.id, gid.slice(0, 200), applied]),
-      );
+      credit -= c.creditAppliedMinor;
+      await withWorkspace(pool, sys(workspaceId), async (db) => {
+        await db.query(
+          `update outcome_statements set shopify_usage_record_gid = $2, status = 'paid', paid_at = now(), credit_applied_minor = $3,
+                  shopify_charged_minor = $4, charge_note = $5, charge_error = null
+            where id = $1 and status = 'final'`,
+          [s.id, gid.slice(0, 200), c.creditAppliedMinor, c.chargeMinor, c.note?.slice(0, 500) ?? null],
+        );
+        await audit(db, workspaceId, null, 'billing.outcome_shopify_charged', 'outcome_statements', s.id, {
+          month: s.month, charged_minor: c.chargeMinor, credit_minor: c.creditAppliedMinor, capped_off_minor: c.cappedOffMinor, usage_record: gid,
+        });
+      });
       charged++;
     } catch (err) {
-      await withWorkspace(pool, sys(workspaceId), (db) =>
-        db.query(`update outcome_statements set charge_error = $2 where id = $1`, [s.id, String((err as Error).message ?? err).slice(0, 300)]),
-      );
+      await setError(s.id, errText(err));
     }
   }
   return charged;
+}
+
+// ---------------------------------------------------------------------------
+// Opting in through Shopify (migration 111)
+// ---------------------------------------------------------------------------
+export interface StartShopifyOutcomeDeps {
+  api: ShopifyOutcomeApi;
+  vault: CredentialVault;
+  /** Where Shopify sends the merchant back (Shopify adds ?charge_id=). */
+  returnUrl(enrolmentId: string): string;
+  /** Test charges cost nothing (shopifyBillingTestMode). */
+  test: boolean;
+  /** SHOPIFY_PRICING_MODE: outcome pricing needs 'billing_api'. */
+  mode: 'billing_api' | 'managed';
+}
+
+/**
+ * A Shopify-billed brand opts in: we ask Shopify for one app subscription (recurring fixed fee
+ * every 30 days + usage line capped at the plan's monthly cap) and return Shopify's approval page.
+ * The enrolment stays 'pending' until confirmShopifyOutcome sees the subscription ACTIVE.
+ * No Nudgely GST invoice: Shopify bills these charges, as for E2 plan charges [VERIFY with CA].
+ */
+export async function startShopifyOutcome(
+  pool: Pool,
+  actor: Actor,
+  input: OptInInput,
+  deps: StartShopifyOutcomeDeps,
+  now = new Date(),
+): Promise<{ url: string; enrolmentId: string }> {
+  assertCan(actor.role, 'subscription.manage');
+  if (deps.mode !== 'billing_api') throw new OutcomeError('not_offered', SHOPIFY_MANAGED_OUTCOME_NOTE);
+  if (!input.acceptRules) throw new OutcomeError('invalid', 'Please confirm you have read how orders are counted.');
+  const mode: OutcomeMode = input.mode === 'lift' ? 'lift' : 'attributed';
+  const prepared = await withWorkspace(pool, ctx(actor), async (db) => {
+    const t = (await db.query<TermsRow>(`${TERMS_SQL} where p.code = $1`, [input.planCode])).rows[0];
+    if (!t || !t.enabled) throw new OutcomeError('not_offered', 'Outcome pricing is not offered on this plan.');
+    const terms = rowTerms(t);
+    if (mode === 'lift' && !terms.liftModeAllowed) throw new OutcomeError('invalid', '"Pay only for lift" is not offered on this plan.');
+    // [VERIFY] Shopify does not document a usage-only subscription, so the recurring line needs a fixed fee.
+    if (terms.fixedFeeMinor <= 0)
+      throw new OutcomeError('not_offered', 'This plan has no fixed fee, which Shopify billing needs. Pay Nudgely directly to use it, or contact support.');
+    // A request the merchant never approved is replaced by this one.
+    await db.query(
+      `update outcome_enrolments set status = 'ended', ended_at = $1, shopify_status = 'expired'
+        where status = 'pending' and channel = 'shopify'`,
+      [now],
+    );
+    if (await liveEnrolment(db, true)) throw new OutcomeError('conflict', 'You are already on an outcome plan. Switch back to a flat plan first.');
+    if (await shopifyTailOpen(db)) throw new OutcomeError('conflict', 'Your last outcome month is still being settled through Shopify. You can opt in again once it has been charged.');
+    const s = await sub(db, true);
+    if (s.billing_channel !== 'shopify') throw new OutcomeError('conflict', 'Your plan is paid directly, not through Shopify. Use the regular opt-in.');
+    if (s.status !== 'trialing' && s.status !== 'active') throw new OutcomeError('conflict', 'Please clear your unpaid plan first.');
+    const acct = await shopifyAccount(db, deps.vault, actor.workspaceId);
+    if (!acct) throw new OutcomeError('not_configured', 'Reconnect your Shopify store first.');
+    const replaced = (
+      await db.query<{ gid: string }>(
+        `select subscription_gid as gid from shopify_billing_charges where status in ('active', 'frozen') and subscription_gid is not null
+          order by activated_at desc nulls last limit 1`,
+      )
+    ).rows[0]?.gid ?? null;
+    const e = await db.query<{ id: string }>(
+      `insert into outcome_enrolments (workspace_id, plan_id, status, mode, lift_fallback_agreed, terms, terms_version, channel, started_at,
+                                       agreed_by, agreed_at, shopify_status, shopify_capped_minor, shopify_test, shopify_replaced_gid)
+       values ($1, $2, 'pending', $3, $4, $5, $6, 'shopify', $7, $8, $7, 'pending', $9, $10, $11) returning id`,
+      [actor.workspaceId, t.plan_id, mode, mode === 'lift' && input.liftFallbackAgreed, terms, t.version, now, actor.userId,
+       terms.capMinor, deps.test, replaced],
+    );
+    return { id: e.rows[0]!.id, terms, planName: t.name, planCode: t.code, version: t.version, ...acct };
+  });
+
+  let created: { id: string; confirmationUrl: string; usageLineItemId: string };
+  try {
+    created = await deps.api.createOutcomeSubscription(prepared.shop, prepared.token, {
+      name: shopifyOutcomeChargeName(prepared.planName),
+      amount: shopifyAmount(prepared.terms.fixedFeeMinor / 100),
+      cap: shopifyAmount(prepared.terms.capMinor / 100),
+      terms: shopifyUsageTerms(prepared.terms),
+      currency: 'INR',
+      returnUrl: deps.returnUrl(prepared.id),
+      test: deps.test,
+    });
+  } catch (err) {
+    await withWorkspace(pool, ctx(actor), (db) =>
+      db.query(`update outcome_enrolments set status = 'ended', ended_at = $2, shopify_status = 'failed' where id = $1`, [prepared.id, now]),
+    );
+    const why = err instanceof Error && 'providerCode' in err ? String((err as { providerCode?: string }).providerCode ?? '') : '';
+    throw new OutcomeError('provider', `Shopify did not create the charge${why ? ` (${why})` : ''}. Try again.`);
+  }
+  await withWorkspace(pool, ctx(actor), async (db) => {
+    await db.query(
+      `update outcome_enrolments set shopify_subscription_gid = $2, shopify_usage_line_item_gid = $3, shopify_confirmation_url = $4 where id = $1`,
+      [prepared.id, created.id, created.usageLineItemId, created.confirmationUrl],
+    );
+    await audit(db, actor.workspaceId, actor.userId, 'billing.outcome_shopify_requested', 'outcome_enrolments', prepared.id, {
+      plan: prepared.planCode, mode, terms_version: prepared.version, test: deps.test, subscription: created.id,
+    });
+  });
+  return { url: created.confirmationUrl, enrolmentId: prepared.id };
+}
+
+/** An ended Shopify enrolment whose last statement is not charged yet (its usage line must stay). */
+async function shopifyTailOpen(db: Queryable): Promise<boolean> {
+  const r = await db.query(
+    `select 1 from outcome_enrolments e
+      where e.channel = 'shopify' and e.status = 'ended' and e.activated_at is not null
+        and e.shopify_status in ('active', 'frozen') and e.shopify_cancelled_at is null limit 1`,
+  );
+  return (r.rowCount ?? 0) > 0;
+}
+
+/** For shopify-billing: true while an outcome plan (or its last month) still uses Shopify billing. */
+export async function shopifyOutcomeBlocksPlanCharge(db: Queryable): Promise<boolean> {
+  return (await hasActiveOutcomeEnrolment(db)) || (await shopifyTailOpen(db));
+}
+
+export type ShopifyOutcomeState = 'active' | 'pending' | 'ended' | 'none';
+
+/**
+ * Ask Shopify about this workspace's pending outcome approval (on the merchant's return, and
+ * daily). ACTIVE: the enrolment starts now, the plan moves to the outcome subscription and the old
+ * flat Shopify charge is cancelled. DECLINED / EXPIRED (or unapproved for two days): the request
+ * ends and the brand stays on its flat plan. Nothing in the return URL is trusted.
+ */
+export async function confirmShopifyOutcome(
+  pool: Pool,
+  vault: CredentialVault,
+  workspaceId: string,
+  api: ShopifyOutcomeApi,
+  opts: { enrolmentId?: string; now?: Date } = {},
+): Promise<ShopifyOutcomeState> {
+  if (!UUID_RE.test(workspaceId)) return 'none';
+  const now = opts.now ?? new Date();
+  const found = await withWorkspace(pool, sys(workspaceId), async (db) => {
+    const e = (await db.query<EnrolRow>(`${ENROL_SQL} where e.channel = 'shopify' and e.status = 'pending' order by e.created_at desc limit 1`)).rows[0];
+    if (!e) return null;
+    return { e, acct: await shopifyAccount(db, vault, workspaceId) };
+  });
+  if (!found) {
+    if (!opts.enrolmentId || !UUID_RE.test(opts.enrolmentId)) return 'none';
+    const st = await withWorkspace(pool, sys(workspaceId), (db) =>
+      db.query<{ status: string }>(`select status from outcome_enrolments where id = $1`, [opts.enrolmentId]),
+    );
+    const v = st.rows[0]?.status;
+    return v === 'active' ? 'active' : v === 'ended' ? 'ended' : 'none';
+  }
+  const { e, acct } = found;
+  let node: ShopifySubscriptionNode | null = null;
+  if (acct && e.shopify_subscription_gid) {
+    try {
+      node = await api.appSubscription(acct.shop, acct.token, e.shopify_subscription_gid);
+    } catch {
+      return 'pending';
+    }
+  }
+  const status = node ? chargeStatus(node.status) : 'pending';
+  const stale = now.getTime() - e.started_at.getTime() > OUTCOME_SHOPIFY_PENDING_MS;
+  if (status === 'active' && node && acct) {
+    const old = await withWorkspace(pool, sys(workspaceId), (db) => activateShopifyOutcome(db, workspaceId, e, node, now));
+    // Shopify replaces the earlier plan charge on approval; cancel it too in case it did not.
+    for (const gid of old)
+      await api.cancelAppSubscription(acct.shop, acct.token, gid, false).catch(() => undefined);
+    return 'active';
+  }
+  if (status === 'pending' && !stale && acct) return 'pending';
+  const ended = status === 'pending' || status === 'active' ? 'expired' : status;
+  await withWorkspace(pool, sys(workspaceId), async (db) => {
+    await db.query(`update outcome_enrolments set status = 'ended', ended_at = $2, shopify_status = $3 where id = $1 and status = 'pending'`, [e.id, now, ended]);
+    await audit(db, workspaceId, null, 'billing.outcome_shopify_not_approved', 'outcome_enrolments', e.id, { status: ended });
+  });
+  return 'ended';
+}
+
+/** Returns the flat Shopify charges to cancel at Shopify. */
+async function activateShopifyOutcome(db: Queryable, workspaceId: string, e: EnrolRow, node: ShopifySubscriptionNode, now: Date): Promise<string[]> {
+  const r = await db.query(
+    `update outcome_enrolments set status = 'active', shopify_status = 'active', started_at = $2, activated_at = $2, shopify_test = $3,
+            shopify_confirmation_url = null,
+            shopify_usage_line_item_gid = coalesce($4, shopify_usage_line_item_gid)
+      where id = $1 and status = 'pending'`,
+    [e.id, now, node.test, node.usage?.lineItemId ?? null],
+  );
+  if (!r.rowCount) return [];
+  // While enrolled, the outcome fee replaces the flat price (no plan payment links stay open).
+  await db.query(`update payment_transactions set status = 'failed', raw = coalesce(raw, '{}') || '{"closed":"outcome_opt_in"}' where status = 'created'`);
+  const old = await db.query<{ gid: string }>(
+    `select subscription_gid as gid from shopify_billing_charges
+      where status in ('active', 'frozen', 'pending') and subscription_gid is not null and subscription_gid <> $1`,
+    [e.shopify_subscription_gid],
+  );
+  await db.query(
+    `update shopify_billing_charges set status = case when status = 'pending' then 'expired' else 'cancelled' end, ended_at = $1, next_check_at = null
+      where status in ('active', 'frozen', 'pending')`,
+    [now],
+  );
+  await db.query(
+    `update subscriptions set plan_id = $1, interval = 'month', status = 'active', billing_channel = 'shopify', external_subscription_id = $2,
+            current_period_start = $3, current_period_end = $4, scheduled_plan_id = null, scheduled_interval = null,
+            cancel_at_period_end = false, billing_hold = 'none', billing_hold_since = null, reminded_at = null
+      where id = (select id from subscriptions where status in ('trialing', 'active', 'past_due', 'paused') order by created_at desc limit 1)`,
+    [e.plan_id, e.shopify_subscription_gid, now, outcomePaidThrough(now)],
+  );
+  await db.query(
+    `update workspaces set billing_channel = 'shopify', status = case when status in ('trialing', 'past_due') then 'active'::workspace_status else status end
+      where id = $1`,
+    [workspaceId],
+  );
+  const terms = snapTerms(e.terms);
+  await notify(db, workspaceId, 'billing_paid', { label: `${e.plan_name} outcome plan through Shopify`, total_minor: terms.fixedFeeMinor });
+  await audit(db, workspaceId, e.agreed_by, 'billing.outcome_opt_in', 'outcome_enrolments', e.id, {
+    plan: e.plan_code, mode: e.mode, channel: 'shopify', subscription: e.shopify_subscription_gid, replaced: old.rows.map((x) => x.gid),
+  });
+  return old.rows.map((x) => x.gid);
+}
+
+/**
+ * Daily: pending approvals are confirmed (or dropped), and an active Shopify enrolment whose
+ * subscription Shopify cancelled (merchant removed it, store closed) ends today.
+ */
+async function syncShopifyOutcome(pool: Pool, workspaceId: string, shopify: NonNullable<OutcomeBillingDeps['shopify']>, now: Date): Promise<void> {
+  await confirmShopifyOutcome(pool, shopify.vault, workspaceId, shopify.api, { now }).catch(() => undefined);
+  const found = await withWorkspace(pool, sys(workspaceId), async (db) => {
+    const e = (await db.query<EnrolRow>(`${ENROL_SQL} where e.channel = 'shopify' and e.status = 'active' limit 1`)).rows[0];
+    if (!e?.shopify_subscription_gid) return null;
+    return { e, acct: await shopifyAccount(db, shopify.vault, workspaceId) };
+  });
+  if (!found?.acct) return;
+  const node = await shopify.api.appSubscription(found.acct.shop, found.acct.token, found.e.shopify_subscription_gid!).catch(() => undefined);
+  if (!node) return; // unknown or unreachable: change nothing
+  const st = chargeStatus(node.status);
+  await withWorkspace(pool, sys(workspaceId), async (db) => {
+    if (st === 'active' || st === 'frozen') {
+      await db.query(`update outcome_enrolments set shopify_status = $2 where id = $1 and shopify_status is distinct from $2`, [found.e.id, st]);
+      return;
+    }
+    if (st === 'pending') return;
+    await endShopifyEnrolment(db, workspaceId, found.e.id, 'cancelled', now);
+  });
+}
+
+/** Ends a live Shopify enrolment now (Shopify ended the charge, or the app was uninstalled). */
+async function endShopifyEnrolment(db: Queryable, workspaceId: string, id: string, why: 'cancelled' | 'uninstalled', now: Date): Promise<void> {
+  const r = await db.query<{ status: string }>(
+    `update outcome_enrolments x set status = 'ended', ended_at = $2, shopify_status = $3
+       from (select id, status from outcome_enrolments where id = $1 for update) old
+      where x.id = old.id and x.status in ('pending', 'active') returning old.status`,
+    [id, now, why],
+  );
+  if (r.rows[0]?.status !== 'active') return;
+  // As when switching back: the plan's paid-through date ends now and the brand pays directly next.
+  await db.query(
+    `update subscriptions set current_period_end = least(coalesce(current_period_end, $1), $1), cancel_at_period_end = true, billing_channel = 'direct'
+      where status in ('active', 'past_due', 'paused')`,
+    [now],
+  );
+  await db.query(`update workspaces set billing_channel = 'direct' where id = $1`, [workspaceId]);
+  await audit(db, workspaceId, null, 'billing.outcome_shopify_ended', 'outcome_enrolments', id, { reason: why });
+}
+
+/** app/uninstalled: Shopify cancels the app's charges, so the outcome plan ends now. */
+export async function endShopifyOutcomeOnUninstall(db: Queryable, workspaceId: string, now = new Date()): Promise<void> {
+  const rows = await db.query<{ id: string }>(`select id from outcome_enrolments where channel = 'shopify' and status in ('pending', 'active')`);
+  for (const r of rows.rows) await endShopifyEnrolment(db, workspaceId, r.id, 'uninstalled', now);
+  // A last month still to charge can no longer go through Shopify.
+  await db.query(
+    `update outcome_enrolments set shopify_status = 'uninstalled'
+      where channel = 'shopify' and status = 'ended' and shopify_status in ('active', 'frozen') and shopify_cancelled_at is null`,
+  );
+}
+
+/**
+ * After switching back to a flat plan, the Shopify subscription stays until the last month's
+ * statement is charged (Shopify has no way to charge usage on a cancelled subscription); then we
+ * cancel it so the recurring fixed fee stops.
+ */
+async function cancelSettledShopifyOutcome(pool: Pool, workspaceId: string, shopify: NonNullable<OutcomeBillingDeps['shopify']>, now: Date): Promise<void> {
+  const found = await withWorkspace(pool, sys(workspaceId), async (db) => {
+    const rows = (
+      await db.query<{ id: string; gid: string; ended_at: Date }>(
+        `select e.id, e.shopify_subscription_gid as gid, e.ended_at from outcome_enrolments e
+          where e.channel = 'shopify' and e.status = 'ended' and e.activated_at is not null and e.shopify_status in ('active', 'frozen')
+            and e.shopify_cancelled_at is null and e.shopify_subscription_gid is not null
+            and not exists (select 1 from outcome_statements s where s.enrolment_id = e.id and s.status in ('draft', 'final'))`,
+      )
+    ).rows.filter((r) => now >= outcomeFinalAt(istMonth(r.ended_at)));
+    if (!rows.length) return null;
+    return { rows, acct: await shopifyAccount(db, shopify.vault, workspaceId) };
+  });
+  if (!found?.acct) return;
+  for (const r of found.rows) {
+    try {
+      await shopify.api.cancelAppSubscription(found.acct.shop, found.acct.token, r.gid, false);
+    } catch {
+      continue; // try again tomorrow
+    }
+    await withWorkspace(pool, sys(workspaceId), async (db) => {
+      await db.query(`update outcome_enrolments set shopify_status = 'cancelled', shopify_cancelled_at = $2 where id = $1`, [r.id, now]);
+      await audit(db, workspaceId, null, 'billing.outcome_shopify_cancelled', 'outcome_enrolments', r.id, { subscription: r.gid });
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -946,7 +1334,7 @@ async function sub(db: Queryable, lock = false): Promise<SubLite> {
 const STMT_SQL = `select s.id, to_char(s.month, 'YYYY-MM') as month, s.status, p.name as plan_name, s.active_days, s.month_days, s.orders_counted,
          s.counted_minor::text, s.adjustments_minor::text, s.basis, s.basis_note, s.fee_minor::text, s.invoice_id,
          (select round(i.total * 100)::bigint::text from invoices i where i.id = s.invoice_id) as invoice_total,
-         s.credit_applied_minor::text, s.due_at, s.paid_at, e.channel
+         s.credit_applied_minor::text, s.due_at, s.paid_at, e.channel, s.shopify_charged_minor::text, s.charge_note, s.charge_error
     from outcome_statements s join outcome_enrolments e on e.id = s.enrolment_id join plans p on p.id = e.plan_id`;
 
 interface StmtRow {
@@ -968,6 +1356,9 @@ interface StmtRow {
   due_at: Date | null;
   paid_at: Date | null;
   channel: 'direct' | 'shopify';
+  shopify_charged_minor: string | null;
+  charge_note: string | null;
+  charge_error: string | null;
 }
 
 const stmtView = (s: StmtRow): OutcomeStatementSummary => {
@@ -993,6 +1384,9 @@ const stmtView = (s: StmtRow): OutcomeStatementSummary => {
     paidAt: s.paid_at,
     finalAt: outcomeFinalAt(m),
     channel: s.channel,
+    shopifyChargedMinor: s.shopify_charged_minor === null ? null : Number(s.shopify_charged_minor),
+    chargeNote: s.charge_note,
+    chargeError: s.charge_error,
   };
 };
 
@@ -1187,10 +1581,9 @@ export async function optInOutcome(pool: Pool, actor: Actor, input: OptInInput, 
     if (await liveEnrolment(db, true)) throw new OutcomeError('conflict', 'You are already on an outcome plan. Switch back to a flat plan first.');
     const s = await sub(db, true);
     if (s.billing_channel === 'shopify')
-      throw new OutcomeError(
-        'conflict',
-        'Your plan is paid through Shopify. Outcome pricing is billed on a Nudgely GST invoice for now: cancel the Shopify charge first, or ask support to set up a Shopify usage charge.',
-      );
+      throw new OutcomeError('conflict', 'Your plan is paid through Shopify, so outcome pricing is approved on Shopify too. Use "Approve on Shopify".');
+    if (await shopifyTailOpen(db))
+      throw new OutcomeError('conflict', 'Your last outcome month is still being settled through Shopify. You can opt in again once it has been charged.');
     if (s.status !== 'trialing' && s.status !== 'active') throw new OutcomeError('conflict', 'Please clear your unpaid plan first.');
     if (!(await buyer(db))) throw new OutcomeError('profile_required', 'Add your billing details first: they go on the GST invoice.');
 
@@ -1229,8 +1622,8 @@ export async function optInOutcome(pool: Pool, actor: Actor, input: OptInInput, 
     await db.query(`update workspaces set status = 'active' where id = $1 and status in ('trialing', 'past_due')`, [actor.workspaceId]);
     const e = await db.query<{ id: string }>(
       `insert into outcome_enrolments (workspace_id, plan_id, status, mode, lift_fallback_agreed, terms, terms_version, channel, started_at,
-                                       agreed_by, agreed_at, switch_credit_note_id)
-       values ($1, $2, 'active', $3, $4, $5, $6, 'direct', $7, $8, $7, $9) returning id`,
+                                       agreed_by, agreed_at, switch_credit_note_id, activated_at)
+       values ($1, $2, 'active', $3, $4, $5, $6, 'direct', $7, $8, $7, $9, $7) returning id`,
       [actor.workspaceId, t.plan_id, mode, mode === 'lift' && input.liftFallbackAgreed, terms, t.version, now, actor.userId, creditNoteId],
     );
     await audit(db, actor.workspaceId, actor.userId, 'billing.outcome_opt_in', 'outcome_enrolments', e.rows[0]!.id, {
@@ -1250,9 +1643,20 @@ export async function optOutOutcome(pool: Pool, actor: Actor, now = new Date()):
   return withWorkspace(pool, ctx(actor), async (db) => {
     const e = await liveEnrolment(db, true);
     if (!e) throw new OutcomeError('not_found', 'You are not on an outcome plan.');
+    if (e.status === 'pending') {
+      // A Shopify approval not given yet: just drop the request (the flat plan never changed).
+      await db.query(`update outcome_enrolments set status = 'ended', ended_at = $2, ended_by = $3, shopify_status = 'cancelled' where id = $1`, [e.id, now, actor.userId]);
+      await audit(db, actor.workspaceId, actor.userId, 'billing.outcome_shopify_request_cancelled', 'outcome_enrolments', e.id, { plan: e.plan_code });
+      return { planCode: e.plan_code };
+    }
+    // Shopify: the subscription stays until the last month is charged, then the worker cancels it.
     await db.query(`update outcome_enrolments set status = 'ended', ended_at = $2, ended_by = $3 where id = $1`, [e.id, now, actor.userId]);
     const s = await sub(db, true);
-    await db.query(`update subscriptions set current_period_end = $2, reminded_at = null where id = $1`, [s.id, now]);
+    await db.query(
+      `update subscriptions set current_period_end = $2, reminded_at = null, billing_channel = case when $3 then 'direct' else billing_channel end where id = $1`,
+      [s.id, now, e.channel === 'shopify'],
+    );
+    if (e.channel === 'shopify') await db.query(`update workspaces set billing_channel = 'direct' where id = $1`, [actor.workspaceId]);
     await audit(db, actor.workspaceId, actor.userId, 'billing.outcome_opt_out', 'outcome_enrolments', e.id, { plan: e.plan_code });
     return { planCode: e.plan_code };
   });

@@ -2,7 +2,8 @@
 
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
-import { billingNoticeEmail } from '@nudgely/core';
+import { shopifyClient } from '@nudgely/adapters';
+import { billingNoticeEmail, shopifyBillingTestMode, shopifyPricingMode } from '@nudgely/core';
 import {
   BillingError,
   OutcomeError,
@@ -14,10 +15,12 @@ import {
   payOutcomeStatement,
   raiseOutcomeDispute,
   saveOutcomeTerms,
+  startShopifyOutcome,
   type BillingNotice,
 } from '@nudgely/db';
 import { checkoutDeps, platformBilling } from '@/lib/billing';
 import { appPool } from '@/lib/db';
+import { credentialVault } from '@/lib/keys';
 import { mailer } from '@/lib/mailer';
 import { requireRealMembership as requireMembership, verificationBlock } from '@/lib/session';
 import { appBaseUrl } from '@/lib/shopify';
@@ -74,6 +77,49 @@ export async function optInOutcomeAction(
   }
   paths(slug);
   return { ok: true };
+}
+
+/**
+ * Shopify-billed brands (111): ask Shopify for the outcome subscription (fixed fee + capped usage
+ * line) and send the browser to Shopify's approval page. Shopify sends the owner back to
+ * outcome/shopify-return, which checks the charge with Shopify's API before enrolling.
+ */
+export async function startShopifyOutcomeAction(
+  slug: string,
+  _prev: FormState,
+  form: FormData,
+): Promise<FormState> {
+  const blocked = await verificationBlock(slug);
+  if (blocked) return { error: blocked };
+  const actor = await actorFor(slug);
+  let url: string;
+  try {
+    const r = await startShopifyOutcome(
+      appPool(),
+      actor,
+      {
+        planCode: str(form, 'plan'),
+        mode: str(form, 'mode') === 'lift' ? 'lift' : 'attributed',
+        liftFallbackAgreed: form.get('lift_fallback') === 'on',
+        acceptRules: form.get('accept') === 'on',
+      },
+      {
+        api: shopifyClient(),
+        vault: credentialVault(),
+        test: shopifyBillingTestMode(process.env),
+        mode: shopifyPricingMode(process.env),
+        returnUrl: (id) =>
+          `${appBaseUrl()}/w/${slug}/settings/billing/outcome/shopify-return?enrolment=${id}`,
+      },
+    );
+    url = r.url;
+  } catch (err) {
+    const msg = friendly(err);
+    if (msg) return { error: msg };
+    throw err;
+  }
+  paths(slug);
+  redirect(url);
 }
 
 /** Back to a flat plan: ends the outcome plan now, then Billing asks for the flat plan payment. */

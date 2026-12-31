@@ -401,7 +401,7 @@ async function collectConditions(db: Queryable, settings: AlertSettings, watch: 
      union all
      select 'payment_gateway', id, provider, last_error from payment_gateways where status = 'error'
      union all
-     select 'data_export', id, name, last_error from warehouse_exports where status = 'active' and consecutive_failures >= 3`,
+     select 'data_export', id, name, last_error from warehouse_exports where status = 'active' and consecutive_failures >= alert_after_failures`,
   );
   conditions.push(...connectionConditions(broken.rows.map((x) => ({ what: x.what, objectId: x.id, label: x.label, error: x.error }))));
 

@@ -313,6 +313,9 @@ async function eraseContact(db: Queryable, workspaceId: string, contactId: strin
   await n(`update wa_group_messages set body = null, sender_name = null, contact_id = null where contact_id = $1`);
   await n(`update wa_group_participants set phone_e164 = null, user_id = null, username = null, display_name = null, member_key = 'u:erased-' || id::text, contact_id = null where contact_id = $1`);
   await n(`update ai_tasks set status = 'skipped', reason = 'contact erased', finished_at = now() where contact_id = $1 and status in ('pending', 'processing')`);
+  // Ad audiences (migration 112): the suppression above and the contact update below fire triggers
+  // that queue the SHA-256 code of the phone (worked out before it is wiped) for removal from every
+  // live Meta custom audience; the worker removes it within a day and deletes the queue row.
   const identities = await n(`delete from contact_identities where contact_id = $1`);
   await n(
     `update contacts set first_name = null, last_name = null, phone_e164 = null, email = null, city = null, locale = null,

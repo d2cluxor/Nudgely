@@ -3021,8 +3021,8 @@ values
 }$j$::jsonb,
  '[{"key": "churn_rescue", "channel": "whatsapp"}]'::jsonb),
 
-('order_due_reminder', 'Reorder reminder on the predicted date',
- 'On the day a customer’s predicted next order date arrives, reminds them to reorder what they bought last. Skips customers at high churn risk; stops when they order.',
+('order_due_reminder', 'Running low? (predicted)',
+ 'On the day a customer’s own predicted next order date arrives (worked out nightly from how often they buy), reminds them to reorder what they bought last. Different from “Time to reorder”, which uses each product’s usual reorder time: if both are on, a customer gets only the one that triggers first. Skips customers at high churn risk; stops when they order.',
  'lifecycle', 'P2', 'order_due',
  $j${
  "schema_version": "1.0",

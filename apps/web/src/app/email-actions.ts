@@ -21,7 +21,7 @@ import {
 import { checkActionLimit } from '@/lib/action-limits';
 import { appPool } from '@/lib/db';
 import { sandboxChannelEnabled } from '@/lib/flags';
-import { requireMembership, verificationBlock } from '@/lib/session';
+import { requireMembership, requireNoSendDuringViewAs, verificationBlock } from '@/lib/session';
 import type { FormState } from './actions';
 
 async function actorFor(slug: string) {
@@ -211,6 +211,7 @@ export async function sendTestEmailAction(
   _prev: FormState,
   form: FormData,
 ): Promise<FormState> {
+  await requireNoSendDuringViewAs(slug); // starts sending to customers: never from view-as (109)
   const blocked = await verificationBlock(slug);
   if (blocked) return { error: blocked };
   const actor = await actorFor(slug);

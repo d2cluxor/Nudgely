@@ -1121,8 +1121,8 @@ async function finalize(pool: Pool, deps: VoiceDeps, workspaceId: string, settin
         if (w.rows[0]) {
           await db.query(
             `insert into wallet_ledger (workspace_id, wallet_id, entry_type, amount, idempotency_key, description)
-             values ($1, $2, 'adjustment', $3, $4, $5) on conflict (workspace_id, idempotency_key) do nothing`,
-            [workspaceId, w.rows[0].id, (-charge).toFixed(4), `voice:${s.id}`, `AI voice call, ${Math.ceil(billed / 6) / 10} min`],
+             values ($1, $2, 'voice_minutes', $3, $4, $5) on conflict (workspace_id, idempotency_key) do nothing`,
+            [workspaceId, w.rows[0].id, (-charge).toFixed(4), `voice:${s.id}`, `AI voice agent call, ${Math.ceil(billed / 6) / 10} min`],
           );
           await db.query(
             `update wallets set balance_cached = (select coalesce(sum(amount), 0) from wallet_ledger where wallet_id = $1), balance_cached_at = now() where id = $1`,

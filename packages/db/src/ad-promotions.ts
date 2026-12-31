@@ -1,7 +1,12 @@
 import { createHash } from 'node:crypto';
 import {
   AD_ATTRIBUTION_DAYS,
+  AD_AUDIENCE_REMOVAL_GIVE_UP_DAYS,
+  AD_AUDIENCE_REMOVE_BATCH,
   AD_LIMITS,
+  AD_VIDEO_LIMITS,
+  adVideoProblem,
+  audienceRemovalRetryMinutes,
   DEFAULT_ADS_DAILY_CAP_INR,
   adCopyFromTemplate,
   assertCan,
@@ -450,6 +455,20 @@ export async function promotionSource(pool: Pool, actor: Actor, campaignId: stri
   });
 }
 
+/** MP4 videos the brand has uploaded (for a video ad). */
+export async function adVideoChoices(pool: Pool, actor: Actor): Promise<Array<{ id: string; filename: string | null; sizeBytes: number | null; createdAt: Date }>> {
+  assertCan(actor.role, 'campaigns.read');
+  return withWorkspace(pool, userCtx(actor), async (db) =>
+    (
+      await db.query<{ id: string; filename: string | null; size_bytes: number | null; created_at: Date }>(
+        `select id, filename, size_bytes, created_at from media_files
+          where direction = 'out' and kind = 'video' and status = 'stored' and coalesce(mime, 'video/mp4') = 'video/mp4'
+          order by created_at desc limit 50`,
+      )
+    ).rows.map((r) => ({ id: r.id, filename: r.filename, sizeBytes: r.size_bytes, createdAt: r.created_at })),
+  );
+}
+
 /** Images the brand has uploaded (for the ad picture). */
 export async function adImageChoices(pool: Pool, actor: Actor): Promise<Array<{ id: string; filename: string | null; createdAt: Date }>> {
   assertCan(actor.role, 'campaigns.read');
@@ -508,6 +527,8 @@ interface PromotionRow {
   headline: string | null;
   welcome_text: string;
   media_file_id: string | null;
+  video_file_id: string | null;
+  meta_video_id: string | null;
   channel_account_id: string;
   daily_budget_inr: number;
   start_at: Date;
@@ -563,7 +584,7 @@ export interface AdPromotion {
   approvedAt: Date | null;
   approvedMaxInr: number | null;
   rejectedNote: string | null;
-  meta: { campaignId: string | null; adSetId: string | null; creativeId: string | null; adId: string | null; audienceId: string | null };
+  meta: { campaignId: string | null; adSetId: string | null; creativeId: string | null; adId: string | null; audienceId: string | null; videoId: string | null };
   audienceUploaded: number | null;
   audienceDeletedAt: Date | null;
   lastError: string | null;
@@ -587,6 +608,7 @@ const toInput = (r: PromotionRow): PromotionInput => ({
   targeting: parseTargeting(r.targeting),
   useCustomAudience: r.use_custom_audience,
   launchAs: r.launch_as,
+  videoFileId: r.video_file_id ?? null,
 });
 
 const toPromotion = (r: PromotionRow): AdPromotion => ({
@@ -608,7 +630,7 @@ const toPromotion = (r: PromotionRow): AdPromotion => ({
   approvedAt: r.approved_at,
   approvedMaxInr: r.approved_max_inr,
   rejectedNote: r.rejected_note,
-  meta: { campaignId: r.meta_campaign_id, adSetId: r.meta_adset_id, creativeId: r.meta_creative_id, adId: r.meta_ad_id, audienceId: r.meta_audience_id },
+  meta: { campaignId: r.meta_campaign_id, adSetId: r.meta_adset_id, creativeId: r.meta_creative_id, adId: r.meta_ad_id, audienceId: r.meta_audience_id, videoId: r.meta_video_id ?? null },
   audienceUploaded: r.audience_uploaded,
   audienceDeletedAt: r.audience_deleted_at,
   lastError: r.last_error,
@@ -647,6 +669,18 @@ async function dbProblems(db: Queryable, p: PromotionInput, provider: AdAccountP
       if (!m.rowCount) out.push('The chosen image is not available. Choose another.');
     }
   }
+  if (p.videoFileId) {
+    if (!isUuid(p.videoFileId)) out.push('Choose a video for the ad.');
+    else {
+      const v = await db.query<{ bytes: Buffer | null }>(`select bytes from media_files where id = $1 and kind = 'video' and status = 'stored'`, [p.videoFileId]);
+      const bytes = v.rows[0]?.bytes;
+      if (!bytes) out.push('The chosen video is not available. Choose another.');
+      else {
+        const problem = adVideoProblem(bytes, p.placement);
+        if (problem) out.push(problem);
+      }
+    }
+  }
   return out;
 }
 
@@ -664,6 +698,7 @@ function normaliseInput(p: PromotionInput): PromotionInput {
     headline: p.headline?.trim() || null,
     welcomeText: p.welcomeText.trim(),
     targeting: parseTargeting(p.targeting),
+    videoFileId: p.videoFileId || null,
   };
 }
 
@@ -690,14 +725,14 @@ export async function createPromotion(pool: Pool, actor: Actor, input: Promotion
     const r = await db.query<{ id: string }>(
       `insert into ad_promotions (workspace_id, ad_account_id, source_campaign_id, source_variant, source_stats, placement, name, primary_text, headline,
                                   welcome_text, media_file_id, channel_account_id, daily_budget_inr, start_at, end_at, targeting, use_custom_audience,
-                                  launch_as, created_by)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) returning id`,
+                                  launch_as, created_by, video_file_id)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20) returning id`,
       [actor.workspaceId, acc.id, input.sourceCampaignId, variant, stats, p.placement, p.name, p.primaryText, p.headline, p.welcomeText, p.mediaFileId,
-       p.channelAccountId, p.dailyBudgetInr, p.startAt, p.endAt, JSON.stringify(p.targeting), p.useCustomAudience, p.launchAs, actor.userId],
+       p.channelAccountId, p.dailyBudgetInr, p.startAt, p.endAt, JSON.stringify(p.targeting), p.useCustomAudience, p.launchAs, actor.userId, p.videoFileId],
     );
     const id = r.rows[0]!.id;
     await audit(db, actor, actor.workspaceId, 'ad_promotion.created', 'ad_promotions', id, {
-      name: p.name, placement: p.placement, source_campaign_id: input.sourceCampaignId, daily_budget_inr: p.dailyBudgetInr,
+      name: p.name, placement: p.placement, source_campaign_id: input.sourceCampaignId, daily_budget_inr: p.dailyBudgetInr, video: !!p.videoFileId,
     });
     return id;
   });
@@ -720,10 +755,10 @@ export async function updatePromotion(pool: Pool, actor: Actor, id: string, inpu
       `update ad_promotions set placement = $2, name = $3, primary_text = $4, headline = $5, welcome_text = $6, media_file_id = $7, channel_account_id = $8,
               daily_budget_inr = $9, start_at = $10, end_at = $11, targeting = $12, use_custom_audience = $13, launch_as = $14,
               status = 'draft', requested_by = null, requested_at = null, estimate_lower = null, estimate_upper = null, estimated_at = null,
-              meta_image_hash = null, last_error = null
+              meta_image_hash = null, last_error = null, video_file_id = $15, meta_video_id = null
         where id = $1`,
       [id, p.placement, p.name, p.primaryText, p.headline, p.welcomeText, p.mediaFileId, p.channelAccountId, p.dailyBudgetInr, p.startAt, p.endAt,
-       JSON.stringify(p.targeting), p.useCustomAudience, p.launchAs],
+       JSON.stringify(p.targeting), p.useCustomAudience, p.launchAs, p.videoFileId],
     );
     await audit(db, actor, actor.workspaceId, cur.status === 'pending_approval' ? 'ad_promotion.approval_withdrawn' : 'ad_promotion.updated', 'ad_promotions', id, {
       name: p.name, daily_budget_inr: p.dailyBudgetInr, reason: 'edited',
@@ -867,7 +902,7 @@ export async function approveAndLaunchPromotion(
   actor: Actor,
   resolve: AdsResolver,
   id: string,
-  opts: { confirmInr: number | null },
+  opts: { confirmInr: number | null; videoWaitMs?: number },
 ): Promise<LaunchResult> {
   assertCan(actor.role, 'campaigns.send');
   if (!canLaunchAdSpend(actor.role)) throw new AdPromotionError('forbidden', 'Only an owner or admin can approve ad spend.');
@@ -908,7 +943,7 @@ export async function approveAndLaunchPromotion(
       );
     return { acc, row: { ...cur, start_at: p.startAt } };
   });
-  return runLaunch(pool, vault, actor.workspaceId, actor, resolve(prep.acc.provider), prep.acc, prep.row);
+  return runLaunch(pool, vault, actor.workspaceId, actor, resolve(prep.acc.provider), prep.acc, prep.row, opts.videoWaitMs);
 }
 
 async function runLaunch(
@@ -919,6 +954,7 @@ async function runLaunch(
   ads: AdsProvider,
   acc: AccountRow,
   row: PromotionRow,
+  videoWaitMs: number = AD_VIDEO_LIMITS.processingWaitMs,
 ): Promise<LaunchResult> {
   const id = row.id;
   const save = (col: string, value: unknown) =>
@@ -961,6 +997,36 @@ async function runLaunch(
       await save('meta_image_hash', imageHash);
     }
 
+    // 2b. Video (the image above is its cover picture). Upload once, then wait until Meta has
+    // processed it; a launch that times out keeps the video id and carries on when approved again.
+    let videoId = row.video_file_id ? row.meta_video_id : null;
+    if (row.video_file_id && !row.meta_creative_id) {
+      if (!videoId) {
+        const v = (
+          await withWorkspace(pool, sys(workspaceId), (db) =>
+            db.query<{ bytes: Buffer | null; filename: string | null }>(`select bytes, filename from media_files where id = $1 and kind = 'video' and status = 'stored'`, [row.video_file_id]),
+          )
+        ).rows[0];
+        if (!v?.bytes) throw new AdPromotionError('invalid', 'The ad video is not available any more. Choose another and approve again.');
+        const problem = adVideoProblem(v.bytes, row.placement);
+        if (problem) throw new AdPromotionError('invalid', problem);
+        videoId = await ads.uploadVideo(ctx, v.bytes, v.filename ?? 'ad.mp4');
+        await save('meta_video_id', videoId);
+      }
+      const deadline = Date.now() + Math.max(0, videoWaitMs);
+      const step = Math.min(5_000, Math.max(50, Math.floor(videoWaitMs / 10)));
+      for (;;) {
+        const st = await ads.videoStatus(ctx, videoId);
+        if (st === 'ready') break;
+        if (st === 'error') {
+          await save('meta_video_id', null);
+          throw new AdPromotionError('meta', 'Meta could not process the video. Check it plays, or choose another, and approve again.');
+        }
+        if (Date.now() >= deadline) throw new AdPromotionError('meta', 'Meta is still processing the video. Approve again in a few minutes to finish.');
+        await new Promise((r) => setTimeout(r, step));
+      }
+    }
+
     const input: MetaLaunchInput = {
       name: row.name,
       placement: row.placement,
@@ -975,6 +1041,7 @@ async function runLaunch(
       whatsappE164: phone,
       audienceId: audienceId ?? null,
       imageHash,
+      videoId,
       phoneNumberId,
     };
     // 3-6. Campaign, ad set, creative and ad, all paused.
@@ -1000,7 +1067,7 @@ async function runLaunch(
         `update ad_promotions set status = $2, meta_status = $3, launched_at = coalesce(launched_at, now()), last_error = null where id = $1`,
         [id, status, active ? 'PENDING_REVIEW' : 'PAUSED'],
       );
-      await audit(db, actor, workspaceId, 'ad_promotion.launched', 'ad_promotions', id, { name: row.name, status, meta_ad_id: adId, meta_campaign_id: campaignId });
+      await audit(db, actor, workspaceId, 'ad_promotion.launched', 'ad_promotions', id, { name: row.name, status, meta_ad_id: adId, meta_campaign_id: campaignId, video: !!videoId });
     });
     return { status, error: null };
   } catch (err) {
@@ -1263,3 +1330,135 @@ export async function listPromotions(pool: Pool, actor: Actor): Promise<Promotio
   });
 }
 
+
+// ---------------------------------------------------------------------------
+// Audience removals (migration 112, worker task `ad-audience-removals`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Brands with people waiting to be removed from their custom audiences. Rows are queued by
+ * database triggers when a contact loses WhatsApp marketing consent, is suppressed, erased,
+ * deleted or changes number; each holds only the SHA-256 code Meta matches on.
+ */
+export async function audienceRemovalsDue(pool: Pool, limit = 200): Promise<string[]> {
+  return withRole(pool, 'app_user', async (db) =>
+    (await db.query<{ workspace_id: string }>(`select * from app.ad_audience_removals_due($1)`, [limit])).rows.map((r) => r.workspace_id),
+  );
+}
+
+export interface AudienceRemovalResult {
+  /** People removed from every live audience (their queue rows are deleted). */
+  removed: number;
+  audiences: number;
+  /** People kept for a retry because a removal failed. */
+  failed: number;
+  /** Rows given up on after AD_AUDIENCE_REMOVAL_GIVE_UP_DAYS. */
+  dropped: number;
+}
+
+/**
+ * Remove queued people from every live custom audience of one brand: DELETE /{audience}/users
+ * with their hashed phones, in batches. Rows are deleted only after every audience accepted the
+ * removal; otherwise they are retried (1, 2, 4 … hours). With no live audience the rows are simply
+ * deleted. While an audience is still being uploaded (a launch in progress), rows are kept one more
+ * hour so they reach that audience too.
+ */
+export async function processAudienceRemovals(
+  pool: Pool,
+  vault: CredentialVault,
+  workspaceId: string,
+  resolve: AdsResolver,
+  now = new Date(),
+): Promise<AudienceRemovalResult> {
+  const result: AudienceRemovalResult = { removed: 0, audiences: 0, failed: 0, dropped: 0 };
+  const got = await withWorkspace(pool, sys(workspaceId), async (db) => {
+    const dropped = await db.query(`delete from ad_audience_removals where created_at < $1::timestamptz - make_interval(days => $2)`, [
+      now,
+      AD_AUDIENCE_REMOVAL_GIVE_UP_DAYS,
+    ]);
+    result.dropped = dropped.rowCount ?? 0;
+    if (result.dropped)
+      await db.query(
+        `insert into audit_logs (workspace_id, actor_type, action, target_type, after) values ($1, 'system', 'ad_audience.removal_dropped', 'ad_audience_removals', $2)`,
+        [workspaceId, { count: result.dropped, days: AD_AUDIENCE_REMOVAL_GIVE_UP_DAYS }],
+      );
+    const rows = (
+      await db.query<{ id: string; phone_hash: string; attempts: number }>(
+        `select id, phone_hash, attempts from ad_audience_removals where next_attempt_at <= $1 order by created_at limit 50000`,
+        [now],
+      )
+    ).rows;
+    if (!rows.length) return null;
+    const auds = (
+      await db.query<{ promotion_id: string; meta_audience_id: string; ad_account_id: string }>(
+        `select id as promotion_id, meta_audience_id, ad_account_id from ad_promotions where meta_audience_id is not null and audience_deleted_at is null`,
+      )
+    ).rows;
+    const uploading = (await db.query(`select 1 from ad_promotions where status = 'launching' and use_custom_audience and meta_audience_id is null limit 1`)).rowCount! > 0;
+    if (!auds.length) {
+      if (!uploading) await db.query(`delete from ad_audience_removals where id = any($1::uuid[])`, [rows.map((r) => r.id)]);
+      else await db.query(`update ad_audience_removals set next_attempt_at = $2::timestamptz + interval '1 hour' where id = any($1::uuid[])`, [rows.map((r) => r.id), now]);
+      return null;
+    }
+    const accounts = new Map<string, { provider: AdAccountProvider; ctx: AdsContext | null; error: string | null }>();
+    for (const a of new Set(auds.map((x) => x.ad_account_id))) {
+      const acc = (await db.query<AccountRow>(`select a.*, null::text as connected_by_email from ad_accounts a where a.id = $1`, [a])).rows[0];
+      if (!acc) continue;
+      try {
+        accounts.set(a, { provider: acc.provider, ctx: await adsContext(db, vault, workspaceId, acc, `audience-remove-${a}`), error: null });
+      } catch (err) {
+        accounts.set(a, { provider: acc.provider, ctx: null, error: (err as Error).message.slice(0, 300) });
+      }
+    }
+    return { rows, auds, accounts, uploading };
+  });
+  if (!got) return result;
+
+  const hashes = [...new Set(got.rows.map((r) => r.phone_hash))];
+  let error: string | null = null;
+  for (const a of got.auds) {
+    const acc = got.accounts.get(a.ad_account_id);
+    if (!acc?.ctx) {
+      error = acc?.error ?? 'The ad account connection was removed. Reconnect it in Settings → Ads.';
+      continue;
+    }
+    const ads = resolve(acc.provider);
+    try {
+      for (let i = 0; i < hashes.length; i += AD_AUDIENCE_REMOVE_BATCH)
+        await ads.removeAudienceUsers(acc.ctx, a.meta_audience_id, hashes.slice(i, i + AD_AUDIENCE_REMOVE_BATCH));
+      result.audiences++;
+    } catch (err) {
+      error = adsMetaMessage(err, 'remove people from the audience').slice(0, 300);
+    }
+  }
+
+  await withWorkspace(pool, sys(workspaceId), async (db) => {
+    const ids = got.rows.map((r) => r.id);
+    if (error) {
+      result.failed = ids.length;
+      for (const r of got.rows)
+        await db.query(`update ad_audience_removals set attempts = attempts + 1, last_error = $2, next_attempt_at = $3 where id = $1`, [
+          r.id,
+          error,
+          new Date(now.getTime() + audienceRemovalRetryMinutes(r.attempts + 1) * 60_000),
+        ]);
+    } else {
+      result.removed = ids.length;
+      if (got.uploading)
+        await db.query(`update ad_audience_removals set next_attempt_at = $2::timestamptz + interval '1 hour' where id = any($1::uuid[])`, [ids, now]);
+      else await db.query(`delete from ad_audience_removals where id = any($1::uuid[])`, [ids]);
+    }
+    // Counts only: never a phone or its code.
+    await db.query(
+      `insert into audit_logs (workspace_id, actor_type, action, target_type, after) values ($1, 'system', $2, 'ad_audience_removals', $3)`,
+      [workspaceId, error ? 'ad_audience.removal_failed' : 'ad_audience.people_removed', { count: ids.length, audiences: got.auds.length, ...(error ? { error } : {}) }],
+    );
+  });
+  return result;
+}
+
+/** People waiting to be removed from the brand's audiences (shown on the ads pages). */
+export async function pendingAudienceRemovals(pool: Pool, actor: Actor): Promise<number> {
+  assertCan(actor.role, 'campaigns.read');
+  return withWorkspace(pool, userCtx(actor), async (db) => (await db.query<{ n: number }>(`select count(*)::int as n from ad_audience_removals`)).rows[0]!.n);
+}

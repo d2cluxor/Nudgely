@@ -4,6 +4,7 @@ import { DEFAULT_CALLING_SETTINGS, DEFAULT_VOICE_AGENT_SETTINGS, WEEK_DAYS, type
 import type { VoiceBrain, VoicePipeline, WhatsAppProvider } from '@nudgely/core/ports';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  billingOverview,
   CredentialVault,
   IdentityHasher,
   VoiceAgentError,
@@ -216,8 +217,22 @@ describe.skipIf(!url)('AI voice agent against Postgres', () => {
     expect(Number(done.charge_inr)).toBeGreaterThan(0);
     expect(done.summary).toMatch(/the customer confirmed order #V/);
     expect((await q<{ ai_outcome: string }>(`select ai_outcome from calls where id = $1`, [callId]))[0]!.ai_outcome).toBe('confirmed');
-    const ledger = await q<{ amount: string }>(`select amount::text from wallet_ledger where workspace_id = $1 and idempotency_key = $2`, [ws.workspaceId, `voice:${sessionId}`]);
+    const ledger = await q<{ amount: string; entry_type: string; description: string }>(
+      `select amount::text, entry_type, description from wallet_ledger where workspace_id = $1 and idempotency_key = $2`,
+      [ws.workspaceId, `voice:${sessionId}`],
+    );
     expect(Number(ledger[0]!.amount)).toBe(-Number(done.charge_inr));
+    // Its own wallet entry type (111), not a generic adjustment.
+    expect(ledger[0]!.entry_type).toBe('voice_minutes');
+    expect(ledger[0]!.description).toMatch(/AI voice agent call, [\d.]+ min/);
+    // Wallet statement and this month's spend name it plainly, with its GST (paid on top-ups).
+    const bill = await billingOverview(pool, as());
+    expect(bill.wallet.entries.find((x) => x.type === 'voice_minutes')!.label).toMatch(/^AI voice agent minutes · [\d.]+ min$/);
+    const chargeMinor = Math.round(Number(done.charge_inr) * 100);
+    expect(bill.spend.voice).toMatchObject({ calls: 1, amountMinor: chargeMinor, gstMinor: Math.round(chargeMinor * 0.18) });
+    expect(bill.spend.voice.minutes).toBeGreaterThanOrEqual(1);
+    // Not a Nudgely invoice line (its GST was invoiced on the top-up), so never counted twice.
+    expect(bill.spend.nudgelyTaxableMinor).toBe(0);
     // Running again never charges twice.
     await runVoiceAgent(pool, deps(), ws.workspaceId);
     expect(await q(`select 1 from wallet_ledger where idempotency_key = $1`, [`voice:${sessionId}`])).toHaveLength(1);

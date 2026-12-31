@@ -378,3 +378,17 @@ describe('billing notice emails', () => {
     expect(m.text).toMatch(/Order updates keep going/);
   });
 });
+
+describe('wallet statement labels', () => {
+  it('names AI voice agent minutes and keeps other descriptions', async () => {
+    const { walletEntryLabel, WALLET_ENTRY_LABELS } = await import('./index');
+    expect(WALLET_ENTRY_LABELS.voice_minutes).toBe('AI voice agent minutes');
+    expect(walletEntryLabel('voice_minutes', 'AI voice call, 2.5 min')).toBe(
+      'AI voice agent minutes · 2.5 min',
+    );
+    expect(walletEntryLabel('voice_minutes', null)).toBe('AI voice agent minutes');
+    expect(walletEntryLabel('topup', 'Wallet top-up ₹1,000')).toBe('Wallet top-up ₹1,000');
+    expect(walletEntryLabel('message_debit', null)).toBe('Message charges');
+    expect(walletEntryLabel('mystery', 'x')).toBe('x');
+  });
+});

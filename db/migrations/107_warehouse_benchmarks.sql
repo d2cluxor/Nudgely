@@ -12,9 +12,11 @@
 --   * app.warehouse_exports_due    the worker's list of exports due (SECURITY DEFINER, app_definer).
 --   * updated_at on campaign_runs, journey_enrollments and conversation_labels (they had no change
 --     column), and (workspace_id, <change column>, id) indexes for the incremental reads.
---     NOTE for large production tables: messages and message_events are partitioned; build those
---     two indexes per partition with CREATE INDEX CONCURRENTLY before running this migration if
---     the tables are big (the statements below are then no-ops).
+--     NOTE for large production tables: run db/ops/concurrent-indexes.sql first (see
+--     db/ops/README-indexes.md). It builds these indexes without blocking writes (per partition
+--     for messages and message_events); the statements below then find them and skip them. If a
+--     concurrent build was left unfinished (an INVALID index), this migration stops and says so
+--     rather than carrying on with a broken index.
 --
 -- Benchmarks
 --   * benchmark_settings           the brand's category and whether it contributes (default yes).
@@ -40,6 +42,23 @@ create or replace trigger journey_enrollments_updated_at before update on journe
   for each row execute function app.set_updated_at();
 create or replace trigger conversation_labels_updated_at before update on conversation_labels
   for each row execute function app.set_updated_at();
+
+-- Built ahead by db/ops/concurrent-indexes.sql on big databases: refuse an unfinished one.
+do $$
+declare bad text;
+begin
+  select string_agg(ic.relname, ', ' order by ic.relname) into bad
+    from pg_class ic join pg_index i on i.indexrelid = ic.oid
+   where ic.relnamespace = 'public'::regnamespace and not i.indisvalid
+     and ic.relname in ('contacts_ws_updated_idx', 'contacts_ws_erased_idx', 'consents_ws_updated_idx',
+       'consent_events_ws_created_idx', 'messages_ws_updated_idx', 'message_events_ws_created_idx',
+       'campaign_runs_ws_updated_idx', 'journeys_ws_updated_idx',
+       'journey_enrollments_ws_updated_idx', 'orders_ws_updated_idx', 'conversions_ws_computed_idx',
+       'link_clicks_ws_occurred_idx', 'conversation_labels_ws_updated_idx');
+  if bad is not null then
+    raise exception 'Unfinished index build: %. Run db/ops/concurrent-indexes.sql again to finish it (db/ops/README-indexes.md), then apply the migrations.', bad;
+  end if;
+end $$;
 
 create index if not exists contacts_ws_updated_idx on contacts (workspace_id, updated_at, id);
 create index if not exists contacts_ws_erased_idx on contacts (workspace_id, pseudonymised_at, id) where pseudonymised_at is not null;
