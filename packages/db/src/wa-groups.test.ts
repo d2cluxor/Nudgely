@@ -20,6 +20,8 @@ import {
   listWaGroups,
   postToWaGroup,
   processWhatsAppEvents,
+  billingOverview,
+  groupMarketingForContactSql,
   removeWaGroupMember,
   resetWaGroupInvite,
   runWaGroupOps,
@@ -245,6 +247,72 @@ describe.skipIf(!url)('WhatsApp groups against Postgres', () => {
     expect(msg.purpose).toBe('marketing');
     expect(msg.rendered.components[0]!.parameters.map((p) => p.text)).toEqual(['Kiran', expect.stringMatching(/^https:\/\/chat\.whatsapp\.com\//)]);
     await expect(inviteToWaGroup(pool, as('support'), groupId, { templateId: tid, contactIds: [yes] })).rejects.toThrow();
+  });
+
+  it('group posts count toward the bill and limits: estimate, standing, caps, charge from deliveries, spend', async () => {
+    const draft = emptyDraft('vip_drop', 'marketing', 'en');
+    draft.body = 'The new drop is live for members. Shop before it sells out!';
+    const { id: tid } = await createTemplate(pool, as(), { name: 'vip_drop', category: 'marketing', language: 'en' });
+    await saveTemplate(pool, as(), tid, draft);
+    await submitTemplate(pool, as(), tid, accountId, async () => ({ externalTemplateId: `x_${tid}`, status: 'APPROVED' }));
+
+    // The form shows what a post costs: members × the marketing rate.
+    const d = (await getWaGroup(pool, as(), groupId))!;
+    const members = d.postCost.members;
+    expect(members).toBeGreaterThan(0);
+    const est = d.postCost.estimates.group_marketing;
+    expect(est.totalMinor).toBe(Math.round(0.8631 * members * 100));
+    expect(est.line).toBe(`About ₹${(est.totalMinor / 100).toFixed(2)} to send to ${members} member${members === 1 ? '' : 's'}`);
+
+    // Marketing is paused while the plan is unpaid; same rule as campaigns.
+    await pool.query(`update subscriptions set billing_hold = 'marketing' where workspace_id = $1`, [ws.workspaceId]);
+    await expect(postToWaGroup(pool, as(), groupId, { type: 'template', templateId: tid })).rejects.toThrow(/Marketing is paused/);
+    await pool.query(`update subscriptions set billing_hold = 'none' where workspace_id = $1`, [ws.workspaceId]);
+
+    // One marketing post a day per customer: the second is refused.
+    await pool.query(`update messaging_policies set freq_caps = '{"marketing":{"whatsapp":{"max":1,"per":"P1D"}}}' where workspace_id = $1`, [ws.workspaceId]);
+    const post = await postToWaGroup(pool, as(), groupId, { type: 'template', templateId: tid });
+    expect(post).toMatchObject({ members, estimateMinor: est.totalMinor });
+    await expect(postToWaGroup(pool, as(), groupId, { type: 'template', templateId: tid })).rejects.toThrow(/already got 1 marketing post today/);
+    expect((await q(`select 1 from message_charges where message_id = $1 and source = 'estimate' and pricing_category = 'group_marketing'`, [post.messageId]))).toHaveLength(1);
+
+    // Sent: charged for the members it reached, recorded as a message charge (not a wallet debit).
+    await runWaGroupOps(pool, ws.workspaceId, deps);
+    const row = (await q<{ charge_minor: string; provider_message_id: string; delivered_count: number }>(`select charge_minor::text, provider_message_id, delivered_count from wa_group_messages where id = $1`, [post.messageId]))[0]!;
+    expect(Number(row.charge_minor)).toBe(Math.round(0.8631 * row.delivered_count * 100));
+    const charge = (await q<{ amount: string; billing_mode: string }>(`select amount::text, billing_mode from message_charges where message_id = $1 and source = 'provider_reported'`, [post.messageId]))[0]!;
+    expect(charge.billing_mode).toBe('merchant_direct_meta');
+    expect(Math.round(Number(charge.amount) * 100)).toBe(Number(row.charge_minor));
+    expect(await q(`select 1 from wallet_ledger where workspace_id = $1`, [ws.workspaceId])).toHaveLength(0);
+
+    // Meta's pricing object on the delivered webhook is kept; free (customer service) zeroes the charge.
+    const payload = (pricing: object) => ({
+      object: 'whatsapp_business_account',
+      entry: [{ id: 'x', changes: [{ field: 'messages', value: { metadata: { phone_number_id: 'sandbox' }, statuses: [{ id: row.provider_message_id, status: 'delivered', recipient_type: 'group', recipient_id: 'g', timestamp: String(Math.floor(Date.now() / 1000)), pricing }] } }] }],
+    });
+    for (const s of routeMetaWebhook(payload({ billable: true, pricing_model: 'PMP', type: 'regular', category: 'group_marketing' })))
+      await pool.query(
+        `insert into inbound_events (workspace_id, provider, external_account_id, topic, dedupe_key, signature_valid, headers, payload)
+         values ($1, 'meta_whatsapp', $2, $3, $4, true, '{}', $5)`,
+        [ws.workspaceId, s.externalAccountId, s.topic, `${run}:bill:${s.dedupeKey}`, JSON.stringify(s.slice)],
+      );
+    await processWhatsAppEvents(pool, ws.workspaceId);
+    expect((await q(`select billable, pricing_type from wa_group_messages where id = $1`, [post.messageId]))[0]).toEqual({ billable: true, pricing_type: 'regular' });
+
+    // This month's spend includes it, and its deliveries count as monthly messages.
+    const bill = await billingOverview(pool, as());
+    // Two posts this month: the free-form one earlier (free within the service tier) and this one.
+    expect(bill.spend.groups).toMatchObject({ posts: 2, amountMinor: Number(row.charge_minor) });
+    expect(bill.spend.groups.deliveries).toBeGreaterThanOrEqual(row.delivered_count);
+    expect(bill.spend.metaEstimateMinor).toBeGreaterThanOrEqual(Number(row.charge_minor));
+    expect(bill.usage.mmh).toBeGreaterThanOrEqual(row.delivered_count);
+
+    // The post counts toward a member's own 1:1 marketing cap.
+    const member = (await q<{ id: string; phone_e164: string }>(`select id, phone_e164 from wa_group_participants where group_id = $1 and status = 'member' and phone_e164 is not null limit 1`, [groupId]))[0]!;
+    const cid = (await upsertContact(pool, hasher, as(), { firstName: 'Member', phone: member.phone_e164, source: 'manual' })).contactId!;
+    await pool.query(`update wa_group_participants set contact_id = $2 where id = $1`, [member.id, cid]);
+    expect((await q(groupMarketingForContactSql('$1'), [cid])).length).toBe(1);
+    await pool.query(`update messaging_policies set freq_caps = '{"marketing":{"whatsapp":{"max":2,"per":"P1D"}}}' where workspace_id = $1`, [ws.workspaceId]);
   });
 
   it('deleting the group ends it', async () => {

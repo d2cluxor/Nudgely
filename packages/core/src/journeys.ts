@@ -209,6 +209,18 @@ export const isReorderSlotTrigger = (trigger: string | null | undefined): boolea
   !!trigger && REORDER_SLOT_TRIGGERS.includes(trigger);
 
 /**
+ * An enrollment the shared reorder slot skipped never started the journey: it is left out of
+ * "Started" and every rate built on it, and shown as its own count instead.
+ */
+export const isReorderSlotSkip = (exitReason: string | null | undefined): boolean =>
+  exitReason === REORDER_SLOT_SKIP;
+export const REORDER_SLOT_SKIP_LABEL = 'Skipped (other reorder journey)';
+
+/** Share of started enrollments, 0–1 (null with none started); skipped ones are never in `started`. */
+export const journeyRate = (part: number, started: number): number | null =>
+  started > 0 ? Math.min(1, Math.max(0, part / started)) : null;
+
+/**
  * The shared window in days: the larger of the two journeys' own windows
  * (`reentry.shared_slot_days`, 1–180), each defaulting to 21 days.
  */

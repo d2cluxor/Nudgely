@@ -212,7 +212,7 @@ All planned code is built. Before launch:
   `docs/DEPLOY.md` and the README sections for each phase.
 - **Before go-live:** load test on the real server (`docs/LOAD-TEST.md`), an outside penetration
   test, legal review of the privacy policy, terms and DPA.
-- **Open decisions:** strict MM API for brands without its terms; order updates after a trial
+- **Decisions (settled in Phase J, see DECISIONS.md):** strict MM API for brands without its terms; order updates after a trial
   ends; approver override for a low campaign score; order-derived consent and ad-sales sharing
   stay off by default.
 - **Later ideas:** Status and click-to-WhatsApp ads from a winning message, a voice AI agent,
@@ -236,3 +236,13 @@ All planned code is built. Before launch:
 | I2  | One shared reorder slot for "Running low? (predicted)" and "Time to reorder"; retry label for held-out contacts                                                                | 110       | ✅     |
 | I3  | Outcome pricing for Shopify-billed brands (usage charges, capped); `voice_minutes` wallet entry                                                                                | 111       | ✅     |
 | I4  | Ad audiences updated on opt-out/erasure within a day; video ads; per-export alert threshold; production-safe index script                                                      | 112       | ✅     |
+
+## Phase J: decision defaults (1 January 2027) ✅
+
+The owner chose the recommended default for every open decision; see [DECISIONS.md](DECISIONS.md).
+
+| #   | Item                                                                                                                                                              | Migration | Status |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | ------ |
+| J1  | Staff can't publish to a journey that is on (edits stay a draft); only owner, developer and support staff can read brand chats, never sales                       | 113       | ✅     |
+| J2  | Voice agent daily limit counts only calls it places; WhatsApp group posts count in spend, caps and limits with a cost estimate (Meta bills the brand directly)    | 114       | ✅     |
+| J3  | Nudgely GST invoice when a Shopify outcome month can't be charged; 30-day cycle disclosure and overlap credit; skipped reorder enrollments not counted as Started | 115       | ✅     |

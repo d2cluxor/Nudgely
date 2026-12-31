@@ -4,8 +4,12 @@ import { notFound } from 'next/navigation';
 import {
   OUTCOME_CHANNEL_LABELS,
   OUTCOME_DISPUTE_REASONS,
+  OUTCOME_FALLBACK_STATE_LABELS,
   OUTCOME_LINE_LABELS,
+  SHOPIFY_OUTCOME_CYCLE_NOTE,
+  SHOPIFY_OUTCOME_OPT_OUT_NOTE,
   can,
+  outcomeFallbackNote,
   formatPaise,
   formatRateBp,
   type OutcomeChannel,
@@ -155,7 +159,33 @@ export default async function OutcomeStatementPage({
             ) : null}
           </dl>
           {s.basisNote ? <p className="mt-3 text-sm">{s.basisNote}</p> : null}
-          {s.status === 'final' && s.channel === 'direct' && s.invoiceId && canManage ? (
+          {s.fallback ? (
+            <div
+              className="mt-4 space-y-1 rounded-md border border-warning bg-warning-bg p-3 text-sm"
+              data-testid="outcome-invoice-fallback"
+            >
+              <p className="font-medium">
+                Billed by Nudgely instead of Shopify ·{' '}
+                {OUTCOME_FALLBACK_STATE_LABELS[s.fallback.state]}
+              </p>
+              <p>{outcomeFallbackNote(s.fallback.reason, s.fallback.state)}</p>
+              {s.fallback.state === 'awaiting_billing_details' ? (
+                <p>
+                  <Link
+                    href={`/w/${slug}/settings/billing#details-title`}
+                    className="font-medium underline"
+                  >
+                    Add billing details
+                  </Link>
+                </p>
+              ) : null}
+              {s.chargeNote ? <p className="text-fg-muted">{s.chargeNote}</p> : null}
+            </div>
+          ) : null}
+          {s.status === 'final' &&
+          (s.channel === 'direct' || s.chargePath === 'invoice_fallback') &&
+          s.invoiceId &&
+          canManage ? (
             <div className="mt-4">
               <OutcomePayForm
                 action={payOutcomeAction.bind(null, slug, s.id)}
@@ -163,7 +193,22 @@ export default async function OutcomeStatementPage({
               />
             </div>
           ) : null}
-          {s.channel === 'shopify' && s.status !== 'draft' ? (
+          {s.channel === 'shopify' && s.overlapCreditMinor > 0 ? (
+            <p className="mt-3 text-sm" data-testid="outcome-overlap-credit">
+              Fixed fee Shopify billed after you switched back, taken off this month:{' '}
+              <strong>{formatPaise(s.overlapCreditMinor)}</strong>
+            </p>
+          ) : null}
+          {s.channel === 'shopify' ? (
+            <div
+              className="mt-3 space-y-1 text-sm text-fg-muted"
+              data-testid="outcome-shopify-disclosure"
+            >
+              <p>{SHOPIFY_OUTCOME_CYCLE_NOTE}</p>
+              <p>{SHOPIFY_OUTCOME_OPT_OUT_NOTE}</p>
+            </div>
+          ) : null}
+          {s.channel === 'shopify' && s.status !== 'draft' && !s.fallback ? (
             <div className="mt-3 space-y-1 text-sm" data-testid="outcome-shopify-charge">
               <p className="text-fg-muted">
                 Charged on your Shopify bill. Shopify bills the fixed fee on its 30-day recurring

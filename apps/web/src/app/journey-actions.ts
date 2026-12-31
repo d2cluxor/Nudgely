@@ -19,7 +19,13 @@ import {
 import { appPool } from '@/lib/db';
 import { accountContext } from '@/lib/whatsapp';
 import { linkBase } from '@/lib/links';
-import { requireMembership, requireNoSendDuringViewAs, verificationBlock } from '@/lib/session';
+import {
+  requireMembership,
+  requireNoLiveJourneyChangeDuringViewAs,
+  requireNoSendDuringViewAs,
+  verificationBlock,
+} from '@/lib/session';
+import { VIEW_AS_NO_SEND_MESSAGE, ViewAsSendBlockedError } from '@/lib/view-as';
 import type { FormState } from './actions';
 
 async function actorFor(slug: string) {
@@ -30,8 +36,8 @@ async function actorFor(slug: string) {
 function friendly(err: unknown): string | null {
   if (err instanceof JourneyError || err instanceof TemplateError) return err.message;
   if (err instanceof Error && err.name === 'ForbiddenError') return 'Your role cannot do this.';
-  if (isViewAsSendBlocked(err))
-    return "Staff can't start sending for a brand. Ask the brand to turn this on themselves.";
+  if (isViewAsSendBlocked(err) || err instanceof ViewAsSendBlockedError)
+    return VIEW_AS_NO_SEND_MESSAGE;
   return null;
 }
 
@@ -208,6 +214,8 @@ export async function applyPlaybookUpdateAction(
     }
   let version: number;
   try {
+    // A live journey's update changes what customers receive: the brand's team applies it (113).
+    await requireNoLiveJourneyChangeDuringViewAs(slug, journeyId);
     ({ version } = await applyPlaybookUpdate(
       appPool(),
       await actorFor(slug),

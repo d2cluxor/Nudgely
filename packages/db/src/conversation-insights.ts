@@ -184,10 +184,14 @@ export async function runConversationInsights(
     sum.deferred = Math.max(0, pending.rows[0]!.n - take);
     if (!take) return null;
     const q = await db.query<{ contact_id: string }>(
-      `update conversation_insight_queue set attempts = attempts + 1
-        where (workspace_id, contact_id) in (select workspace_id, contact_id from conversation_insight_queue where attempts < 3
-                                              order by queued_at limit $1 for update skip locked)
-        returning contact_id`,
+      // The rows are picked once in a materialized CTE: a LIMIT ... SKIP LOCKED subquery inside
+      // UPDATE ... IN (...) can be re-run by the planner and claim more rows than the limit.
+      `with picked as materialized (
+         select workspace_id, contact_id from conversation_insight_queue where attempts < 3
+          order by queued_at limit $1 for update skip locked)
+       update conversation_insight_queue q set attempts = q.attempts + 1
+         from picked p where q.workspace_id = p.workspace_id and q.contact_id = p.contact_id
+       returning q.contact_id`,
       [take],
     );
     const topics = await topicsIn(db);

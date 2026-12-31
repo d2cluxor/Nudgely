@@ -50,6 +50,7 @@ import { templateCommerceNeeds, emailCommerceNeeds } from '@nudgely/core';
 import { commerceValues, emailCards, emailCommerceFields, type CommerceValues } from './commerce-values';
 import { blockRiskReasons, bestTimeSpread, campaignBlockRiskDefault, scheduleRunAtBestTimes } from './engagement-scores';
 import { accountHeldOutSql, assignAccountHoldout, marketingGateWhen } from './holdouts';
+import { groupMarketingForContactSql } from './wa-group-billing';
 import {
   activeEmailSender,
   campaignTemplateProblems,
@@ -190,9 +191,10 @@ function classified(where: string, gate = ''): string {
 const capSql = (contactExpr: string, dayParam: string, weekParam: string, excludeExpr = 'null', channel: 'whatsapp' | 'email' = 'whatsapp') =>
   `coalesce((select (${dayParam}::int > 0 and count(*) filter (where g.created_at > now() - interval '24 hours') >= ${dayParam}::int)
                  or (${weekParam}::int > 0 and count(*) >= ${weekParam}::int)
-      from messages g where g.contact_id = ${contactExpr} and g.channel = '${channel}'
+      from (select g.created_at from messages g where g.contact_id = ${contactExpr} and g.channel = '${channel}'
       and g.purpose = 'marketing' and g.status in ('sending', 'sent', 'delivered', 'read')
-      and g.created_at > now() - interval '7 days' and g.id is distinct from ${excludeExpr}), false)`;
+      and g.created_at > now() - interval '7 days' and g.id is distinct from ${excludeExpr}
+      ${channel === 'whatsapp' ? `union all ${groupMarketingForContactSql(contactExpr)}` : ''}) g), false)`;
 
 // ---------------------------------------------------------------------------
 // Drafts

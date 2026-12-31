@@ -133,7 +133,7 @@ export const MCP_TOOLS: readonly McpToolInfo[] = [
     destructive: false,
     idempotent: true,
     description:
-      'Automated journeys (abandoned cart, COD confirmation, welcome…) and whether each is on.',
+      'Automated journeys (abandoned cart, COD confirmation, welcome…), whether each is on, and how many customers started each. Customers skipped because the other reorder journey already reminded them are counted separately (skipped_other_reorder_journey), never as started.',
   },
   {
     name: 'inbox_recent_conversations',

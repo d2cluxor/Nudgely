@@ -221,8 +221,23 @@ export interface VoiceAgentOverview {
   settings: VoiceAgentSettings;
   updatedAt: Date | null;
   calling: { connected: boolean; enabled: boolean; sandbox: boolean };
-  last30: { calls: number; answered: number; minutes: number; chargeInr: number; handovers: number; confirmed: number };
+  last30: {
+    calls: number;
+    /** Calls that connected (either direction). */
+    answered: number;
+    /** Calls the agent placed (outbound) that ended. */
+    placed: number;
+    /** Customer calls the agent answered (inbound). */
+    answeredCustomer: number;
+    minutes: number;
+    chargeInr: number;
+    handovers: number;
+    confirmed: number;
+  };
+  /** Calls the agent placed since local midnight; this is what the daily cap counts. */
   today: number;
+  /** Customer calls the agent answered since local midnight (never capped). */
+  answeredToday: number;
   queued: number;
   recent: VoiceSessionSummary[];
 }
@@ -232,16 +247,22 @@ export async function voiceAgentOverview(pool: Pool, actor: Actor): Promise<Voic
   return withWorkspace(pool, userCtx(actor), async (db) => {
     const { settings, updatedAt } = await settingsIn(db);
     const acc = { rows: [await callingAccountRow(db)].filter((x) => x !== null) };
-    const s = await db.query<{ calls: number; answered: number; secs: string | null; charge: string | null; handovers: number; confirmed: number; today: number; queued: number }>(
+    const s = await db.query<{ calls: number; answered: number; placed: number; answered_customer: number; secs: string | null; charge: string | null; handovers: number; confirmed: number; today: number; answered_today: number; queued: number }>(
       `select count(*) filter (where status in ('ended', 'failed') and created_at > now() - interval '30 days')::int calls,
               count(*) filter (where answered_at is not null and created_at > now() - interval '30 days')::int answered,
+              count(*) filter (where direction = 'outbound' and status in ('ended', 'failed') and created_at > now() - interval '30 days')::int placed,
+              count(*) filter (where direction = 'inbound' and status in ('ended', 'failed') and created_at > now() - interval '30 days')::int answered_customer,
               sum(billed_seconds) filter (where created_at > now() - interval '30 days')::text secs,
               sum(charge_inr) filter (where created_at > now() - interval '30 days')::text charge,
               count(*) filter (where outcome = 'handover' and created_at > now() - interval '30 days')::int handovers,
               count(*) filter (where outcome = 'confirmed' and created_at > now() - interval '30 days')::int confirmed,
-              count(*) filter (where status in ('dialing', 'live', 'ended', 'failed') and created_at > now() - interval '24 hours')::int today,
+              count(*) filter (where direction = 'outbound' and status in ('dialing', 'live', 'ended', 'failed')
+                                 and created_at >= (date_trunc('day', now() at time zone $1) at time zone $1))::int today,
+              count(*) filter (where direction = 'inbound' and status in ('dialing', 'live', 'ended', 'failed')
+                                 and created_at >= (date_trunc('day', now() at time zone $1) at time zone $1))::int answered_today,
               count(*) filter (where status = 'queued')::int queued
          from voice_sessions where mode = 'live'`,
+      [settings.timezone],
     );
     const recent = await db.query<SessionListRaw>(`${SESSION_LIST_SQL} where v.mode = 'live' order by v.created_at desc limit 25`);
     const x = s.rows[0]!;
@@ -252,12 +273,15 @@ export async function voiceAgentOverview(pool: Pool, actor: Actor): Promise<Voic
       last30: {
         calls: x.calls,
         answered: x.answered,
+        placed: x.placed,
+        answeredCustomer: x.answered_customer,
         minutes: Math.round((Number(x.secs ?? 0) / 60) * 10) / 10,
         chargeInr: Math.round(Number(x.charge ?? 0) * 100) / 100,
         handovers: x.handovers,
         confirmed: x.confirmed,
       },
       today: x.today,
+      answeredToday: x.answered_today,
       queued: x.queued,
       recent: recent.rows.map(toSummary),
     };
@@ -710,10 +734,11 @@ async function walletOk(db: Queryable): Promise<boolean> {
   return Number(r.rows[0]?.b ?? 0) > 0;
 }
 
-async function callsToday(db: Queryable, tz: string): Promise<number> {
+/** Calls the agent PLACED since local midnight. Customer calls it answered are not counted. */
+async function callsPlacedToday(db: Queryable, tz: string): Promise<number> {
   const r = await db.query<{ n: number }>(
     `select count(*)::int n from voice_sessions
-      where mode = 'live' and status in ('dialing', 'live', 'ended', 'failed')
+      where mode = 'live' and direction = 'outbound' and status in ('dialing', 'live', 'ended', 'failed')
         and created_at >= (date_trunc('day', now() at time zone $1) at time zone $1)`,
     [tz],
   );
@@ -744,17 +769,15 @@ async function pickUpInbound(pool: Pool, deps: VoiceDeps, workspaceId: string, s
           and not exists (select 1 from voice_sessions v where v.call_id = k.id)
         order by k.ringing_at limit 5`,
     );
-    if (!r.rows.length) return { calls: [], today: 0, wallet: false };
-    return { calls: r.rows, today: await callsToday(db, settings.timezone), wallet: await walletOk(db) };
+    if (!r.rows.length) return { calls: [], wallet: false };
+    return { calls: r.rows, wallet: await walletOk(db) };
   });
   if (!ringing.calls.length) return;
   const due = ringing.calls.filter((c) => inboundPickup(settings, { now, ringingSeconds: (now.getTime() - c.ringing_at.getTime()) / 1000 }) === 'now');
   if (!due.length) return;
   if ((await workspaceSendStanding(pool, workspaceId)) === 'paused' || !ringing.wallet) return;
-  let today = ringing.today;
+  // Answering a customer is never blocked by the daily cap: that cap is for calls the agent places.
   for (const c of due) {
-    if (today >= settings.dailyCap) return;
-    today++;
     let sessionId: string | null = null;
     let externalId: string | null = null;
     let pipeline: VoicePipeline | null = null;
@@ -923,7 +946,7 @@ async function dialQueued(pool: Pool, deps: VoiceDeps, workspaceId: string, sett
     const acc = await callingAccountRow(db);
     const policies = await messagingPolicies(db);
     const wallet = await walletOk(db);
-    let today = await callsToday(db, settings.timezone);
+    let today = await callsPlacedToday(db, settings.timezone);
     const ready: SessionRow[] = [];
     for (const s of q.rows) {
       const f = await outboundFacts(db, s);

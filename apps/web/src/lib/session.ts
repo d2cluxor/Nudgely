@@ -3,6 +3,7 @@ import { headers } from 'next/headers';
 import { redirect, notFound } from 'next/navigation';
 import { cache } from 'react';
 import {
+  isJourneyLive,
   membershipBySlug,
   viewAsMembership,
   type Membership,
@@ -17,6 +18,7 @@ import {
   ViewAsBlockedError,
   ViewAsSendBlockedError,
   isActionRequest,
+  viewAsBlocksLiveJourneyChange,
   viewAsRole,
 } from './view-as';
 
@@ -43,6 +45,8 @@ export interface ViewAsContext {
   inbox: boolean;
   /** 109: ...with customers' phone numbers and emails shown (else masked). */
   inboxContacts: boolean;
+  /** 113: this staff member's level may read brand chats (not sales). */
+  staffInbox: boolean;
 }
 
 type MembershipResult = {
@@ -114,6 +118,7 @@ async function viewAsFor(userId: string, slug: string) {
         brandName: v.name,
         inbox: v.inbox === true,
         inboxContacts: v.inboxContacts === true,
+        staffInbox: v.staffInbox === true,
       },
       // In read only mode every server action is refused (requireMembership throws), before it
       // can call anything outside the database.
@@ -154,6 +159,30 @@ export async function requireRealMembership(slug: string): Promise<MembershipRes
 export async function requireNoSendDuringViewAs(slug: string): Promise<MembershipResult> {
   const r = await requireMembership(slug);
   if (r.viewAs) throw new ViewAsSendBlockedError();
+  return r;
+}
+
+/**
+ * 113: for publishing a new version onto a journey, or applying a playbook update to it. During a
+ * view-as session (make changes included) this is refused with "Staff can't start sending for a
+ * brand" when the journey is on: it would change what customers receive. Drafts and paused
+ * journeys are unaffected. The database guard (NV003 on a live journey's active_version_id) is the
+ * second wall.
+ */
+export async function requireNoLiveJourneyChangeDuringViewAs(
+  slug: string,
+  journeyId: string,
+): Promise<MembershipResult> {
+  const r = await requireMembership(slug);
+  if (r.viewAs) {
+    const live = await isJourneyLive(
+      appPool(),
+      { workspaceId: r.membership.workspaceId, userId: r.user.id },
+      journeyId,
+    );
+    if (viewAsBlocksLiveJourneyChange(r.viewAs, live ? 'active' : null))
+      throw new ViewAsSendBlockedError();
+  }
   return r;
 }
 

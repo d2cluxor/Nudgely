@@ -14,6 +14,7 @@ import { JourneyCanvas } from '@/components/journey-canvas';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
+import { VIEW_AS_LIVE_PUBLISH_NOTE, viewAsBlocksLiveJourneyChange } from '@/lib/view-as';
 
 export const metadata: Metadata = { title: 'Edit journey' };
 
@@ -26,7 +27,7 @@ export default async function JourneyEditPage({
 }) {
   const { slug, id } = await params;
   const { v, published, live, d } = await searchParams;
-  const { user, membership } = await requireMembership(slug);
+  const { user, membership, viewAs } = await requireMembership(slug);
   if (!can(membership.role, 'journeys.read')) notFound();
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
   const version = Number(v);
@@ -86,6 +87,9 @@ export default async function JourneyEditPage({
         }}
         canEdit={e.canEdit}
         canPublish={e.canPublish}
+        publishBlockedNote={
+          viewAsBlocksLiveJourneyChange(viewAs, e.status) ? VIEW_AS_LIVE_PUBLISH_NOTE : null
+        }
         justPublished={
           Number(published) > 0 ? { version: Number(published), live: live === '1' } : null
         }

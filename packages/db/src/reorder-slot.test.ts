@@ -6,8 +6,11 @@ import {
   IdentityHasher,
   addSandboxWhatsApp,
   advanceDueEnrollments,
+  apiListJourneys,
+  authenticateApiKey,
   changeConsentManually,
   connectTestStore,
+  createApiKey,
   createPool,
   createStarterTemplates,
   createWorkspace,
@@ -239,5 +242,38 @@ describe.skipIf(!url)('shared reorder slot against Postgres', () => {
     await runReorderSweep(pool, ws.workspaceId);
     await tick();
     expect((await enrollment(journeys.reorder, 'Gita')).map((e) => e.exit_reason)).toEqual([REORDER_SLOT_SKIP]);
+  });
+
+  it('skipped enrollments are not "Started": a separate count on the list, the journey page, the API and MCP', async () => {
+    const counts = async (journeyId: string) =>
+      (await q<{ all: number; skipped: number }>(
+        `select count(*)::int as all, count(*) filter (where exit_reason = $3)::int as skipped from journey_enrollments
+          where workspace_id = $1 and journey_id = $2`,
+        [journeyId, REORDER_SLOT_SKIP],
+      ))[0]!;
+    const reorder = await counts(journeys.reorder);
+    const due = await counts(journeys.due);
+    expect(reorder.skipped).toBeGreaterThanOrEqual(3); // Asha, Farah, Gita
+    expect(due.skipped).toBeGreaterThanOrEqual(1); // Bina
+
+    const list = await listJourneys(pool, as());
+    for (const [id, c] of [[journeys.reorder, reorder], [journeys.due, due]] as const) {
+      const row = list.find((j) => j.id === id)!;
+      expect(row.entered).toBe(c.all - c.skipped);
+      expect(row.skippedReorderSlot).toBe(c.skipped);
+      const page = (await getJourney(pool, as(), id))!;
+      expect(page.totals.entered).toBe(c.all - c.skipped);
+      expect(page.totals.skippedReorderSlot).toBe(c.skipped);
+      // Skipped ones are not "left early" either, and the parts add up to the started total.
+      expect(page.totals.inProgress + page.totals.completed + page.totals.goalMet + page.totals.exited).toBeLessThanOrEqual(page.totals.entered);
+    }
+
+    // API /v1/journeys (and MCP list_journeys, which calls it).
+    const pepper = randomBytes(32);
+    const key = await createApiKey(pool, as(), pepper, { name: `rs-${run}`, scopes: ['journeys:read'], environment: 'live' });
+    const principal = await authenticateApiKey(pool, pepper, `Bearer ${key.key}`, null);
+    const api = (await apiListJourneys(pool, principal, `req_${run}`, { limit: 50 })) as { data: Array<Record<string, unknown>> };
+    const r = api.data.find((j) => j.id === journeys.reorder)!;
+    expect(r).toMatchObject({ started_enrollments: reorder.all - reorder.skipped, skipped_other_reorder_journey: reorder.skipped });
   });
 });

@@ -34,6 +34,7 @@ import {
 } from '@nudgely/core';
 import type { GatewayKeys, PaymentGatewayProvider } from '@nudgely/core/ports';
 export type { Supplier } from '@nudgely/core';
+import { groupSpendSince } from './wa-group-billing';
 import { brandMarkupTerms, quoteAgencyMarkup } from './agency-markup';
 import { applyOutcomePayment, hasActiveOutcomeEnrolment, type OutcomePaymentIntent } from './outcome-pricing';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
@@ -179,6 +180,12 @@ export interface BillingOverview {
      * so it is shown here and never added to the Nudgely invoices line again.
      */
     voice: { minutes: number; calls: number; amountMinor: number; gstMinor: number };
+    /**
+     * WhatsApp group posts this month (114): Meta charges once per member reached, at the 1:1
+     * rates; Meta bills these directly like 1:1 messages, so they are included in
+     * metaEstimateMinor and never taken from the wallet.
+     */
+    groups: { posts: number; deliveries: number; amountMinor: number };
   };
 }
 
@@ -345,10 +352,14 @@ export async function billingOverview(pool: Pool, actor: Actor, now = new Date()
     );
     const metaMessages = { marketing: 0, utility: 0, authentication: 0 };
     for (const m of meta.rows) metaMessages[m.category as keyof typeof metaMessages] = m.n;
-    const metaEstimateMinor = (Object.keys(metaMessages) as Array<keyof typeof metaMessages>).reduce(
-      (sum, k) => sum + messagesCostMinor(META_PLANNING_RATE_INR[k], metaMessages[k], terms.messagePercent),
-      0,
-    );
+    const groups = await groupSpendSince(db, from);
+    const metaEstimateMinor =
+      (Object.keys(metaMessages) as Array<keyof typeof metaMessages>).reduce(
+        (sum, k) => sum + messagesCostMinor(META_PLANNING_RATE_INR[k], metaMessages[k], terms.messagePercent),
+        0,
+      ) + groups.amountMinor;
+    // Group posts count toward monthly messages once per member reached (114).
+    const groupDeliveries = (await groupSpendSince(db, usageStart(s))).deliveries;
     // AI voice agent minutes (111): debits and any corrections of them, this month.
     const voice = await db.query<{ amount: string; minutes: string; calls: number }>(
       `select (select -coalesce(sum(l.amount), 0) from wallet_ledger l
@@ -375,7 +386,7 @@ export async function billingOverview(pool: Pool, actor: Actor, now = new Date()
       cancelAtPeriodEnd: s.cancel_at_period_end,
       hold: s.billing_hold,
       holdSince: s.billing_hold_since,
-      usage: { contacts: u.contacts, mmh: u.mmh, seats: u.seats },
+      usage: { contacts: u.contacts, mmh: u.mmh + groupDeliveries, seats: u.seats },
       limits: { contacts: s.limits.contacts ?? null, mmh: s.limits.mmh ?? null, seats: s.limits.seats ?? null },
       plans,
       profile,
@@ -423,6 +434,7 @@ export async function billingOverview(pool: Pool, actor: Actor, now = new Date()
           amountMinor: voiceMinor,
           gstMinor: Math.round((voiceMinor * GST_RATE_BP) / 10_000),
         },
+        groups,
       },
     };
   });

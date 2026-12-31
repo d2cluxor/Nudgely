@@ -2,7 +2,10 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import {
+  OUTCOME_FALLBACK_STATE_LABELS,
   SHOPIFY_MANAGED_OUTCOME_NOTE,
+  SHOPIFY_OUTCOME_CYCLE_NOTE,
+  SHOPIFY_OUTCOME_OPT_OUT_NOTE,
   SHOPIFY_OUTCOME_REFUND_NOTE,
   can,
   formatPaise,
@@ -180,6 +183,8 @@ export default async function OutcomePricingPage({
                   its own bill, so there is no separate Nudgely GST invoice for these charges.
                 </p>
                 <p className="text-fg-muted">{SHOPIFY_OUTCOME_REFUND_NOTE}</p>
+                <p className="text-fg-muted">{SHOPIFY_OUTCOME_CYCLE_NOTE}</p>
+                <p className="text-fg-muted">{SHOPIFY_OUTCOME_OPT_OUT_NOTE}</p>
               </div>
             ) : null}
             {o.creditAvailableMinor > 0 ? (
@@ -224,12 +229,22 @@ export default async function OutcomePricingPage({
                   {SHOPIFY_MANAGED_OUTCOME_NOTE}
                 </p>
               ) : (
-                <p className="rounded-md border border-info bg-info-bg p-3 text-sm">
-                  Your plan is paid through Shopify, so outcome pricing is too. You approve one
-                  Shopify charge: the fixed fee every 30 days plus a monthly usage charge capped at
-                  the plan&apos;s cap. It replaces your current Shopify plan charge once approved.{' '}
-                  {SHOPIFY_OUTCOME_REFUND_NOTE}
-                </p>
+                <>
+                  <p className="rounded-md border border-info bg-info-bg p-3 text-sm">
+                    Your plan is paid through Shopify, so outcome pricing is too. You approve one
+                    Shopify charge: the fixed fee every 30 days plus a monthly usage charge capped
+                    at the plan&apos;s cap. It replaces your current Shopify plan charge once
+                    approved. {SHOPIFY_OUTCOME_REFUND_NOTE}
+                  </p>
+                  <div
+                    className="space-y-1 rounded-md border border-border bg-surface p-3 text-sm"
+                    data-testid="outcome-shopify-disclosure"
+                  >
+                    <p className="font-medium">Before you approve</p>
+                    <p>{SHOPIFY_OUTCOME_CYCLE_NOTE}</p>
+                    <p>{SHOPIFY_OUTCOME_OPT_OUT_NOTE}</p>
+                  </div>
+                </>
               )
             ) : null}
             {o.offers.map((offer) => (
@@ -351,9 +366,15 @@ export default async function OutcomePricingPage({
                       {s.status === 'final' && s.dueAt ? (
                         <span className="block text-xs text-warning">Due {day(s.dueAt)}</span>
                       ) : null}
-                      {s.channel === 'shopify' && s.status === 'final' ? (
+                      {s.channel === 'shopify' && s.status === 'final' && !s.fallback ? (
                         <span className="block text-xs text-fg-muted">
                           {s.chargeError ?? 'Charging on your Shopify bill'}
+                        </span>
+                      ) : null}
+                      {s.fallback ? (
+                        <span className="block text-xs text-warning">
+                          Nudgely invoice (Shopify could not charge it):{' '}
+                          {OUTCOME_FALLBACK_STATE_LABELS[s.fallback.state].toLowerCase()}
                         </span>
                       ) : null}
                       {s.channel === 'shopify' &&

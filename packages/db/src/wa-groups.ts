@@ -8,6 +8,8 @@ import {
   checkOutgoingMedia,
   extractUrls,
   groupErrorText,
+  groupMarketingCapBlock,
+  groupPricingCategory,
   groupWindowEndsAt,
   inQuietHours,
   inviteOverrides,
@@ -38,6 +40,7 @@ import { ProviderError, type AdapterContext, type GroupMessageBody, type WhatsAp
 import { approvedTemplate, messagingPolicies } from './campaigns';
 import type { CredentialVault } from './credentials';
 import { accountHeldOutSql } from './holdouts';
+import { groupPostCostFacts, recordGroupCharge, recordGroupEstimate, type GroupPostCostFacts } from './wa-group-billing';
 import { MEDIA_JSON, mediaRefFrom, recordInboundMedia, type MediaRef } from './media';
 import { queueTemplateMessage } from './reviews';
 import { LIVE_CONTACT, segmentAudienceWhere } from './segments';
@@ -326,6 +329,10 @@ export interface WaGroupDetail {
   canEdit: boolean;
   canSend: boolean;
   canReply: boolean;
+  /** What a post costs now, per kind of post (114): "About ₹X to send to N members". */
+  postCost: GroupPostCostFacts;
+  /** Cost record of recent posts: charge in paise by message id (null until sent). */
+  postCharges: Record<string, { members: number | null; chargeMinor: number | null; estimateMinor: number | null }>;
 }
 
 const mask = (phone: string | null) => (phone ? `${phone.slice(0, 3)}••••••${phone.slice(-2)}` : null);
@@ -430,6 +437,19 @@ export async function getWaGroup(pool: Pool, actor: Actor, id: string): Promise<
       canEdit: can(actor.role, 'campaigns.write'),
       canSend: can(actor.role, 'campaigns.send'),
       canReply: can(actor.role, 'inbox.reply'),
+      postCost: await groupPostCostFacts(db, row),
+      postCharges: Object.fromEntries(
+        (
+          await db.query<{ id: string; members_at_send: number | null; charge_minor: string | null; estimate_minor: string | null }>(
+            `select id, members_at_send, charge_minor::text, estimate_minor::text from wa_group_messages
+              where group_id = $1 and direction = 'out' and pricing_category is not null order by created_at desc limit 100`,
+            [id],
+          )
+        ).rows.map((x) => [
+          x.id,
+          { members: x.members_at_send, chargeMinor: x.charge_minor === null ? null : Number(x.charge_minor), estimateMinor: x.estimate_minor === null ? null : Number(x.estimate_minor) },
+        ]),
+      ),
     };
   });
 }
@@ -627,7 +647,7 @@ export interface GroupPostInput {
   reply?: boolean;
 }
 
-export async function postToWaGroup(pool: Pool, actor: Actor, groupId: string, input: GroupPostInput): Promise<{ messageId: string }> {
+export async function postToWaGroup(pool: Pool, actor: Actor, groupId: string, input: GroupPostInput): Promise<{ messageId: string; members: number; estimateMinor: number }> {
   assertCan(actor.role, input.reply ? 'inbox.reply' : 'campaigns.send');
   return withWorkspace(pool, ctx(actor), async (db) => {
     if (await workspaceSuspended(db, actor.workspaceId))
@@ -666,6 +686,28 @@ export async function postToWaGroup(pool: Pool, actor: Actor, groupId: string, i
     }
     const check = checkGroupPost({ type, text, templateCategory: category, windowOpen });
     if (!check.ok) throw new WaGroupError('not_allowed', check.error);
+    // Billing and limits (114): the same standing campaigns respect, the frequency caps for
+    // marketing posts, and the cost (Meta charges each member it reaches).
+    const pricingCategory = groupPricingCategory(type, category);
+    const standing = (await db.query<{ s: string }>(`select app.workspace_send_standing($1) as s`, [actor.workspaceId])).rows[0]?.s;
+    if (standing === 'paused')
+      throw new WaGroupError('not_allowed', 'Sending is paused for this account. If your plan is unpaid, pay in Settings → Billing and sending starts again at once.');
+    if (standing === 'marketing_paused' && pricingCategory === 'group_marketing')
+      throw new WaGroupError('not_allowed', 'Marketing is paused until your plan is paid (Settings → Billing). Utility templates and replies still go out.');
+    if (pricingCategory === 'group_marketing') {
+      const pol = await messagingPolicies(db);
+      const n = await db.query<{ day: number; week: number }>(
+        `select count(*) filter (where created_at > now() - interval '24 hours')::int as day, count(*)::int as week
+           from wa_group_messages where group_id = $1 and direction = 'out' and pricing_category = 'group_marketing'
+            and status in ('queued', 'sending', 'sent', 'delivered', 'read') and created_at > now() - interval '7 days'`,
+        [groupId],
+      );
+      const capped = groupMarketingCapBlock({ postsLastDay: n.rows[0]!.day, postsLastWeek: n.rows[0]!.week, cap: pol.cap, weeklyCap: pol.weeklyCap });
+      if (capped) throw new WaGroupError('not_allowed', capped);
+    }
+    const cost = await groupPostCostFacts(db, g);
+    const estimate = cost.estimates[pricingCategory];
+    if (cost.members === 0) throw new WaGroupError('not_allowed', 'Nobody has joined this group yet. Share the invite link first.');
     const linkIds: string[] = [];
     if (text && input.linkBase) {
       const host = new URL(input.linkBase).host;
@@ -686,16 +728,21 @@ export async function postToWaGroup(pool: Pool, actor: Actor, groupId: string, i
       text = replaceUrls(text, map);
     }
     const m = await db.query<{ id: string }>(
-      `insert into wa_group_messages (workspace_id, group_id, direction, type, body, media_file_id, template_id, status, sent_by)
-       values ($1, $2, 'out', $3, $4, $5, $6, 'queued', $7) returning id`,
-      [actor.workspaceId, groupId, type, text || null, fileId, templateId, actor.userId],
+      `insert into wa_group_messages (workspace_id, group_id, direction, type, body, media_file_id, template_id, status, sent_by,
+                                      pricing_category, members_at_send, expected_billable, estimate_minor, markup_percent)
+       values ($1, $2, 'out', $3, $4, $5, $6, 'queued', $7, $8, $9, $10, $11, $12) returning id`,
+      [actor.workspaceId, groupId, type, text || null, fileId, templateId, actor.userId,
+       pricingCategory, estimate.members, estimate.billableMembers, estimate.totalMinor, cost.markupPercent],
     );
     const messageId = m.rows[0]!.id;
+    await recordGroupEstimate(db, actor.workspaceId, messageId, estimate);
     for (const linkId of [...new Set(linkIds)])
       await db.query(`insert into wa_group_post_links (workspace_id, message_id, link_id) values ($1, $2, $3) on conflict do nothing`, [actor.workspaceId, messageId, linkId]);
     await queueOp(db, actor.workspaceId, groupId, 'post', { messageId }, actor.userId);
-    await audit(db, actor, input.reply ? 'wa_group.replied' : 'wa_group.posted', groupId, { message_id: messageId, type, links: linkIds.length });
-    return { messageId };
+    await audit(db, actor, input.reply ? 'wa_group.replied' : 'wa_group.posted', groupId, {
+      message_id: messageId, type, links: linkIds.length, pricing_category: pricingCategory, members: estimate.members, estimate_minor: estimate.totalMinor,
+    });
+    return { messageId, members: estimate.members, estimateMinor: estimate.totalMinor };
   });
 }
 
@@ -1023,9 +1070,13 @@ export async function applyWaGroupEventsIn(db: Queryable, workspaceId: string, e
             read_count = case when $2 = 'read' then greatest(read_count, $3) else read_count end,
             error_code = case when $2 = 'failed' then $4 else error_code end,
             sent_at = coalesce(sent_at, $5)
-          where provider_message_id = $1 and direction = 'out'`,
-        [e.providerMessageId, e.status, e.count, e.errorCode, e.at],
+            , billable = coalesce($6::boolean, billable),
+            pricing_type = coalesce($7, pricing_type)
+          where provider_message_id = $1 and direction = 'out' returning id`,
+        [e.providerMessageId, e.status, e.count, e.errorCode, e.at, e.pricing?.billable ?? null, e.pricing?.type ?? null],
       );
+      // What the post costs follows the members Meta reports it reached (114).
+      for (const row of r.rows as Array<{ id: string }>) await recordGroupCharge(db, workspaceId, row.id);
       if (r.rowCount) hit();
       else if (Date.now() - e.at.getTime() < 10 * 60_000) result = 'retry';
       continue;
@@ -1375,6 +1426,8 @@ async function runOne(pool: Pool, workspaceId: string, deps: WaGroupOpsDeps, op:
             [m.id, g.id],
           );
         }
+        // Charged for members at send time until Meta reports who it reached (114).
+        await recordGroupCharge(db, workspaceId, m.id);
       });
       return;
     }

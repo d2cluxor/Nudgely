@@ -226,6 +226,11 @@ export interface JourneyCanvasProps {
   options: EditorOptions;
   canEdit: boolean;
   canPublish: boolean;
+  /**
+   * 113: set during a "view as brand" session on a live journey. The publish button is turned off
+   * and this note shows beside it (changes are kept as a draft; the brand's team publishes).
+   */
+  publishBlockedNote?: string | null;
   /** Set right after a publish (from the address), to say what happened. */
   justPublished: { version: number; live: boolean } | null;
   actions: {
@@ -414,6 +419,7 @@ function Editor(props: JourneyCanvasProps) {
   const live = props.status === 'active';
   const canPublishNow =
     props.canPublish &&
+    !props.publishBlockedNote &&
     hasDraft &&
     save.state !== 'dirty' &&
     save.state !== 'saving' &&
@@ -570,6 +576,11 @@ function Editor(props: JourneyCanvasProps) {
               >
                 {publishing ? 'Publishing…' : live ? 'Publish live' : 'Publish'}
               </button>
+              {props.publishBlockedNote ? (
+                <span className="text-xs text-fg-muted" data-testid="view-as-publish-note">
+                  {props.publishBlockedNote}
+                </span>
+              ) : null}
             </form>
           ) : null}
         </div>

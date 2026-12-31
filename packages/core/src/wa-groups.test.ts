@@ -3,7 +3,12 @@ import { parseMetaSlice, routeMetaWebhook } from './meta-whatsapp';
 import {
   checkGroupPicture,
   checkGroupPost,
+  estimateGroupPostCost,
   extractUrls,
+  groupCostLine,
+  groupMarketingCapBlock,
+  groupPostCharge,
+  groupPricingCategory,
   groupWindowEndsAt,
   inviteOverrides,
   isGroupSlice,
@@ -405,6 +410,170 @@ describe('routing and parsing group webhooks', () => {
         groupId: 'G123abc',
       },
     ]);
+  });
+});
+
+describe('group post cost', () => {
+  const DEC = new Date('2026-12-31T06:00:00Z');
+  const SEP = new Date('2026-09-15T06:00:00Z');
+  it('maps posts to Meta group categories', () => {
+    expect(groupPricingCategory('template', 'marketing')).toBe('group_marketing');
+    expect(groupPricingCategory('template', 'utility')).toBe('group_utility');
+    expect(groupPricingCategory('text')).toBe('group_service');
+    expect(groupPricingCategory('image')).toBe('group_service');
+  });
+  it('charges marketing per member at the 1:1 rate, with any agency markup', () => {
+    const e = estimateGroupPostCost({
+      category: 'group_marketing',
+      members: 5,
+      windowOpen: true,
+      serviceUsedThisMonth: 0,
+      markupPercent: 0,
+      at: DEC,
+    });
+    expect(e).toMatchObject({
+      billableMembers: 5,
+      metaMinor: 432,
+      totalMinor: 432,
+      markupMinor: 0,
+    });
+    expect(groupCostLine(e)).toBe('About ₹4.32 to send to 5 members');
+    const m = estimateGroupPostCost({
+      category: 'group_marketing',
+      members: 5,
+      windowOpen: true,
+      serviceUsedThisMonth: 0,
+      markupPercent: 20,
+      at: DEC,
+    });
+    expect(m.totalMinor).toBeGreaterThan(m.metaMinor);
+    expect(m.markupMinor).toBe(m.totalMinor - m.metaMinor);
+  });
+  it('utility: billable inside the window from 1 Oct 2026, free inside it before', () => {
+    expect(
+      estimateGroupPostCost({
+        category: 'group_utility',
+        members: 4,
+        windowOpen: true,
+        serviceUsedThisMonth: 0,
+        markupPercent: 0,
+        at: DEC,
+      }).billableMembers,
+    ).toBe(4);
+    expect(
+      estimateGroupPostCost({
+        category: 'group_utility',
+        members: 4,
+        windowOpen: true,
+        serviceUsedThisMonth: 0,
+        markupPercent: 0,
+        at: SEP,
+      }).billableMembers,
+    ).toBe(0);
+    expect(
+      estimateGroupPostCost({
+        category: 'group_utility',
+        members: 4,
+        windowOpen: false,
+        serviceUsedThisMonth: 0,
+        markupPercent: 0,
+        at: SEP,
+      }).billableMembers,
+    ).toBe(4);
+  });
+  it('free-form: free within the 1,000 monthly service tier, charged past it', () => {
+    const free = estimateGroupPostCost({
+      category: 'group_service',
+      members: 6,
+      windowOpen: true,
+      serviceUsedThisMonth: 10,
+      markupPercent: 0,
+      at: DEC,
+    });
+    expect(free.totalMinor).toBe(0);
+    expect(groupCostLine(free)).toBe('Free to send to 6 members');
+    expect(
+      estimateGroupPostCost({
+        category: 'group_service',
+        members: 6,
+        windowOpen: true,
+        serviceUsedThisMonth: 997,
+        markupPercent: 0,
+        at: DEC,
+      }).billableMembers,
+    ).toBe(3);
+  });
+  it('actual charge: members reached when reported, else members at send time; Meta billable wins', () => {
+    const base = {
+      category: 'group_marketing' as const,
+      membersAtSend: 5,
+      expectedBillableMembers: 5,
+      markupPercent: 0,
+      failed: false,
+    };
+    expect(groupPostCharge({ ...base, reached: null, billable: null })).toMatchObject({
+      members: 5,
+      totalMinor: 432,
+    });
+    expect(groupPostCharge({ ...base, reached: 4, billable: true })).toMatchObject({
+      members: 4,
+      totalMinor: 345,
+    });
+    expect(groupPostCharge({ ...base, reached: 4, billable: false }).totalMinor).toBe(0);
+    expect(
+      groupPostCharge({ ...base, reached: null, billable: null, failed: true }).totalMinor,
+    ).toBe(0);
+    // Expected free (service inside the free tier) and Meta silent: stays free.
+    expect(
+      groupPostCharge({
+        ...base,
+        category: 'group_service',
+        expectedBillableMembers: 0,
+        reached: 5,
+        billable: null,
+      }).totalMinor,
+    ).toBe(0);
+  });
+  it('marketing posts count against the frequency caps', () => {
+    expect(
+      groupMarketingCapBlock({ postsLastDay: 1, postsLastWeek: 1, cap: 2, weeklyCap: 6 }),
+    ).toBeNull();
+    expect(
+      groupMarketingCapBlock({ postsLastDay: 2, postsLastWeek: 2, cap: 2, weeklyCap: 6 }),
+    ).toMatch(/today/);
+    expect(
+      groupMarketingCapBlock({ postsLastDay: 0, postsLastWeek: 6, cap: 2, weeklyCap: 6 }),
+    ).toMatch(/this week/);
+    expect(
+      groupMarketingCapBlock({ postsLastDay: 9, postsLastWeek: 9, cap: 0, weeklyCap: 0 }),
+    ).toBeNull();
+  });
+  it('reads Meta pricing from aggregated group statuses', () => {
+    const s = (pricing?: object) => ({
+      id: 'wamid.P2',
+      status: 'delivered',
+      recipient_type: 'group',
+      recipient_id: 'G123abc',
+      timestamp: '30',
+      ...(pricing ? { pricing } : {}),
+    });
+    const ev = routeMetaWebhook(
+      wrap('messages', {
+        statuses: [
+          s(),
+          s({ billable: true, pricing_model: 'PMP', type: 'regular', category: 'group_marketing' }),
+        ],
+      }),
+    );
+    expect(parseGroupSlice(ev[0]!.slice)).toMatchObject([
+      { count: 2, pricing: { billable: true, type: 'regular', category: 'group_marketing' } },
+    ]);
+    const free = routeMetaWebhook(
+      wrap('messages', {
+        statuses: [s({ type: 'free_group_customer_service', category: 'group_service' })],
+      }),
+    );
+    expect(parseGroupSlice(free[0]!.slice)).toMatchObject([{ pricing: { billable: false } }]);
   });
 });
 

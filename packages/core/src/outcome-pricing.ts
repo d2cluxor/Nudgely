@@ -696,6 +696,10 @@ export interface ShopifyOutcomeCharge {
   chargeMinor: number;
   /** Left uncharged because it was above the Shopify cap. */
   cappedOffMinor: number;
+  /** A fixed fee Shopify billed after switching back, taken off this charge (migration 115). */
+  overlapAppliedMinor: number;
+  /** Part of that fixed fee this charge was too small to take off. */
+  overlapLeftMinor: number;
   /** For the statement (null when nothing special happened). */
   note: string | null;
 }
@@ -710,10 +714,16 @@ export function shopifyOutcomeCharge(i: {
   fixedMinor: number;
   creditMinor: number;
   cappedMinor: number;
+  /** Fixed fees Shopify billed after switching back (final month only; shopifyOverlapFees). */
+  overlapMinor?: number;
 }): ShopifyOutcomeCharge {
   const usageMinor = Math.max(0, Math.round(i.feeMinor) - Math.max(0, Math.round(i.fixedMinor)));
   const creditAppliedMinor = Math.max(0, Math.min(Math.round(i.creditMinor), usageMinor));
-  const net = usageMinor - creditAppliedMinor;
+  const afterCredit = usageMinor - creditAppliedMinor;
+  const overlap = Math.max(0, Math.round(i.overlapMinor ?? 0));
+  const overlapAppliedMinor = Math.min(overlap, afterCredit);
+  const overlapLeftMinor = overlap - overlapAppliedMinor;
+  const net = afterCredit - overlapAppliedMinor;
   const chargeMinor = Math.min(net, Math.max(0, Math.round(i.cappedMinor)));
   const cappedOffMinor = net - chargeMinor;
   const notes: string[] = [];
@@ -723,6 +733,14 @@ export function shopifyOutcomeCharge(i: {
     );
   if (creditAppliedMinor > 0)
     notes.push(`${fmtR(creditAppliedMinor)} of credit from accepted disputes was taken off.`);
+  if (overlapAppliedMinor > 0)
+    notes.push(
+      `${fmtR(overlapAppliedMinor)} was taken off for the fixed fee Shopify billed after you switched back.`,
+    );
+  if (overlapLeftMinor > 0)
+    notes.push(
+      `${fmtR(overlapLeftMinor)} of that fixed fee was more than this month’s charge, so Nudgely support will refund it to you.`,
+    );
   if (cappedOffMinor > 0)
     notes.push(
       `Shopify’s usage cap of ${fmtR(Math.round(i.cappedMinor))} was reached, so ${fmtR(cappedOffMinor)} was not charged.`,
@@ -732,9 +750,121 @@ export function shopifyOutcomeCharge(i: {
     creditAppliedMinor,
     chargeMinor,
     cappedOffMinor,
+    overlapAppliedMinor,
+    overlapLeftMinor,
     note: notes.length ? notes.join(' ') : null,
   };
 }
+
+/** Shopify's recurring line renews every 30 days from approval ([VERIFY]: no trial days are used). */
+export const SHOPIFY_CYCLE_DAYS = 30;
+
+/**
+ * Fixed fees Shopify billed after a brand switched back to a flat plan. The outcome subscription
+ * stays open until the last month's usage charge is made (about 15 days after that month ends),
+ * so Shopify may renew the recurring line in between. Each renewal strictly after `endedAt` and
+ * no later than `stoppedAt` (when the charge was cancelled, or now) covers only days after the
+ * brand left, so it is credited in full. Renewals are counted from `activatedAt` every 30 days.
+ */
+export function shopifyOverlapFees(i: {
+  activatedAt: Date;
+  endedAt: Date;
+  stoppedAt: Date;
+  fixedFeeMinor: number;
+}): { renewals: Date[]; minor: number } {
+  const renewals: Date[] = [];
+  const step = SHOPIFY_CYCLE_DAYS * DAY;
+  const start = i.activatedAt.getTime();
+  if (!(i.stoppedAt > i.endedAt) || i.fixedFeeMinor <= 0 || !(i.endedAt.getTime() >= start))
+    return { renewals, minor: 0 };
+  let k = Math.floor((i.endedAt.getTime() - start) / step) + 1;
+  for (; renewals.length < 12; k++) {
+    const at = start + k * step;
+    if (at > i.stoppedAt.getTime()) break;
+    if (at > i.endedAt.getTime()) renewals.push(new Date(at));
+  }
+  return { renewals, minor: renewals.length * Math.round(i.fixedFeeMinor) };
+}
+
+// ---------------------------------------------------------------------------
+// Invoice fallback (migration 115): Shopify can no longer charge the last month
+// ---------------------------------------------------------------------------
+export type OutcomeFallbackReason = 'uninstalled' | 'cancelled';
+export type OutcomeFallbackState = 'awaiting_billing_details' | 'invoiced' | 'nothing_due';
+export type OutcomeChargePath = 'invoice' | 'shopify_usage' | 'invoice_fallback';
+
+export const OUTCOME_FALLBACK_REASON_LABELS: Record<OutcomeFallbackReason, string> = {
+  uninstalled: 'the Nudgely app was uninstalled from Shopify',
+  cancelled: 'the Nudgely charge was cancelled on Shopify',
+};
+
+export const OUTCOME_FALLBACK_STATE_LABELS: Record<OutcomeFallbackState, string> = {
+  awaiting_billing_details: 'Awaiting billing details',
+  invoiced: 'Invoiced',
+  nothing_due: 'Nothing to pay',
+};
+
+/** What the brand reads on the statement when its month moved to a Nudgely invoice. */
+export function outcomeFallbackNote(
+  reason: OutcomeFallbackReason | null,
+  state: OutcomeFallbackState | null,
+): string {
+  const why = reason ? OUTCOME_FALLBACK_REASON_LABELS[reason] : 'Shopify can no longer bill it';
+  const head = `Shopify could not charge this month because ${why} before the month was settled, so the part Shopify did not charge is billed on a Nudgely GST invoice instead.`;
+  if (state === 'awaiting_billing_details')
+    return `${head} Add your billing details (legal name, address and GSTIN if you have one) on the Billing page and we will issue the invoice the same day.`;
+  if (state === 'nothing_due') return `${head} After credit, there is nothing left to pay.`;
+  return `${head} Pay it here by UPI, card or net banking.`;
+}
+
+/**
+ * Invoice lines for a fallback invoice. The fixed fee is not billed again: Shopify charged it on
+ * its recurring line. The lines add up to shopifyOutcomeCharge(...).chargeMinor.
+ */
+export function outcomeFallbackInvoiceLines(i: {
+  planName: string;
+  monthLabel: string;
+  reason: OutcomeFallbackReason;
+  charge: ShopifyOutcomeCharge;
+}): OutcomeInvoiceLine[] {
+  const lines: OutcomeInvoiceLine[] = [
+    {
+      description: `Nudgely ${i.planName} outcome plan, ${i.monthLabel}: revenue share not charged through Shopify (${OUTCOME_FALLBACK_REASON_LABELS[i.reason]}); the fixed fee was billed by Shopify`,
+      taxableMinor: i.charge.usageMinor,
+    },
+  ];
+  if (i.charge.creditAppliedMinor > 0)
+    lines.push({
+      description: 'Credit from accepted disputes',
+      taxableMinor: -i.charge.creditAppliedMinor,
+    });
+  if (i.charge.overlapAppliedMinor > 0)
+    lines.push({
+      description: 'Fixed fee Shopify billed after you switched back to a flat plan',
+      taxableMinor: -i.charge.overlapAppliedMinor,
+    });
+  if (i.charge.cappedOffMinor > 0)
+    lines.push({
+      description: 'Above the monthly usage cap you approved on Shopify',
+      taxableMinor: -i.charge.cappedOffMinor,
+    });
+  return lines;
+}
+
+// ---------------------------------------------------------------------------
+// Plain-words disclosure for Shopify-billed outcome plans (opt-in screen and statements)
+// ---------------------------------------------------------------------------
+
+/** Shopify's 30-day cycle against Nudgely's calendar-month statement. */
+export const SHOPIFY_OUTCOME_CYCLE_NOTE =
+  'Shopify bills the fixed fee every 30 days, counted from the day you approve. Your Nudgely statement runs by calendar month (India time). ' +
+  'Because the two do not line up, what Shopify bills in a month can differ slightly from that month’s statement: some months have two 30-day charges, ' +
+  'and the usage charge for a month is added to whichever Shopify cycle is open when the statement becomes final.';
+
+/** What happens to the Shopify charge after switching back. */
+export const SHOPIFY_OUTCOME_OPT_OUT_NOTE =
+  'After you switch back, the Shopify charge stays open until we post your last month’s usage charge (about 15 days after that month ends), then we cancel it. ' +
+  'In that time Shopify may bill one more 30-day fixed fee. If it does, we take it off your final month’s charge; if that charge is too small to cover it, Nudgely support refunds the rest.';
 
 /**
  * One app subscription by id (AppSubscription implements Node; verified on shopify.dev, Dec

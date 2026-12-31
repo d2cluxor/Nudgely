@@ -4,6 +4,8 @@ import {
   DEFAULT_OUTCOME_TERMS,
   OUTCOME_CHANNEL_LABELS,
   OUTCOME_DISPUTE_REASONS,
+  OUTCOME_FALLBACK_REASON_LABELS,
+  OUTCOME_FALLBACK_STATE_LABELS,
   OUTCOME_LINE_LABELS,
   formatPaise,
   formatRateBp,
@@ -12,6 +14,7 @@ import {
 } from '@nudgely/core';
 import {
   listOutcomeDisputes,
+  listOutcomeFallbacks,
   listOutcomeTerms,
   outcomeRevenue,
   type ConsoleOutcomePlan,
@@ -74,10 +77,11 @@ export default async function OutcomePricingConsolePage({
     : sp.status === 'all'
       ? null
       : 'open';
-  const [plans, revenue, disputes] = await Promise.all([
+  const [plans, revenue, disputes, fallbacks] = await Promise.all([
     listOutcomeTerms(appPool(), user.id),
     owner ? outcomeRevenue(appPool(), user.id) : Promise.resolve(null),
     listOutcomeDisputes(appPool(), user.id, status),
+    listOutcomeFallbacks(appPool(), user.id),
   ]);
 
   return (
@@ -126,6 +130,70 @@ export default async function OutcomePricingConsolePage({
             )}
           </Card>
         ) : null}
+
+        <Card className="space-y-3">
+          <h2 className="text-h4 font-semibold" id="fallback-title">
+            Billed by Nudgely instead of Shopify
+          </h2>
+          <p className="text-sm text-fg-muted">
+            Shopify-billed months that Shopify could no longer charge (app uninstalled or charge
+            cancelled before the usage charge). The part Shopify did not charge goes on a Nudgely
+            GST invoice paid through the gateway; without billing details it waits until the brand
+            adds them.
+          </p>
+          {fallbacks.length ? (
+            <table className="w-full text-sm" data-testid="outcome-fallbacks">
+              <thead className="text-left text-xs text-fg-muted">
+                <tr>
+                  <th className="py-1 font-medium">Brand</th>
+                  <th className="py-1 font-medium">Month</th>
+                  <th className="py-1 font-medium">Why</th>
+                  <th className="py-1 font-medium">State</th>
+                  <th className="py-1 font-medium">Invoice</th>
+                  <th className="py-1 font-medium">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {fallbacks.map((f) => (
+                  <tr key={f.statementId}>
+                    <td className="py-1">
+                      <Link
+                        href={`/admin/brands/${f.brand.id}`}
+                        className="text-primary hover:underline"
+                      >
+                        {f.brand.name}
+                      </Link>
+                    </td>
+                    <td className="py-1">{monthOf(f.month)}</td>
+                    <td className="py-1">
+                      {f.reason ? OUTCOME_FALLBACK_REASON_LABELS[f.reason] : '—'}
+                    </td>
+                    <td className="py-1">{OUTCOME_FALLBACK_STATE_LABELS[f.state]}</td>
+                    <td className="py-1 tabular-nums">
+                      {f.invoiceNumber
+                        ? `${f.invoiceNumber} · ${formatPaise(f.invoiceTotalMinor ?? 0)}`
+                        : '—'}
+                      {f.overlapCreditMinor > 0 ? (
+                        <span className="block text-xs text-fg-muted">
+                          Overlapping fixed fee credited {formatPaise(f.overlapCreditMinor)}
+                        </span>
+                      ) : null}
+                    </td>
+                    <td className="py-1">
+                      {f.status === 'paid'
+                        ? `Paid ${fmtTime(f.paidAt)}`
+                        : f.dueAt
+                          ? `Due ${fmtTime(f.dueAt)}`
+                          : 'Not issued yet'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <p className="text-sm text-fg-muted">None so far.</p>
+          )}
+        </Card>
 
         <section className="space-y-3" aria-labelledby="terms-title">
           <h2 id="terms-title" className="text-h4 font-semibold">

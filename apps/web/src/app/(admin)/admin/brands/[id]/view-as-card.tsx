@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import type { StaffLevel, ViewAsSession } from '@nudgely/db';
+import { staffReadsChats, type StaffLevel, type ViewAsSession } from '@nudgely/db';
 import { endViewAsAction } from '@/app/staff-actions';
 import type { FormState } from '@/app/actions';
 import { Card, fmtTime } from '@/components/admin-ui';
@@ -45,6 +45,8 @@ export function ViewAsCard({
       ? null
       : 'The brand has not allowed Nudgely support to make changes (their owner can turn it on in Settings › Team › Access review).';
   const here = mine && mine.workspaceId === workspaceId ? mine : null;
+  // 113: owner, developer and support staff may read chats when the brand allows it; sales never.
+  const readsChats = staffReadsChats(level);
 
   return (
     <Card title="View as brand">
@@ -98,7 +100,16 @@ export function ViewAsCard({
         {allowInbox
           ? `the brand lets support read chats (read only${inboxShowContacts ? ', with phone numbers and emails' : ', numbers and emails hidden'}). Every chat you open is shown to the brand.`
           : 'hidden. The brand’s owner can let support read it in Settings › Team › Access review.'}{' '}
-        Starting sends (journeys, campaigns, tests, replies, calls) is never possible from here.
+        Starting sends (journeys, campaigns, tests, replies, calls) is never possible from here, and
+        neither is publishing changes to a journey that is on: they are saved as a draft for the
+        brand’s team to publish.
+      </p>
+      <p className="mt-1 text-sm text-fg-muted" data-testid="view-as-chats-note">
+        {readsChats
+          ? allowInbox
+            ? 'You can read this brand’s chats.'
+            : 'You could read chats if the brand allows it.'
+          : 'You can’t read brand chats: sales staff can’t open them.'}
       </p>
       <h3 className="mt-5 text-sm font-semibold">Recent sessions</h3>
       {sessions.length ? (

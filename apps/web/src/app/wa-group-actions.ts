@@ -231,11 +231,12 @@ export async function postGroupAction(
     type: str(form, 'type') || 'text',
     templateId: str(form, 'templateId'),
   };
+  let sent: { members: number; estimateMinor: number } | undefined;
   try {
     const actor = await actorFor(slug, true);
     const file = await fileFrom(form, 'file');
     const type = values.type === 'template' ? 'template' : file ? 'media' : 'text';
-    await postToWaGroup(appPool(), actor, id, {
+    sent = await postToWaGroup(appPool(), actor, id, {
       type,
       text: values.text,
       templateId: values.templateId || null,
@@ -251,7 +252,11 @@ export async function postGroupAction(
     throw err;
   }
   revalidatePath(groupPath(slug, id));
-  return { ok: true, message: 'Sent to the group.' };
+  const cost =
+    sent && sent.estimateMinor > 0
+      ? ` About ₹${(sent.estimateMinor / 100).toFixed(2)} for ${sent.members} members.`
+      : '';
+  return { ok: true, message: `Sent to the group.${cost}` };
 }
 
 export async function inviteGroupAction(

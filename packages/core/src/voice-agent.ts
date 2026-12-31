@@ -149,6 +149,11 @@ export interface VoiceAgentSettings {
   outbound: { days: WeekDay[]; start: string; end: string };
   purposes: Record<VoicePurpose, { enabled: boolean; waitHours: number }>;
   maxCallSeconds: number;
+  /**
+   * Most calls the agent PLACES in a local day. Customer calls it answers never count and are
+   * never blocked by this (only by on/off, team hours and maxCallSeconds). The stored key stays
+   * `dailyCap` so saved settings keep working.
+   */
   dailyCap: number;
   /** Attempts per purpose and order; Meta revokes call permission after 4 unanswered calls. */
   maxAttempts: number;
@@ -353,7 +358,11 @@ export function validateVoiceAgentSettings(input: unknown): VoiceAgentSettings {
       VOICE_LIMITS.maxCallSeconds,
       'Longest call (seconds)',
     ),
-    dailyCap: intIn(raw.dailyCap ?? d.dailyCap, VOICE_LIMITS.dailyCap, 'Calls a day'),
+    dailyCap: intIn(
+      raw.dailyCap ?? d.dailyCap,
+      VOICE_LIMITS.dailyCap,
+      'Calls the agent places per day',
+    ),
     maxAttempts: intIn(
       raw.maxAttempts ?? d.maxAttempts,
       VOICE_LIMITS.maxAttempts,
@@ -487,7 +496,7 @@ export const OUTBOUND_BLOCK_TEXT: Record<OutboundBlock, string> = {
   wallet_empty: 'Your wallet balance is too low for AI calls.',
   outside_hours: 'Outside your calling hours.',
   quiet_hours: 'Inside your marketing quiet hours.',
-  daily_cap: 'Today’s AI call limit is reached.',
+  daily_cap: 'Today’s limit for calls the agent places is reached.',
   attempts_used: 'Already tried the most times allowed for this order.',
   no_phone: 'The customer has no phone number.',
   contact_gone: 'The contact was deleted.',
@@ -508,6 +517,7 @@ export interface OutboundCheck {
   standing: 'ok' | 'marketing_paused' | 'paused';
   walletOk: boolean;
   quietHours: QuietHours;
+  /** Calls the agent has PLACED today (outbound only; answered customer calls are not counted). */
   todayCount: number;
   attemptsSoFar: number;
   phone: string | null;

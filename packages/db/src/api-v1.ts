@@ -21,6 +21,7 @@ import { prepareContact, upsertPrepared } from './contacts';
 import type { IdentityHasher } from './identity-hasher';
 import { withWorkspace, type Pool, type Queryable } from './with-workspace';
 import { journeyHoldoutStatus } from './holdouts';
+import { STARTED_SQL } from './journeys';
 
 /**
  * Data behind the public REST API v1 (BUILD-PLAN B5, doc 06 §4). Every function takes the
@@ -714,14 +715,18 @@ export async function apiListJourneys(pool: Pool, p: ApiPrincipal, rid: string, 
   return run(pool, p, rid, async (db) => {
     const r = await db.query<Json & { id: string; created_at: Date }>(
       `select j.id, j.name, j.status, j.trigger_type, j.created_at,
-              (select count(*) from journey_enrollments e where e.journey_id = j.id and e.status in ('active', 'waiting'))::int as active
+              (select count(*) from journey_enrollments e where e.journey_id = j.id and e.status in ('active', 'waiting'))::int as active,
+              (select count(*) from journey_enrollments e where e.journey_id = j.id and ${STARTED_SQL})::int as started,
+              (select count(*) from journey_enrollments e where e.journey_id = j.id and not ${STARTED_SQL})::int as skipped_slot
          from journeys j where ($1::timestamptz is null or (j.created_at, j.id) < ($1, $2::uuid)) order by j.created_at desc, j.id desc limit $3`,
       [cur?.at ?? null, cur?.id ?? null, q.limit + 1],
     );
     const pg = page(r.rows, q.limit, (x) => x.created_at);
     return {
       object: 'list',
-      data: pg.data.map((j) => ({ object: 'journey', id: j.id, name: j.name, status: j.status, trigger: j.trigger_type, active_enrollments: j.active, created_at: iso(j.created_at) })),
+      data: pg.data.map((j) => ({ object: 'journey', id: j.id, name: j.name, status: j.status, trigger: j.trigger_type, active_enrollments: j.active,
+        // Skipped by the shared reorder slot (migration 110) never count as started.
+        started_enrollments: j.started, skipped_other_reorder_journey: j.skipped_slot, created_at: iso(j.created_at) })),
       has_more: pg.has_more, next_cursor: pg.next_cursor,
     };
   });

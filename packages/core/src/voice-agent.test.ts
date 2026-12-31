@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_VOICE_AGENT_SETTINGS,
   EMPTY_VOICE_STATE,
+  OUTBOUND_BLOCK_TEXT,
   addressUsable,
   asksForPaymentDetails,
   buildVoiceSystemPrompt,
@@ -166,6 +167,18 @@ describe('outbound rules', () => {
   it('respects the daily cap and attempts', () => {
     expect(outboundBlock(base({ todayCount: 100 }))).toBe('daily_cap');
     expect(outboundBlock(base({ attemptsSoFar: 2 }))).toBe('attempts_used');
+  });
+  it('the daily cap counts placed calls only and is labelled that way', () => {
+    expect(outboundBlock(base({ todayCount: 99 }))).toBeNull();
+    expect(OUTBOUND_BLOCK_TEXT.daily_cap).toMatch(/calls the agent places/);
+    expect(() =>
+      validateVoiceAgentSettings({ ...DEFAULT_VOICE_AGENT_SETTINGS, dailyCap: 0 }),
+    ).toThrow(/Calls the agent places per day/);
+  });
+  it('answering a customer never depends on the daily cap', () => {
+    // inboundPickup takes no call count at all: only on/off, team hours and ring time matter.
+    const s = S({ enabled: true, dailyCap: 1, inbound: { mode: 'always', ringSeconds: 20 } });
+    expect(inboundPickup(s, { now: TUE_22_IST, ringingSeconds: 0 })).toBe('now');
   });
   it('billing pause stops all calls; marketing pause only cart calls', () => {
     expect(outboundBlock(base({ standing: 'paused' }))).toBe('billing_paused');

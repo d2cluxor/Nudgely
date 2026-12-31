@@ -54,6 +54,7 @@ import {
   type WorkspaceRole,
   skipInfo,
 } from '@nudgely/core';
+import { groupMarketingForContactSql } from './wa-group-billing';
 import { approvedTemplate, messagingPolicies, sendRoute, type SendOutcome, type SendRequest } from './campaigns';
 import { libraryDraft } from '@nudgely/core/template-library';
 import { emailCommerceNeeds, templateCommerceNeeds, REC_STRATEGIES, type RecStrategy } from '@nudgely/core';
@@ -1505,6 +1506,13 @@ export async function journeyProblems(db: Queryable, def: JourneyDefinition): Pr
   return problems;
 }
 
+/**
+ * SQL (alias e): the enrollment really started the journey. One the shared reorder slot skipped
+ * (exit_reason REORDER_SLOT_SKIP, migration 110) did not, so it is left out of "Started" and every
+ * rate built on it, everywhere (journey list and page, API /v1/journeys, MCP list_journeys).
+ */
+export const STARTED_SQL = `coalesce(e.exit_reason, '') <> '${REORDER_SLOT_SKIP}'`;
+
 export interface JourneyListItem {
   id: string;
   name: string;
@@ -1513,7 +1521,10 @@ export interface JourneyListItem {
   triggerType: string;
   playbookKey: string | null;
   inProgress: number;
+  /** Started: enrollments the shared reorder slot skipped are not in here (see skippedReorderSlot). */
   entered: number;
+  /** Skipped because the other reorder journey already reminded the customer (migration 110). */
+  skippedReorderSlot: number;
   sent: number;
   goalMet: number;
   updatedAt: Date;
@@ -1524,10 +1535,11 @@ export interface JourneyListItem {
 export async function listJourneys(pool: Pool, actor: Actor): Promise<JourneyListItem[]> {
   assertCan(actor.role, 'journeys.read');
   return withWorkspace(pool, ctx(actor), async (db) => {
-    const r = await db.query<{ id: string; name: string; status: JourneyStatus; trigger_type: string; playbook_key: string | null; updated_at: Date; in_progress: number; entered: number; sent: number; goal_met: number }>(
+    const r = await db.query<{ id: string; name: string; status: JourneyStatus; trigger_type: string; playbook_key: string | null; updated_at: Date; in_progress: number; entered: number; skipped_slot: number; sent: number; goal_met: number }>(
       `select j.id, j.name, j.status, j.trigger_type, j.playbook_key, j.updated_at,
               (select count(*) from journey_enrollments e where e.journey_id = j.id and e.status in ('active', 'waiting'))::int as in_progress,
-              (select count(*) from journey_enrollments e where e.journey_id = j.id)::int as entered,
+              (select count(*) from journey_enrollments e where e.journey_id = j.id and ${STARTED_SQL})::int as entered,
+              (select count(*) from journey_enrollments e where e.journey_id = j.id and not ${STARTED_SQL})::int as skipped_slot,
               (select count(*) from messages m where m.journey_id = j.id and m.status in ('sent', 'delivered', 'read'))::int as sent,
               (select count(*) from journey_enrollments e where e.journey_id = j.id and e.exit_reason like 'goal:%')::int as goal_met
          from journeys j where j.status <> 'archived' order by j.created_at`,
@@ -1543,6 +1555,7 @@ export async function listJourneys(pool: Pool, actor: Actor): Promise<JourneyLis
       playbookKey: x.playbook_key,
       inProgress: x.in_progress,
       entered: x.entered,
+      skippedReorderSlot: x.skipped_slot,
       sent: x.sent,
       goalMet: x.goal_met,
       updatedAt: x.updated_at,
@@ -1588,7 +1601,8 @@ export interface JourneyDetail {
   steps: JourneyStep[];
   goals: string[];
   enrollments: EnrollmentRow[];
-  totals: { entered: number; inProgress: number; completed: number; goalMet: number; exited: number };
+  /** entered = started; enrollments the shared reorder slot skipped are only in skippedReorderSlot. */
+  totals: { entered: number; inProgress: number; completed: number; goalMet: number; exited: number; skippedReorderSlot: number };
   /** Set when the journey's messages quote the workspace's welcome code. */
   welcomeCode: { code: string | null } | null;
   /** COD-to-prepaid journeys: the discount and what the payment links did. */
@@ -1737,13 +1751,15 @@ export async function getJourney(pool: Pool, actor: Actor, id: string): Promise<
         where e.journey_id = $1 order by e.entered_at desc limit 50`,
       [id],
     );
-    const t = await db.query<{ entered: number; in_progress: number; completed: number; goal_met: number; exited: number }>(
-      `select count(*)::int as entered,
+    const t = await db.query<{ entered: number; in_progress: number; completed: number; goal_met: number; exited: number; skipped_slot: number }>(
+      `select count(*) filter (where ${STARTED_SQL})::int as entered,
+              count(*) filter (where not ${STARTED_SQL})::int as skipped_slot,
               count(*) filter (where status in ('active', 'waiting'))::int as in_progress,
               count(*) filter (where status = 'completed' and exit_reason is distinct from 'converted')::int as completed,
               count(*) filter (where exit_reason like 'goal:%' or exit_reason = 'converted')::int as goal_met,
-              count(*) filter (where status in ('exited', 'cancelled', 'failed') and coalesce(exit_reason, '') not like 'goal:%')::int as exited
-         from journey_enrollments where journey_id = $1`,
+              count(*) filter (where status in ('exited', 'cancelled', 'failed') and coalesce(exit_reason, '') not like 'goal:%'
+                               and ${STARTED_SQL})::int as exited
+         from journey_enrollments e where e.journey_id = $1`,
       [id],
     );
     return {
@@ -1772,7 +1788,10 @@ export async function getJourney(pool: Pool, actor: Actor, id: string): Promise<
         exitReason: x.exit_reason,
         waitingUntil: x.waiting_until,
       })),
-      totals: { entered: t.rows[0]!.entered, inProgress: t.rows[0]!.in_progress, completed: t.rows[0]!.completed, goalMet: t.rows[0]!.goal_met, exited: t.rows[0]!.exited },
+      totals: {
+        entered: t.rows[0]!.entered, inProgress: t.rows[0]!.in_progress, completed: t.rows[0]!.completed, goalMet: t.rows[0]!.goal_met,
+        exited: t.rows[0]!.exited, skippedReorderSlot: t.rows[0]!.skipped_slot,
+      },
       welcomeCode: def.nodes.some((n) => n.config.uses_welcome_code)
         ? { code: (await db.query<{ welcome_code: string | null }>(`select welcome_code from workspace_settings limit 1`)).rows[0]?.welcome_code ?? null }
         : null,
@@ -2722,8 +2741,9 @@ async function runSend(db: Queryable, workspaceId: string, e: EnrollmentRowFull,
     if (purpose === 'marketing' && settings.respect_frequency_caps !== false) {
       const c = await db.query<{ day: number; week: number }>(
         `select count(*) filter (where created_at > now() - interval '24 hours')::int as day, count(*)::int as week
-           from messages where contact_id = $1 and channel = 'whatsapp' and purpose = 'marketing'
-            and status in ('sending', 'sent', 'delivered', 'read') and created_at > now() - interval '7 days'`,
+           from (select created_at from messages where contact_id = $1 and channel = 'whatsapp' and purpose = 'marketing'
+                   and status in ('sending', 'sent', 'delivered', 'read') and created_at > now() - interval '7 days'
+                 union all ${groupMarketingForContactSql('$1')}) x`,
         [contact.id],
       );
       const n = c.rows[0]!;

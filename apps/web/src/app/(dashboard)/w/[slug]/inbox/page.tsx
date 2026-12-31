@@ -114,7 +114,7 @@ import { RetryMessageButton } from '@/components/smart-retry-forms';
 import { appPool } from '@/lib/db';
 import { sandboxChannelEnabled } from '@/lib/flags';
 import { requireMembership } from '@/lib/session';
-import { inboxAccess, maskChatRows } from '@/lib/view-as';
+import { inboxAccess, inboxHiddenText, maskChatRows } from '@/lib/view-as';
 
 export const metadata: Metadata = { title: 'Inbox' };
 export const dynamic = 'force-dynamic';
@@ -267,6 +267,7 @@ export default async function InboxPage({
   const { user, membership: realMembership, viewAs } = await requireMembership(slug);
   // Nudgely support viewing the brand (109): the inbox only when the brand allows it, always read
   // only (every button below uses the analyst role), contacts masked unless the brand shows them.
+  // 113: and never for sales staff (the database refuses them too).
   const access = inboxAccess(viewAs);
   const membership =
     access.kind === 'support' ? { ...realMembership, role: access.uiRole } : realMembership;
@@ -290,7 +291,7 @@ export default async function InboxPage({
           <p className="text-fg-muted" data-testid="inbox-hidden">
             {access.kind === 'member'
               ? 'Your role cannot see customer chats.'
-              : 'This brand has not let Nudgely support read its inbox. The owner can turn it on in Settings › Team › Access review.'}
+              : inboxHiddenText(access.kind === 'hidden' ? access.reason : 'brand')}
           </p>
         </main>
       </>

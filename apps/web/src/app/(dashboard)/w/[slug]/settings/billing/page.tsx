@@ -389,7 +389,11 @@ export default async function BillingPage({
                 <span className="block text-fg-muted">
                   {num(metaCount)} paid messages ({num(s.metaMessages.marketing)} marketing,{' '}
                   {num(s.metaMessages.utility)} utility, {num(s.metaMessages.authentication)}{' '}
-                  authentication).{' '}
+                  authentication)
+                  {s.groups.posts > 0
+                    ? `, plus ${num(s.groups.posts)} WhatsApp group post${s.groups.posts === 1 ? '' : 's'} reaching ${num(s.groups.deliveries)} members (≈ ${formatPaise(s.groups.amountMinor)}; Meta charges each member reached)`
+                    : ''}
+                  .{' '}
                   {s.messagingIncludesAgency
                     ? 'At your agency’s message prices: Meta bills its fees to you directly and your agency bills the rest.'
                     : 'Meta bills you directly; your Meta invoice is the final figure.'}

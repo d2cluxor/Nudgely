@@ -254,14 +254,28 @@ export function GroupComposer({
   templates,
   windowOpen,
   reply = false,
+  costLines,
 }: {
   action: Action;
   templates: TemplateOption[];
   windowOpen: boolean;
   reply?: boolean;
+  /** "About ₹X to send to N members" per kind of post (Meta charges each member reached). */
+  costLines?: { service: string; marketing: string; utility: string };
 }) {
   const [state, formAction, pending] = useActionState(action, {});
   const [mode, setMode] = useState<'text' | 'template'>(windowOpen ? 'text' : 'template');
+  const [templateId, setTemplateId] = useState<string>(state.values?.templateId ?? '');
+  const chosen = templates.find((t) => t.id === templateId);
+  const costLine = !costLines
+    ? null
+    : mode === 'text'
+      ? costLines.service
+      : chosen
+        ? chosen.category === 'marketing'
+          ? costLines.marketing
+          : costLines.utility
+        : null;
   return (
     <form
       action={formAction}
@@ -336,7 +350,8 @@ export function GroupComposer({
           Template
           <select
             name="templateId"
-            defaultValue={state.values?.templateId ?? ''}
+            value={templateId}
+            onChange={(e) => setTemplateId(e.target.value)}
             className={input}
             required
           >
@@ -355,6 +370,12 @@ export function GroupComposer({
           </span>
         </label>
       )}
+      {costLine ? (
+        <p className="text-sm text-fg-muted" data-testid="group-post-cost">
+          {costLine}. Meta bills you for each member it reaches, at your normal WhatsApp rates; it
+          counts in this month’s spend (Settings → Billing).
+        </p>
+      ) : null}
       <Notice state={state} />
       <button
         type="submit"

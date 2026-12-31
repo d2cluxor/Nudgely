@@ -286,8 +286,25 @@ describe.skipIf(!url)('AI voice agent against Postgres', () => {
     expect((await q<{ outcome: string }>(`select outcome from voice_sessions where id = $1`, [s.id]))[0]!.outcome).toBe('handover');
   });
 
+  it('the daily cap counts only calls the agent places; answering a customer is never capped', async () => {
+    // One call placed today (the COD call above) uses up a cap of 1 ...
+    await saveVoiceAgentSettings(pool, as(), settings({ dailyCap: 1, inbound: { mode: 'always', ringSeconds: 20 } }));
+    const before = await voiceAgentOverview(pool, as());
+    expect(before.today).toBe(1);
+    // ... yet a customer calling in is still answered.
+    const { id: callId } = await simulateInboundCall(pool, as(), { phone: phone(4), name: 'Ravi', offerSdp: sdp('offer') });
+    const r = await runVoiceAgent(pool, deps(), ws.workspaceId);
+    expect(r.pickedUp).toBe(1);
+    expect((await q<{ handled_by: string }>(`select handled_by from calls where id = $1`, [callId]))[0]!.handled_by).toBe('ai');
+    const after = await voiceAgentOverview(pool, as());
+    expect(after.today).toBe(1); // answered calls do not count toward the cap
+    expect(after.answeredToday).toBe(before.answeredToday + 1);
+  });
+
   it('overview counts and tenant hygiene', async () => {
     const o = await voiceAgentOverview(pool, as());
+    expect(o.last30.placed).toBe(1);
+    expect(o.last30.answeredCustomer).toBeGreaterThanOrEqual(1);
     expect(o.calling).toMatchObject({ connected: true, enabled: true, sandbox: true });
     expect(o.recent.length).toBeGreaterThanOrEqual(3);
     expect(o.last30.confirmed).toBe(1);

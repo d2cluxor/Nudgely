@@ -1493,6 +1493,46 @@ Jobs: `outcomeBilling` (per workspace) and `outcomeBillingSweep` (daily 00:47 UT
 - **Data export alert setting.** Each warehouse export now has "Alert me after this many failed runs in a row" (1–10, default 3) on Settings → Data export. The health alert uses it.
 - **Big databases.** Before updating a server with a lot of data that doesn't have migration 107 yet, run `db/ops/concurrent-indexes.sql`. It builds the large-table indexes without blocking writes, and the migration then skips them. See `db/ops/README-indexes.md` and the new step in `docs/DEPLOY.md`. New installs don't need this.
 
+## Product decisions (Phase J)
+
+The owner chose the recommended default for all 20 open decisions; each one, its reason and where it lives is in [docs/DECISIONS.md](docs/DECISIONS.md).
+
+### View as brand: live journeys and sales staff (migration 113)
+
+- **Live journeys stay with the brand.** In "make changes" mode, Nudgely staff can edit a journey and save their changes as a draft, but they cannot publish a new version onto a journey that is on, or apply a playbook update to it. Both would change what customers receive. Next to the publish button they see "Saved as a draft. The brand's team publishes it." If they try anyway, they get "Staff can't start sending for a brand." Paused and draft journeys work as before. Nobody receives a new version of those until the brand turns the journey on, and staff can't turn journeys on anyway. The database refuses the change as well (NV003).
+- **Sales staff don't read brand chats.** When a brand lets support read its inbox, only owner, developer and support staff can open it. Sales staff see the inbox as hidden, with the reason "Sales staff can't open brand chats.", and nothing is counted or logged as an inbox view. The console's "View as brand" card tells each staff member whether they can read chats.
+
+### Voice agent call cap and WhatsApp group costs (J2, migration 114)
+
+**AI voice agent: the daily cap is only for calls it places.** The setting is now called "Calls the agent places per day". Calls from customers that the agent answers don't count toward it and are never blocked by it. Answering depends only on the agent being on, your team hours and the longest call length. The voice agent page shows the two counts separately: calls placed (30 days and today, against your cap) and customer calls answered.
+
+**WhatsApp group posts now count toward your bill and limits, like other messages.** Meta charges a group message once for each member it is delivered to, at the normal 1:1 rates:
+
+- Marketing templates are always charged.
+- Utility templates are charged even when a member has written in the last 24 hours (since 1 Oct 2026).
+- Free-form text and files are free within your number's 1,000 free service messages a month, which are shared with 1:1 chats.
+
+- **Before you post**, the post form shows "About ₹X to send to N members" for the kind of post you picked. If you work with an agency, its message price is included.
+- **Same rules as campaigns:**
+  - Nothing goes out while sending is paused for billing.
+  - Marketing posts wait while marketing is paused.
+  - A marketing post counts against your frequency limits (Settings → Sending). It counts for the group, and for each member's own 1:1 marketing limit.
+  - A group with no members can't be posted to.
+- **After sending**, the charge follows the members Meta says it reached, or the member count at send time until Meta reports. If Meta's webhook marks a delivery as free, it costs nothing. Each post shows its cost in the group chat. **Settings → Billing → This month's spend** includes group posts in the Meta estimate. Group deliveries also count toward your monthly messages.
+- **Meta bills group posts to you directly**, the same as all WhatsApp messages on your own number. Nudgely does not take them from your wallet, so you never pay twice.
+
+### Outcome pricing through Shopify: invoice fallback and clearer disclosure (migration 115)
+
+- **When Shopify can no longer charge a month.** Sometimes the Nudgely app is uninstalled, or the Shopify charge is cancelled (also after switching back), before a month's outcome fee was charged through Shopify. In that case Nudgely bills the part Shopify did not charge on its own GST invoice: SAC from the supplier settings, 18% GST, IGST or CGST+SGST depending on the billing profile's state. The fixed fee Shopify already billed is never charged again. The brand pays the invoice from the statement page, through the same payment gateway that direct-billed brands use. The statement records this as charge path `invoice_fallback`.
+- **No billing details yet?** The statement waits as "Awaiting billing details". No GST invoice number is used until the details exist. Owners and admins get a bell notification and an email asking them to add the details. The invoice is issued as soon as they save them, or in the next daily run, and they are told again.
+- **The console** (Outcome pricing) has a "Billed by Nudgely instead of Shopify" table: brand, month, why, state, invoice and payment status.
+- **Plain words on the 30-day cycle.** The opt-in screen, the opt-in checkbox, the switch-back form and every Shopify-billed statement explain two things. First, Shopify bills the fixed fee every 30 days while the Nudgely statement runs by calendar month, so amounts can differ slightly from month to month. Second, after switching back, Shopify may bill one more fixed fee before the final month is settled.
+- **That extra fixed fee is credited.** A 30-day renewal that Shopify bills after the brand switched back (and before the Shopify charge stops) is taken off the final month's charge. If that charge is too small to cover it, the statement says Nudgely support will refund the rest.
+
+### Journeys: customers skipped by the shared reorder slot are not "Started"
+
+Sometimes a customer is skipped because the other reorder journey ("Running low? (predicted)" or "Time to reorder") already reminded them. Those customers no longer count in a journey's "Started" total, in "Left early" or in the goal rate. They are shown as a separate "Skipped (other reorder journey)" count on the journey list and the journey page. The same split applies in the API: `GET /v1/journeys` now returns `started_enrollments` and `skipped_other_reorder_journey`, and the MCP `list_journeys` tool returns them too. A skipped customer's timeline shows only why they were skipped, not "Started".
+
 ## Security programme (ISO 27001 / SOC 2 — console → Compliance)
 
 There is **no certificate yet**. This builds the evidence an auditor asks for, so it piles up as

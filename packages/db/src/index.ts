@@ -106,6 +106,7 @@ export * from './subscriptions';
 export * from './view-as';
 export * from './ad-promotions';
 export * from './wa-groups';
+export * from './wa-group-billing';
 export * from './outcome-pricing';
 export * from './warehouse';
 export * from './benchmarks';

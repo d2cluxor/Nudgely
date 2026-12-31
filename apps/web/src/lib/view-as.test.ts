@@ -2,9 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { ROUTE_HANDLER_PATH } from './security-headers';
 import {
   VIEW_AS_DIGEST,
+  VIEW_AS_LIVE_PUBLISH_NOTE,
+  VIEW_AS_NO_SEND_MESSAGE,
   ViewAsBlockedError,
   ViewAsSendBlockedError,
   inboxAccess,
+  inboxHiddenText,
+  viewAsBlocksLiveJourneyChange,
   isActionRequest,
   maskChatRows,
   minutesLeft,
@@ -58,8 +62,11 @@ describe('view as brand helpers', () => {
 
   it('inbox: members use their role; support only with the brand switch, read only, masked by default', () => {
     expect(inboxAccess(undefined)).toEqual({ kind: 'member' });
-    expect(inboxAccess({ inbox: false, inboxContacts: true })).toEqual({ kind: 'hidden' });
-    const masked = inboxAccess({ inbox: true, inboxContacts: false });
+    expect(inboxAccess({ inbox: false, inboxContacts: true, staffInbox: true })).toEqual({
+      kind: 'hidden',
+      reason: 'brand',
+    });
+    const masked = inboxAccess({ inbox: true, inboxContacts: false, staffInbox: true });
     expect(masked).toMatchObject({ kind: 'support', maskContacts: true, profileRole: 'analyst' });
     if (masked.kind !== 'support') throw new Error('expected support');
     // Reads chats (customers' messages show), can never reply, note, assign or send.
@@ -72,9 +79,35 @@ describe('view as brand helpers', () => {
     ] as const)
       expect(can(masked.uiRole, p), p).toBe(false);
     expect(can(masked.profileRole, 'contacts.read_pii')).toBe(false);
-    const shown = inboxAccess({ inbox: true, inboxContacts: true });
+    const shown = inboxAccess({ inbox: true, inboxContacts: true, staffInbox: true });
     expect(shown).toMatchObject({ kind: 'support', maskContacts: false });
     if (shown.kind === 'support') expect(can(shown.profileRole, 'contacts.read_pii')).toBe(true);
+  });
+
+  it('inbox (113): sales staff never open brand chats, even when the brand allows support', () => {
+    expect(inboxAccess({ inbox: true, inboxContacts: true, staffInbox: false })).toEqual({
+      kind: 'hidden',
+      reason: 'staff_level',
+    });
+    // The brand switch is checked first: off reads as the brand's choice for everyone.
+    expect(inboxAccess({ inbox: false, inboxContacts: false, staffInbox: false })).toEqual({
+      kind: 'hidden',
+      reason: 'brand',
+    });
+    expect(inboxHiddenText('staff_level')).toBe("Sales staff can't open brand chats.");
+    expect(inboxHiddenText('brand')).toMatch(/has not let Nudgely support read its inbox/);
+  });
+
+  it('live journeys (113): view-as keeps changes as a draft; the brand publishes', () => {
+    const viewAs = { mode: 'write' as const };
+    expect(viewAsBlocksLiveJourneyChange(viewAs, 'active')).toBe(true);
+    for (const status of ['paused', 'draft', 'archived', null, undefined])
+      expect(viewAsBlocksLiveJourneyChange(viewAs, status), String(status)).toBe(false);
+    expect(viewAsBlocksLiveJourneyChange(undefined, 'active')).toBe(false);
+    expect(viewAsBlocksLiveJourneyChange(null, 'active')).toBe(false);
+    expect(VIEW_AS_LIVE_PUBLISH_NOTE).toBe("Saved as a draft. The brand's team publishes it.");
+    expect(new ViewAsSendBlockedError().message).toBe(VIEW_AS_NO_SEND_MESSAGE);
+    expect(VIEW_AS_NO_SEND_MESSAGE).toMatch(/^Staff can't start sending for a brand/);
   });
 
   it('masks chat-list numbers and emails only when asked', () => {

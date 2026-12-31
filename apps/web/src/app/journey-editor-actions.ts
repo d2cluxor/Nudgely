@@ -5,6 +5,7 @@ import { redirect } from 'next/navigation';
 import type { DefinitionProblem } from '@nudgely/core';
 import {
   JourneyError,
+  isViewAsSendBlocked,
   createBlankJourney,
   discardJourneyDraft,
   publishJourneyDraft,
@@ -13,7 +14,8 @@ import {
   saveJourneyDraft,
 } from '@nudgely/db';
 import { appPool } from '@/lib/db';
-import { requireMembership } from '@/lib/session';
+import { requireMembership, requireNoLiveJourneyChangeDuringViewAs } from '@/lib/session';
+import { VIEW_AS_NO_SEND_MESSAGE, ViewAsSendBlockedError } from '@/lib/view-as';
 import type { FormState } from './actions';
 
 async function actorFor(slug: string) {
@@ -24,6 +26,8 @@ async function actorFor(slug: string) {
 function friendly(err: unknown): string | null {
   if (err instanceof JourneyError) return err.message;
   if (err instanceof Error && err.name === 'ForbiddenError') return 'Your role cannot do this.';
+  if (isViewAsSendBlocked(err) || err instanceof ViewAsSendBlockedError)
+    return VIEW_AS_NO_SEND_MESSAGE;
   return null;
 }
 
@@ -71,6 +75,8 @@ export async function publishJourneyAction(
   const actor = await actorFor(slug);
   let result;
   try {
+    // Publishing onto a live journey changes what customers receive: the brand's team does it (113).
+    await requireNoLiveJourneyChangeDuringViewAs(slug, id);
     result = await publishJourneyDraft(appPool(), actor, id, {
       note: String(form.get('note') ?? ''),
     });

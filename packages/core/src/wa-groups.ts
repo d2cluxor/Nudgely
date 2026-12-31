@@ -1,3 +1,5 @@
+import { META_PLANNING_RATE_INR } from './campaigns';
+import { messagesCostMinor } from './agency-markup';
 import { metaPhoneToE164, cleanBsuid } from './meta-whatsapp';
 
 /**
@@ -420,6 +422,8 @@ export type GroupEvent =
       /** How many members this webhook covers (delivered and read come aggregated). */
       count: number;
       errorCode: string | null;
+      /** Meta's pricing object, when this status carries one (delivered or read). */
+      pricing: { billable: boolean | null; type: string | null; category: string | null } | null;
       at: Date;
     };
 
@@ -661,6 +665,24 @@ export function parseGroupMessage(message: unknown, contacts: unknown[] = []): G
   };
 }
 
+/** A status object's `pricing` ({ billable, pricing_model, type, category }), or null. */
+function groupStatusPricing(
+  v: unknown,
+): { billable: boolean | null; type: string | null; category: string | null } | null {
+  const p = obj(v);
+  if (!p) return null;
+  const type = clip(str(p.type), 60);
+  const billable =
+    typeof p.billable === 'boolean'
+      ? p.billable
+      : type === 'free_group_customer_service'
+        ? false
+        : type === 'regular'
+          ? true
+          : null;
+  return { billable, type, category: clip(str(p.category), 40) };
+}
+
 /** Status objects of group messages, aggregated per message and status. */
 export function parseGroupStatuses(statuses: unknown[]): GroupEvent[] {
   const byKey = new Map<string, Extract<GroupEvent, { kind: 'group_message_status' }>>();
@@ -675,9 +697,11 @@ export function parseGroupStatuses(statuses: unknown[]): GroupEvent[] {
     )
       continue;
     const key = `${id}:${status}`;
+    const pricing = groupStatusPricing(o.pricing);
     const cur = byKey.get(key);
     if (cur) {
       cur.count++;
+      if (!cur.pricing && pricing) cur.pricing = pricing;
       continue;
     }
     const err = obj(arr(o.errors)[0]);
@@ -688,6 +712,7 @@ export function parseGroupStatuses(statuses: unknown[]): GroupEvent[] {
       status,
       count: 1,
       errorCode: err ? str(err.code) : null,
+      pricing,
       at: at(o.timestamp),
     });
   }
@@ -815,4 +840,180 @@ export function inviteOverrides(
     )
       out[slot] = inviteLink;
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// What a group post costs (migration 114)
+// ---------------------------------------------------------------------------
+/**
+ * Meta's Groups pricing (checked 31 Dec 2026,
+ * https://developers.facebook.com/documentation/business-messaging/whatsapp/groups/pricing):
+ *  - Charged once per member a billable message is DELIVERED to (5 members reached = 5 charges).
+ *  - Rates are the same as 1:1 per-message rates. Categories: group_marketing (templates, always
+ *    billable), group_utility (templates; from 1 Oct 2026 billable even inside the group's service
+ *    window, before that free inside it), group_service (free-form text and files; from 1 Oct 2026
+ *    free only while the number is inside its 1,000-a-month service free tier, shared with 1:1
+ *    service messages; before that free inside the window).
+ *  - Group utility messages get no volume-tier discounts.
+ *  - Status webhooks carry `pricing` ({ billable, pricing_model, type, category }); `type` is
+ *    `regular` for billable and `free_group_customer_service` for free deliveries.
+ *  - Delivered and read statuses come as one aggregated webhook holding several status objects
+ *    (one per member reached, as far as the docs show [VERIFY]); `delivered` may be skipped when a
+ *    member reads at once, so read counts as reached too.
+ */
+export type GroupPricingCategory = 'group_marketing' | 'group_utility' | 'group_service';
+export const GROUP_PRICING_CATEGORIES: readonly GroupPricingCategory[] = [
+  'group_marketing',
+  'group_utility',
+  'group_service',
+];
+/** Service (free-form) deliveries free per number per month, shared with 1:1 service messages. */
+export const SERVICE_FREE_TIER_PER_MONTH = 1000;
+/** When Meta's 1 Oct 2026 rules start (utility billable in the window, service free tier). */
+export const GROUP_PRICING_2026_10 = new Date('2026-09-30T18:30:00Z'); // 1 Oct 2026, 00:00 IST
+/**
+ * Planning rate for a service message past the free tier, in INR. Meta's INR rate card is not on
+ * the docs pages we can read; we plan with the utility rate until checked [VERIFY].
+ */
+export const SERVICE_PLANNING_RATE_INR = META_PLANNING_RATE_INR.utility;
+
+export function groupPricingCategory(
+  type: string,
+  templateCategory?: string | null,
+): GroupPricingCategory {
+  if (type !== 'template') return 'group_service';
+  return templateCategory === 'marketing' ? 'group_marketing' : 'group_utility';
+}
+
+/** Planning rate per delivered member in INR (before any agency markup). */
+export function groupRateInr(category: GroupPricingCategory): number {
+  if (category === 'group_marketing') return META_PLANNING_RATE_INR.marketing;
+  if (category === 'group_utility') return META_PLANNING_RATE_INR.utility;
+  return SERVICE_PLANNING_RATE_INR;
+}
+
+export interface GroupCostInput {
+  category: GroupPricingCategory;
+  members: number;
+  /** A member wrote in the last 24 hours. */
+  windowOpen: boolean;
+  /** Service deliveries this number already used this month (group and 1:1). */
+  serviceUsedThisMonth: number;
+  /** Agency per-message markup in percent (E6), 0 when none. */
+  markupPercent: number;
+  at?: Date;
+}
+
+export interface GroupCostEstimate {
+  category: GroupPricingCategory;
+  members: number;
+  /** Members whose delivery is expected to be charged. */
+  billableMembers: number;
+  perMemberInr: number;
+  /** Meta's part, in paise. */
+  metaMinor: number;
+  /** The agency's markup on top, in paise (0 without an agency). */
+  markupMinor: number;
+  totalMinor: number;
+}
+
+/** What a post to `members` people is expected to cost under Meta's rules at `at`. */
+export function estimateGroupPostCost(i: GroupCostInput): GroupCostEstimate {
+  const at = i.at ?? new Date();
+  const members = Math.max(0, Math.floor(i.members));
+  const after = at.getTime() >= GROUP_PRICING_2026_10.getTime();
+  let billable = members;
+  if (i.category === 'group_utility' && !after && i.windowOpen) billable = 0;
+  if (i.category === 'group_service') {
+    if (!after)
+      billable = 0; // free-form only goes out inside the window, which was free
+    else {
+      const freeLeft = Math.max(
+        0,
+        SERVICE_FREE_TIER_PER_MONTH - Math.max(0, i.serviceUsedThisMonth),
+      );
+      billable = Math.max(0, members - freeLeft);
+    }
+  }
+  const rate = groupRateInr(i.category);
+  const metaMinor = messagesCostMinor(rate, billable, 0);
+  const totalMinor = messagesCostMinor(rate, billable, i.markupPercent);
+  return {
+    category: i.category,
+    members,
+    billableMembers: billable,
+    perMemberInr: rate,
+    metaMinor,
+    markupMinor: totalMinor - metaMinor,
+    totalMinor,
+  };
+}
+
+/** "About ₹4.32 to send to 5 members" (or free). */
+export function groupCostLine(e: Pick<GroupCostEstimate, 'members' | 'totalMinor'>): string {
+  const who = `${e.members} member${e.members === 1 ? '' : 's'}`;
+  if (e.totalMinor <= 0) return `Free to send to ${who}`;
+  const rupees = (e.totalMinor / 100).toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return `About ₹${rupees} to send to ${who}`;
+}
+
+export interface GroupChargeInput {
+  category: GroupPricingCategory;
+  membersAtSend: number;
+  /** Members reached so far (delivered or read status objects); null when none reported yet. */
+  reached: number | null;
+  /** From the webhook's pricing object: false = free (free_group_customer_service). */
+  billable: boolean | null;
+  /** What we expected to charge per member at post time (0 when expected free). */
+  expectedBillableMembers: number;
+  markupPercent: number;
+  failed: boolean;
+}
+
+/**
+ * What a sent post actually costs: members reached (from delivered/read statuses) when Meta has
+ * reported any, otherwise members at send time. Meta's own `pricing.billable` wins over our guess.
+ */
+export function groupPostCharge(i: GroupChargeInput): {
+  members: number;
+  metaMinor: number;
+  totalMinor: number;
+} {
+  // Meta charges per member actually reached, so reported deliveries win over the send-time count.
+  const members = i.reached !== null && i.reached > 0 ? i.reached : Math.max(0, i.membersAtSend);
+  if (i.failed && !(i.reached && i.reached > 0)) return { members: 0, metaMinor: 0, totalMinor: 0 };
+  let billableMembers: number;
+  if (i.billable === false) billableMembers = 0;
+  else if (i.billable === true) billableMembers = members;
+  else
+    billableMembers = Math.min(
+      members,
+      i.membersAtSend > 0 ? Math.round((members * i.expectedBillableMembers) / i.membersAtSend) : 0,
+    );
+  const rate = groupRateInr(i.category);
+  return {
+    members,
+    metaMinor: messagesCostMinor(rate, billableMembers, 0),
+    totalMinor: messagesCostMinor(rate, billableMembers, i.markupPercent),
+  };
+}
+
+/**
+ * Marketing posts to one group count against the brand's frequency caps (per 24 hours and per 7
+ * days), like a marketing message to each member would. Null when the post may go out.
+ */
+export function groupMarketingCapBlock(i: {
+  postsLastDay: number;
+  postsLastWeek: number;
+  cap: number;
+  weeklyCap: number;
+}): string | null {
+  if (i.cap > 0 && i.postsLastDay >= i.cap)
+    return `This group already got ${i.postsLastDay} marketing post${i.postsLastDay === 1 ? '' : 's'} today, your limit per customer (Settings → Sending). Post again tomorrow.`;
+  if (i.weeklyCap > 0 && i.postsLastWeek >= i.weeklyCap)
+    return `This group already got ${i.postsLastWeek} marketing posts this week, your weekly limit per customer (Settings → Sending).`;
+  return null;
 }

@@ -65,14 +65,31 @@ export class ViewAsBlockedError extends Error {
   }
 }
 
+/** 109: the words shown when a view-as session tries to start sending to customers. */
+export const VIEW_AS_NO_SEND_MESSAGE =
+  "Staff can't start sending for a brand. Ask the brand to turn this on themselves.";
+
 /** 109: make-changes mode tried something that would start sending to the brand's customers. */
 export class ViewAsSendBlockedError extends ViewAsBlockedError {
   constructor() {
-    super(
-      "Staff can't start sending for a brand. Ask the brand to turn this on themselves.",
-      VIEW_AS_DIGEST.noSend,
-    );
+    super(VIEW_AS_NO_SEND_MESSAGE, VIEW_AS_DIGEST.noSend);
   }
+}
+
+/** 113: shown next to the publish button on a live journey during a view-as session. */
+export const VIEW_AS_LIVE_PUBLISH_NOTE = "Saved as a draft. The brand's team publishes it.";
+
+/**
+ * 113: true when this request is a view-as session and the journey is on. Then a new version may
+ * not be published onto it and a playbook update may not be applied (both change what customers
+ * receive); editing and saving the draft stays allowed. Paused and draft journeys are not
+ * affected: their new versions reach nobody until the brand turns them on.
+ */
+export function viewAsBlocksLiveJourneyChange(
+  viewAs: unknown,
+  status: string | null | undefined,
+): boolean {
+  return Boolean(viewAs) && status === 'active';
 }
 
 export type ViewAsErrorKind = 'read_only' | 'no_send' | 'blocked';
@@ -113,11 +130,16 @@ export function viewAsErrorKind(
 export interface ViewAsInboxSwitches {
   inbox: boolean;
   inboxContacts: boolean;
+  /** 113: this staff member's level may read brand chats (owner, developer, support; not sales). */
+  staffInbox: boolean;
 }
+
+/** 113: why the inbox is hidden from a view-as session. */
+export type InboxHiddenReason = 'brand' | 'staff_level';
 
 export type InboxAccess =
   | { kind: 'member' }
-  | { kind: 'hidden' }
+  | { kind: 'hidden'; reason: InboxHiddenReason }
   | {
       kind: 'support';
       /** Role used to read chats (has timeline.read, so customers' messages show). */
@@ -131,13 +153,14 @@ export type InboxAccess =
 
 /**
  * Inbox access for this request. Brand members: their own role decides. Nudgely support (any
- * mode): only when the brand turned on "Let support read the inbox", always read only (no
- * replies, notes or assignment), with phone numbers and emails masked unless the brand chose to
- * show them.
+ * mode): only when the brand turned on "Let support read the inbox" and the staff member is
+ * owner, developer or support level (113: never sales), always read only (no replies, notes or
+ * assignment), with phone numbers and emails masked unless the brand chose to show them.
  */
 export function inboxAccess(viewAs: ViewAsInboxSwitches | null | undefined): InboxAccess {
   if (!viewAs) return { kind: 'member' };
-  if (!viewAs.inbox) return { kind: 'hidden' };
+  if (!viewAs.inbox) return { kind: 'hidden', reason: 'brand' };
+  if (viewAs.staffInbox !== true) return { kind: 'hidden', reason: 'staff_level' };
   return {
     kind: 'support',
     readRole: 'support',
@@ -145,6 +168,13 @@ export function inboxAccess(viewAs: ViewAsInboxSwitches | null | undefined): Inb
     uiRole: 'analyst',
     maskContacts: !viewAs.inboxContacts,
   };
+}
+
+/** 113: the "inbox hidden" words for a view-as session. */
+export function inboxHiddenText(reason: InboxHiddenReason): string {
+  return reason === 'staff_level'
+    ? "Sales staff can't open brand chats."
+    : 'This brand has not let Nudgely support read its inbox. The owner can turn it on in Settings › Team › Access review.';
 }
 
 /** Masks the phone (and email) on chat-list rows when support may not see them. */

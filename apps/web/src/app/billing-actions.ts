@@ -2,9 +2,11 @@
 
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
-import type { BillingInterval } from '@nudgely/core';
+import { billingNoticeEmail, type BillingInterval } from '@nudgely/core';
 import {
   BillingError,
+  billingNoticeRecipients,
+  issueAwaitingOutcomeInvoices,
   cancelAtPeriodEnd,
   keepCurrentPlan,
   paySandboxPayment,
@@ -13,6 +15,8 @@ import {
 } from '@nudgely/db';
 import { checkoutDeps, platformBilling } from '@/lib/billing';
 import { appPool } from '@/lib/db';
+import { mailer } from '@/lib/mailer';
+import { appBaseUrl } from '@/lib/shopify';
 import { requireRealMembership as requireMembership, verificationBlock } from '@/lib/session';
 import type { FormState } from './actions';
 
@@ -64,8 +68,40 @@ export async function saveBillingProfileAction(
     if (msg) return { error: msg, values };
     throw err;
   }
+  // An outcome invoice waiting for these details (Shopify could not charge a month) is issued now.
+  await issueOutcomeInvoicesWaiting(actor.workspaceId);
   revalidatePath(`/w/${slug}/settings/billing`);
+  revalidatePath(`/w/${slug}/settings/billing/outcome`);
   return { ok: true };
+}
+
+async function issueOutcomeInvoicesWaiting(workspaceId: string): Promise<void> {
+  try {
+    const notices = await issueAwaitingOutcomeInvoices(
+      appPool(),
+      workspaceId,
+      platformBilling().supplier,
+    );
+    if (!notices.length) return;
+    const to = await billingNoticeRecipients(appPool(), workspaceId);
+    if (!to) return;
+    for (const n of notices)
+      for (const email of to.emails)
+        await mailer()
+          .send(
+            billingNoticeEmail({
+              to: email,
+              brandName: to.brandName,
+              type: n.type,
+              payload: n.payload,
+              url: `${appBaseUrl()}/w/${to.slug}/settings/billing/outcome`,
+              policyUrl: `${appBaseUrl()}/billing-policy`,
+            }),
+          )
+          .catch(() => undefined);
+  } catch {
+    // The daily outcome-billing run issues it anyway.
+  }
 }
 
 /** Plan purchase or wallet top-up: sends the browser to Cashfree or Razorpay (or the test page). */

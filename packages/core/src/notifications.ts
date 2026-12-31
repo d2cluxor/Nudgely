@@ -74,6 +74,25 @@ export function describeNotification(
         tone: Number.isFinite(fee) && fee > 0 ? 'warning' : 'info',
       };
     }
+    case 'billing_outcome_fallback': {
+      const sid = id(payload.statement_id);
+      const total = Number(payload.total_minor);
+      const awaiting = payload.state === 'awaiting_billing_details';
+      return {
+        title: awaiting
+          ? `Add billing details for your ${str(payload.month) ?? 'last'} outcome invoice`
+          : `Outcome invoice for ${str(payload.month) ?? 'last month'}`,
+        body: awaiting
+          ? 'Shopify could not charge this month, so we bill it on a Nudgely GST invoice. Add your billing details so we can issue it.'
+          : `Shopify could not charge this month, so it is on a Nudgely GST invoice${Number.isFinite(total) && total > 0 ? ` of ₹${(total / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })} incl. GST` : ''}. Pay it from the statement.`,
+        href: awaiting
+          ? '/settings/billing#details-title'
+          : sid
+            ? `/settings/billing/outcome/${sid}`
+            : '/settings/billing/outcome',
+        tone: 'warning',
+      };
+    }
     case 'billing_outcome_dispute': {
       const credit = Number(payload.credit_minor);
       const sid = id(payload.statement_id);

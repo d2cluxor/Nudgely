@@ -37,6 +37,11 @@ export interface ViewAsSession {
   inboxContacts: boolean;
   /** 109: inbox and conversation views in this session. */
   inboxViews: number;
+  /**
+   * 113: this staff member's level may read brand chats (owner, developer, support; never sales).
+   * Both this and `inbox` must be true for the inbox to open.
+   */
+  staffInbox: boolean;
 }
 
 export interface ViewAsMembership extends ViewAsSession {
@@ -72,6 +77,14 @@ export const VIEW_AS_NO_SEND = 'NV003';
 export function isViewAsWriteBlocked(err: unknown): boolean {
   const code = (err as { code?: string } | null)?.code;
   return code === VIEW_AS_READ_ONLY || code === VIEW_AS_BLOCKED || code === VIEW_AS_NO_SEND;
+}
+
+/** 113: staff levels that may read brand chats in a view-as session (never sales). */
+export const VIEW_AS_CHAT_LEVELS = ['owner', 'developer', 'support'] as const;
+
+/** 113: true when this staff level may read brand chats (mirrors app.view_as_staff_reads_chats). */
+export function staffReadsChats(level: string | null | undefined): boolean {
+  return (VIEW_AS_CHAT_LEVELS as readonly string[]).includes(level ?? '');
 }
 
 /** True for the database refusing a view-as session to start sending to customers. */
@@ -319,6 +332,7 @@ export function supportAccessState(pool: Pool, actor: Actor, limit = 50): Promis
         inbox: allowInbox,
         inboxContacts: allowInbox && showContacts,
         inboxViews: s.inbox_views,
+        staffInbox: staffReadsChats(s.staff_level),
         conversations: convs.get(s.id) ?? [],
       })),
     };
@@ -378,6 +392,19 @@ export async function setSupportWriteAccess(pool: Pool, actor: Actor, allow: boo
        values ($1, 'user', $2, 'support_access.changed', 'workspace_support_access', $3, $4)`,
       [actor.workspaceId, actor.userId, { allow_changes: prev.rows[0]?.allow_changes ?? false }, { allow_changes: allow }],
     );
+  });
+}
+
+/**
+ * 113: true when this journey is on (status active). A view-as session may edit and save its
+ * draft but not publish a new version onto it or apply a playbook update: the brand's team
+ * publishes. The database refuses it too (NV003).
+ */
+export async function isJourneyLive(pool: Pool, actor: Pick<Actor, 'workspaceId' | 'userId'>, journeyId: string): Promise<boolean> {
+  if (!UUID_RE.test(journeyId)) return false;
+  return withWorkspace(pool, { workspaceId: actor.workspaceId, userId: actor.userId, actorType: 'user' }, async (db) => {
+    const r = await db.query<{ status: string }>('select status::text as status from journeys where id = $1', [journeyId]);
+    return r.rows[0]?.status === 'active';
   });
 }
 

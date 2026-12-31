@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Workflow } from 'lucide-react';
-import { can } from '@nudgely/core';
+import { REORDER_SLOT_SKIP_LABEL, can } from '@nudgely/core';
 import {
   describePrepaidDiscount,
   exitLabel,
@@ -27,6 +27,7 @@ import { EnrollmentStatusBadge, JourneyStatusBadge } from '@/components/journey-
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
 import { requireMembership } from '@/lib/session';
+import { VIEW_AS_NO_SEND_MESSAGE, viewAsBlocksLiveJourneyChange } from '@/lib/view-as';
 
 export const metadata: Metadata = { title: 'Journey' };
 
@@ -63,7 +64,7 @@ export default async function JourneyPage({
   params: Promise<{ slug: string; id: string }>;
 }) {
   const { slug, id } = await params;
-  const { user, membership } = await requireMembership(slug);
+  const { user, membership, viewAs } = await requireMembership(slug);
   if (!can(membership.role, 'journeys.read')) notFound();
   const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
   const j = await getJourney(appPool(), actor, id);
@@ -137,12 +138,19 @@ export default async function JourneyPage({
                 <li key={c}>{c}</li>
               ))}
             </ul>
-            <PlaybookUpdateForm
-              action={applyPlaybookUpdateAction.bind(null, slug, j.id)}
-              needs={j.update.needs}
-              templates={j.update.templates}
-              live={j.status === 'active'}
-            />
+            {viewAsBlocksLiveJourneyChange(viewAs, j.status) ? (
+              // 113: a live journey's update changes what customers receive; the brand applies it.
+              <p className="text-sm text-fg-muted" data-testid="view-as-update-note">
+                {VIEW_AS_NO_SEND_MESSAGE}
+              </p>
+            ) : (
+              <PlaybookUpdateForm
+                action={applyPlaybookUpdateAction.bind(null, slug, j.id)}
+                needs={j.update.needs}
+                templates={j.update.templates}
+                live={j.status === 'active'}
+              />
+            )}
           </section>
         ) : null}
 
@@ -166,20 +174,38 @@ export default async function JourneyPage({
           <h2 id="totals-title" className="sr-only">
             Totals
           </h2>
-          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-            {[
-              ['Started', j.totals.entered],
-              ['In progress', j.totals.inProgress],
-              ['Goal reached', j.totals.goalMet],
-              ['Reached the end', j.totals.completed],
-              ['Left early', j.totals.exited],
-            ].map(([label, value]) => (
+          <dl
+            className={`grid grid-cols-2 gap-3 ${j.totals.skippedReorderSlot ? 'sm:grid-cols-6' : 'sm:grid-cols-5'}`}
+          >
+            {(
+              [
+                ['Started', j.totals.entered, ''],
+                ['In progress', j.totals.inProgress, ''],
+                ['Goal reached', j.totals.goalMet, pct(j.totals.goalMet, j.totals.entered)],
+                ['Reached the end', j.totals.completed, ''],
+                ['Left early', j.totals.exited, ''],
+                ...(j.totals.skippedReorderSlot
+                  ? [[REORDER_SLOT_SKIP_LABEL, j.totals.skippedReorderSlot, ''] as const]
+                  : []),
+              ] as ReadonlyArray<readonly [string, number, string]>
+            ).map(([label, value, rate]) => (
               <div key={label} className="rounded-lg border border-border bg-surface p-3">
                 <dt className="text-xs text-fg-muted">{label}</dt>
-                <dd className="text-xl font-semibold tabular-nums">{n(value as number)}</dd>
+                <dd className="text-xl font-semibold tabular-nums">
+                  {n(value)}
+                  {rate ? <span className="text-sm font-normal text-fg-muted">{rate}</span> : null}
+                </dd>
               </div>
             ))}
           </dl>
+          {j.totals.skippedReorderSlot ? (
+            <p className="mt-2 text-sm text-fg-muted" data-testid="journey-skipped-slot">
+              {n(j.totals.skippedReorderSlot)} customer
+              {j.totals.skippedReorderSlot === 1 ? ' was' : 's were'} skipped because the other
+              reorder journey had already reminded them. They are not counted as started or in the
+              goal rate.
+            </p>
+          ) : null}
           {j.goals.length ? (
             <p className="mt-2 text-sm text-fg-muted">
               Leaves early when: {j.goals.join(' or ').toLowerCase()}.

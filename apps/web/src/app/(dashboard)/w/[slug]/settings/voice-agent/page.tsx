@@ -92,8 +92,8 @@ export default async function VoiceAgentPage({ params }: { params: Promise<{ slu
 
         <section className="grid gap-3 sm:grid-cols-4" aria-label="Last 30 days">
           {[
-            ['Calls (30 days)', String(o.last30.calls)],
-            ['Answered', String(o.last30.answered)],
+            ['Calls placed (30 days)', String(o.last30.placed)],
+            ['Customer calls answered', String(o.last30.answeredCustomer)],
             ['COD confirmed', String(o.last30.confirmed)],
             ['Minutes · cost', `${o.last30.minutes} · ${inr(o.last30.chargeInr)}`],
           ].map(([k, v]) => (
@@ -106,7 +106,8 @@ export default async function VoiceAgentPage({ params }: { params: Promise<{ slu
         <p className="text-sm text-fg-muted">
           Billing: {inr(rate)} a minute from your wallet, counted in 6-second steps, only for time
           the agent spent talking. Meta’s own charge for calls you place is shown in Calls. Today:{' '}
-          {o.today} of {o.settings.dailyCap} calls. Waiting to be placed: {o.queued}.
+          placed {o.today} of {o.settings.dailyCap} calls, answered {o.answeredToday} customer calls
+          (answering is never limited). Waiting to be placed: {o.queued}.
         </p>
 
         <VoiceAgentForm

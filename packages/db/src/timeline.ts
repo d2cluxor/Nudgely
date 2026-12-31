@@ -170,6 +170,8 @@ export async function contactTimeline(
            select e.id, e.entered_at as at, false as ended, e.journey_id, j.name as journey, e.status, e.exit_reason
              from journey_enrollments e join journeys j on j.id = e.journey_id
             where e.contact_id = $1 and e.entered_at < $2
+              -- Skipped by the shared reorder slot: never started (only its end row shows, with why).
+              and coalesce(e.exit_reason, '') <> 'reorder_already_nudged'
            union all
            select e.id, e.exited_at, true, e.journey_id, j.name, e.status, e.exit_reason
              from journey_enrollments e join journeys j on j.id = e.journey_id

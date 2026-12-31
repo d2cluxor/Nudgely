@@ -1,6 +1,7 @@
 'use client';
 
 import { useActionState, useState } from 'react';
+import { SHOPIFY_OUTCOME_OPT_OUT_NOTE } from '@nudgely/core';
 import type { FormState } from '@/app/actions';
 import { Alerts, areaCls, btnPrimary, inputCls, stateKey } from './security-forms';
 
@@ -86,6 +87,9 @@ export function OutcomeOptInForm({
         <span>
           I have read how orders are counted for the {planName} outcome plan and agree to be billed
           this way from {shopify ? 'the day I approve it on Shopify' : 'today'}.
+          {shopify
+            ? ' I understand Shopify bills the fixed fee every 30 days while the statement runs by calendar month, so amounts can differ slightly month to month, and that after switching back Shopify may bill one more fixed fee before the final month is settled (taken off the final charge where possible).'
+            : ''}
         </span>
       </label>
       <Alerts state={state} ok="Done. You are on outcome pricing from today." />
@@ -128,7 +132,7 @@ export function OutcomeOptOutForm({
           Switch back to the flat plan from today. This month&apos;s statement covers the days up to
           today, and you pay for the flat plan from today.
           {shopify === 'active'
-            ? ' The Shopify charge stays open until we post this month’s last usage charge (about 15 days after the month ends), then we cancel it. Until then, pay for the flat plan directly.'
+            ? ` ${SHOPIFY_OUTCOME_OPT_OUT_NOTE} Until then, pay for the flat plan directly.`
             : ''}
         </span>
       </label>

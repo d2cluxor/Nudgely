@@ -68,7 +68,15 @@ const EVENT_TEXT: Record<string, string> = {
 };
 
 /** The group chat, drawn like the inbox, with a group badge on the header. */
-function GroupChat({ messages, slug }: { messages: GroupMessageView[]; slug: string }) {
+function GroupChat({
+  messages,
+  slug,
+  charges = {},
+}: {
+  messages: GroupMessageView[];
+  slug: string;
+  charges?: Record<string, { chargeMinor: number | null }>;
+}) {
   const sorted = [...messages].sort((a, b) => a.at.getTime() - b.at.getTime());
   const out: React.ReactNode[] = [];
   let lastDay = '';
@@ -93,8 +101,11 @@ function GroupChat({ messages, slug }: { messages: GroupMessageView[]; slug: str
         label={tail ? m.sender : undefined}
         media={m.media ? <WaMedia media={m.media} base={`/w/${slug}/media`} /> : undefined}
         footer={
-          side === 'out' && (m.deliveredCount || m.clicks) ? (
+          side === 'out' && (m.deliveredCount || m.clicks || charges[m.id]?.chargeMinor) ? (
             <span className="inline-flex items-center gap-2">
+              {charges[m.id]?.chargeMinor ? (
+                <span>≈ ₹{((charges[m.id]!.chargeMinor ?? 0) / 100).toFixed(2)} ·</span>
+              ) : null}
               {m.deliveredCount ? `Delivered to ${m.deliveredCount}` : null}
               {m.readCount ? ` · read by ${m.readCount}` : null}
               {m.clicks ? (
@@ -304,7 +315,7 @@ export default async function GroupPage({
               }
             />
             <div className="wa-wall max-h-[36rem] flex-1 overflow-y-auto px-3 py-2">
-              <GroupChat messages={d.messages} slug={slug} />
+              <GroupChat messages={d.messages} slug={slug} charges={d.postCharges} />
               <ScrollToBottom signal={d.messages[0]?.id ?? 'none'} />
             </div>
             {active && (d.canSend || d.canReply) && !viewAs ? (
@@ -320,6 +331,11 @@ export default async function GroupPage({
                   templates={d.templates}
                   windowOpen={windowOpen}
                   reply={!d.canSend}
+                  costLines={{
+                    service: d.postCost.estimates.group_service.line,
+                    marketing: d.postCost.estimates.group_marketing.line,
+                    utility: d.postCost.estimates.group_utility.line,
+                  }}
                 />
               </div>
             ) : null}

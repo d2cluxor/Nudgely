@@ -535,7 +535,8 @@ export type BillingNoticeType =
   | 'billing_trial_hold'
   | 'billing_refund_update'
   | 'billing_outcome_statement'
-  | 'billing_outcome_dispute';
+  | 'billing_outcome_dispute'
+  | 'billing_outcome_fallback';
 
 const inr = (minor: number) =>
   `₹${(minor / 100).toLocaleString('en-IN', { maximumFractionDigits: 2, minimumFractionDigits: Number.isInteger(minor / 100) ? 0 : 2 })}`;
@@ -615,12 +616,29 @@ export function billingNoticeText(
         subject: `Your Nudgely outcome statement for ${String(p.month ?? 'last month')}`,
         lines: [
           `Your statement for ${String(p.month ?? 'last month')} is final. It lists every order we counted, and why.`,
-          p.shopify === true
-            ? `The fee of ${inr(Number(p.fee_minor) || 0)} is added to your Shopify bill.`
-            : Number(p.fee_minor) > 0
-              ? `The fee is ${inr(Number(p.fee_minor) || 0)} plus GST${typeof p.due_minor === 'number' ? `; ${inr(p.due_minor)} to pay by ${fmtDate(p.due_at)}` : ''}. The GST invoice is in Billing.`
-              : 'There is nothing to pay this month.',
+          p.shopify_ended === true
+            ? 'Shopify can no longer bill it (the app was uninstalled or the charge was cancelled), so the part Shopify did not charge comes on a separate Nudgely GST invoice.'
+            : p.shopify === true
+              ? `The fee of ${inr(Number(p.fee_minor) || 0)} is added to your Shopify bill.`
+              : Number(p.fee_minor) > 0
+                ? `The fee is ${inr(Number(p.fee_minor) || 0)} plus GST${typeof p.due_minor === 'number' ? `; ${inr(p.due_minor)} to pay by ${fmtDate(p.due_at)}` : ''}. The GST invoice is in Billing.`
+                : 'There is nothing to pay this month.',
           'If an order should not count, flag it on the statement within 60 days and we will check it.',
+        ],
+      };
+    case 'billing_outcome_fallback':
+      return {
+        subject:
+          p.state === 'awaiting_billing_details'
+            ? `Add your billing details for your ${String(p.month ?? 'last')} Nudgely outcome invoice`
+            : `Your Nudgely outcome invoice for ${String(p.month ?? 'last month')}`,
+        lines: [
+          `Shopify could not charge your outcome fee for ${String(p.month ?? 'last month')} because ${p.reason === 'cancelled' ? 'the Nudgely charge was cancelled on Shopify' : 'the Nudgely app was uninstalled'} before the month was settled. The fixed fee Shopify already billed is not charged again.`,
+          p.state === 'awaiting_billing_details'
+            ? 'We bill the rest on a Nudgely GST invoice. Please add your billing details (legal name, address and GSTIN if you have one) on the Billing page, and we will issue the invoice the same day.'
+            : p.state === 'nothing_due'
+              ? 'After credit, there is nothing left to pay.'
+              : `The GST invoice${p.invoice ? ` ${String(p.invoice)}` : ''} is for ${inr(Number(p.total_minor) || 0)} including GST${p.due_at ? `, due by ${fmtDate(p.due_at)}` : ''}. Pay it from the outcome statement by UPI, card or net banking.`,
         ],
       };
     case 'billing_outcome_dispute':

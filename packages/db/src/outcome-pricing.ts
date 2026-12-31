@@ -19,6 +19,7 @@ import {
   nextIstMonth,
   outcomeBasis,
   outcomeComparison,
+  outcomeFallbackInvoiceLines,
   outcomeFee,
   outcomeFinalAt,
   outcomeInvoiceLines,
@@ -29,6 +30,7 @@ import {
   shopifyAmount,
   shopifyOutcomeCharge,
   shopifyOutcomeChargeName,
+  shopifyOverlapFees,
   SHOPIFY_MANAGED_OUTCOME_NOTE,
   shopifyUsageTerms,
   unusedPrepaidMinor,
@@ -36,7 +38,10 @@ import {
   type ShopifySubscriptionNode,
   type IstMonth,
   type OutcomeBasis,
+  type OutcomeChargePath,
   type OutcomeDisputeReason,
+  type OutcomeFallbackReason,
+  type OutcomeFallbackState,
   type OutcomeInvoiceLine,
   type OutcomeLiftInput,
   type OutcomeLineStatus,
@@ -107,6 +112,8 @@ export interface OutcomePaymentIntent {
   igstMinor: number;
   totalMinor: number;
   buyerState: string;
+  /** An invoice fallback (migration 115): its Shopify dispute credit stays on the statement. */
+  fallback?: boolean;
 }
 
 /** Shopify usage charges (adapter: ShopifyAdminClient.createUsageRecord); tests pass a fake. */
@@ -235,6 +242,12 @@ export interface OutcomeStatementSummary {
   shopifyChargedMinor: number | null;
   chargeNote: string | null;
   chargeError: string | null;
+  /** How the fee is collected (migration 115); null while a draft or before charging. */
+  chargePath: OutcomeChargePath | null;
+  /** Shopify could not charge it: billed on a Nudgely GST invoice instead (migration 115). */
+  fallback: { state: OutcomeFallbackState; reason: OutcomeFallbackReason | null; at: Date } | null;
+  /** A fixed fee Shopify billed after switching back, taken off this statement's charge. */
+  overlapCreditMinor: number;
 }
 
 export interface OutcomeOverview {
@@ -652,7 +665,8 @@ async function creditAvailable(db: Queryable, channel: 'direct' | 'shopify'): Pr
                - coalesce((select sum(s.credit_applied_minor) from outcome_statements s join outcome_enrolments e on e.id = s.enrolment_id
                             where e.channel = 'direct'), 0))::text as v`
       : `select (coalesce((select sum(d.credit_minor) from outcome_disputes d join outcome_statements s on s.id = d.statement_id
-                            join outcome_enrolments e on e.id = s.enrolment_id where e.channel = 'shopify' and d.status = 'credited'), 0)
+                            join outcome_enrolments e on e.id = s.enrolment_id
+                           where e.channel = 'shopify' and d.status = 'credited' and d.credit_note_id is null), 0)
                - coalesce((select sum(s.credit_applied_minor) from outcome_statements s join outcome_enrolments e on e.id = s.enrolment_id
                             where e.channel = 'shopify'), 0))::text as v`,
   );
@@ -680,7 +694,7 @@ async function audit(db: Queryable, workspaceId: string, userId: string | null, 
 // Finalising
 // ---------------------------------------------------------------------------
 export interface OutcomeNotice {
-  type: 'billing_outcome_statement' | 'billing_outcome_dispute';
+  type: 'billing_outcome_statement' | 'billing_outcome_dispute' | 'billing_outcome_fallback';
   payload: Record<string, unknown>;
 }
 
@@ -699,9 +713,11 @@ async function finalise(db: Queryable, workspaceId: string, statementId: string,
   if (fee.feeMinor === 0) {
     await db.query(`update outcome_statements set status = 'paid', finalised_at = $2, paid_at = $2 where id = $1`, [statementId, now]);
   } else if (e.channel === 'shopify') {
-    // Charged as a Shopify usage record after this transaction (chargeShopifyStatements).
+    // Charged as a Shopify usage record after this transaction (chargeShopifyStatements), or, when
+    // Shopify can no longer charge it, on a Nudgely GST invoice (invoiceFallbacks, migration 115).
     await db.query(`update outcome_statements set status = 'final', finalised_at = $2 where id = $1`, [statementId, now]);
     payload.shopify = true;
+    if (e.shopify_status === 'uninstalled' || e.shopify_status === 'cancelled') payload.shopify_ended = true;
   } else {
     const lines = outcomeInvoiceLines({
       planName: e.plan_name, monthLabel: label, fee, rateBp: terms.rateBp, basisMinor: Number(s.basis_minor), basis: s.basis,
@@ -712,9 +728,9 @@ async function finalise(db: Queryable, workspaceId: string, statementId: string,
     const credit = amountDue(doc.totalMinor, await creditAvailable(db, 'direct'));
     if (credit.dueMinor === 0) {
       await db.query(`update invoices set status = 'paid', paid_at = now() where id = $1`, [doc.id]);
-      await db.query(`update outcome_statements set status = 'paid', finalised_at = $2, paid_at = $2, invoice_id = $3, credit_applied_minor = $4 where id = $1`, [statementId, now, doc.id, credit.appliedMinor]);
+      await db.query(`update outcome_statements set status = 'paid', finalised_at = $2, paid_at = $2, invoice_id = $3, credit_applied_minor = $4, charge_path = 'invoice' where id = $1`, [statementId, now, doc.id, credit.appliedMinor]);
     } else {
-      await db.query(`update outcome_statements set status = 'final', finalised_at = $2, invoice_id = $3, due_at = $4 where id = $1`, [statementId, now, doc.id, due]);
+      await db.query(`update outcome_statements set status = 'final', finalised_at = $2, invoice_id = $3, due_at = $4, charge_path = 'invoice' where id = $1`, [statementId, now, doc.id, due]);
     }
     Object.assign(payload, { total_minor: doc.totalMinor, due_minor: credit.dueMinor, due_at: due.toISOString(), invoice: doc.number });
   }
@@ -735,6 +751,8 @@ export interface OutcomeRunResult {
   finalised: number;
   credited: number;
   charged: number;
+  /** Months Shopify could not charge, moved to a Nudgely GST invoice (or waiting for billing details). */
+  fallbacks: number;
   extended: boolean;
   notices: OutcomeNotice[];
 }
@@ -742,7 +760,7 @@ export interface OutcomeRunResult {
 /** Rebuild drafts, finalise settled months, extend the paid-through date, credit accepted disputes. */
 export async function runOutcomeBilling(pool: Pool, workspaceId: string, deps: OutcomeBillingDeps, now = new Date()): Promise<OutcomeRunResult> {
   if (!UUID_RE.test(workspaceId)) throw new OutcomeError('not_found', 'Not found.');
-  const out: OutcomeRunResult = { built: 0, finalised: 0, credited: 0, charged: 0, extended: false, notices: [] };
+  const out: OutcomeRunResult = { built: 0, finalised: 0, credited: 0, charged: 0, fallbacks: 0, extended: false, notices: [] };
   // Shopify-billed: confirm approvals still pending and notice subscriptions Shopify ended.
   if (deps.shopify) await syncShopifyOutcome(pool, workspaceId, deps.shopify, now);
   await withWorkspace(pool, sys(workspaceId), async (db) => {
@@ -789,6 +807,10 @@ export async function runOutcomeBilling(pool: Pool, workspaceId: string, deps: O
         out.extended = (r.rowCount ?? 0) > 0;
       }
     }
+    // Shopify can no longer charge a final month: bill it on a Nudgely GST invoice (migration 115).
+    const fallbacks = await invoiceFallbacks(db, workspaceId, deps.supplier, now);
+    out.fallbacks = fallbacks.length;
+    out.notices.push(...fallbacks);
     const credited = await creditDisputes(db, workspaceId, deps.supplier, now);
     out.credited = credited.length;
     out.notices.push(...credited);
@@ -826,12 +848,13 @@ async function chargeShopifyStatements(pool: Pool, workspaceId: string, shopify:
   const work = await withWorkspace(pool, sys(workspaceId), async (db) => {
     const r = await db.query<{
       id: string; fee_minor: string; fixed_minor: string; month: string; line: string | null; gid: string | null;
-      capped: string | null; shopify_status: string | null; cap_minor: string;
+      capped: string | null; shopify_status: string | null; cap_minor: string; overlap: OverlapInput;
     }>(
       `select s.id, s.fee_minor::text, s.fixed_minor::text, to_char(s.month, 'YYYY-MM') as month, e.shopify_usage_line_item_gid as line,
-              e.shopify_subscription_gid as gid, e.shopify_capped_minor::text as capped, e.shopify_status, (e.terms ->> 'capMinor') as cap_minor
+              e.shopify_subscription_gid as gid, e.shopify_capped_minor::text as capped, e.shopify_status, (e.terms ->> 'capMinor') as cap_minor,
+              ${OVERLAP_JSON} as overlap
          from outcome_statements s join outcome_enrolments e on e.id = s.enrolment_id
-        where s.status = 'final' and e.channel = 'shopify' and s.shopify_usage_record_gid is null
+        where s.status = 'final' and e.channel = 'shopify' and s.shopify_usage_record_gid is null and s.charge_path is null
         order by s.month`,
     );
     if (!r.rows.length) return null;
@@ -853,7 +876,8 @@ async function chargeShopifyStatements(pool: Pool, workspaceId: string, shopify:
       continue;
     }
     const capped = Number(s.capped ?? s.cap_minor ?? 0);
-    const c = shopifyOutcomeCharge({ feeMinor: Number(s.fee_minor), fixedMinor: Number(s.fixed_minor), creditMinor: credit, cappedMinor: capped });
+    const overlapMinor = overlapFor(s.overlap, s.month, new Date());
+    const c = shopifyOutcomeCharge({ feeMinor: Number(s.fee_minor), fixedMinor: Number(s.fixed_minor), creditMinor: credit, cappedMinor: capped, overlapMinor });
     try {
       let gid = 'none';
       if (c.chargeMinor > 0) {
@@ -876,12 +900,13 @@ async function chargeShopifyStatements(pool: Pool, workspaceId: string, shopify:
       await withWorkspace(pool, sys(workspaceId), async (db) => {
         await db.query(
           `update outcome_statements set shopify_usage_record_gid = $2, status = 'paid', paid_at = now(), credit_applied_minor = $3,
-                  shopify_charged_minor = $4, charge_note = $5, charge_error = null
+                  shopify_charged_minor = $4, charge_note = $5, charge_error = null, charge_path = 'shopify_usage', overlap_credit_minor = $6
             where id = $1 and status = 'final'`,
-          [s.id, gid.slice(0, 200), c.creditAppliedMinor, c.chargeMinor, c.note?.slice(0, 500) ?? null],
+          [s.id, gid.slice(0, 200), c.creditAppliedMinor, c.chargeMinor, c.note?.slice(0, 500) ?? null, c.overlapAppliedMinor],
         );
         await audit(db, workspaceId, null, 'billing.outcome_shopify_charged', 'outcome_statements', s.id, {
           month: s.month, charged_minor: c.chargeMinor, credit_minor: c.creditAppliedMinor, capped_off_minor: c.cappedOffMinor, usage_record: gid,
+          overlap_credit_minor: c.overlapAppliedMinor, overlap_left_minor: c.overlapLeftMinor,
         });
       });
       charged++;
@@ -890,6 +915,166 @@ async function chargeShopifyStatements(pool: Pool, workspaceId: string, shopify:
     }
   }
   return charged;
+}
+
+// ---------------------------------------------------------------------------
+// Invoice fallback and overlap credit (migration 115)
+// ---------------------------------------------------------------------------
+
+/** What shopifyOverlapFees needs about a statement's enrolment (null fields when not applicable). */
+interface OverlapInput {
+  status: string;
+  activated_at: string | null;
+  ended_at: string | null;
+  shopify_ended_at: string | null;
+  fixed_fee_minor: number | null;
+}
+const OVERLAP_JSON = `jsonb_build_object('status', e.status, 'activated_at', e.activated_at, 'ended_at', e.ended_at,
+                                         'shopify_ended_at', e.shopify_ended_at, 'fixed_fee_minor', (e.terms ->> 'fixedFeeMinor')::bigint)`;
+
+/**
+ * Fixed fees Shopify billed after the brand switched back, to take off the enrolment's last
+ * statement (the month it ended in). Zero for any other statement and for live enrolments.
+ */
+function overlapFor(o: OverlapInput | null, month: string, now: Date): number {
+  if (!o || o.status !== 'ended' || !o.activated_at || !o.ended_at || !o.fixed_fee_minor) return 0;
+  const ended = new Date(o.ended_at);
+  if (istMonth(ended).key !== month) return 0;
+  return shopifyOverlapFees({
+    activatedAt: new Date(o.activated_at),
+    endedAt: ended,
+    stoppedAt: o.shopify_ended_at ? new Date(o.shopify_ended_at) : now,
+    fixedFeeMinor: Number(o.fixed_fee_minor),
+  }).minor;
+}
+
+/** Issues a fallback statement's GST invoice (the billing profile exists). */
+async function issueFallbackInvoice(
+  db: Queryable,
+  workspaceId: string,
+  supplier: Supplier,
+  st: { id: string; month: string; plan_name: string; period_start: Date; period_end: Date; reason: OutcomeFallbackReason; lines: OutcomeInvoiceLine[] },
+  now: Date,
+): Promise<IssuedDoc> {
+  const due = new Date(now.getTime() + OUTCOME_PAY_DAYS * DAY);
+  const doc = await issueDoc(
+    db,
+    workspaceId,
+    supplier,
+    { type: 'tax_invoice', purpose: 'outcome_fee', lines: st.lines, status: 'open', dueAt: due, periodStart: st.period_start, periodEnd: new Date(st.period_end.getTime() - 1) },
+    now,
+  );
+  await db.query(`update outcome_statements set invoice_id = $2, due_at = $3, fallback_state = 'invoiced', charge_error = null where id = $1`, [st.id, doc.id, due]);
+  return doc;
+}
+
+/**
+ * Shopify-billed final statements Shopify can no longer charge (app uninstalled, or the charge
+ * cancelled, before the usage record was made) move to a Nudgely GST invoice for the uncharged
+ * part, paid through the gateway like a direct statement. Without a billing profile the statement
+ * waits as "awaiting billing details" (no invoice number is used yet) and the owner is told to add
+ * them; once they exist (here, daily, or right after saving them) the invoice is issued.
+ */
+async function invoiceFallbacks(db: Queryable, workspaceId: string, supplier: Supplier, now: Date): Promise<OutcomeNotice[]> {
+  const notices: OutcomeNotice[] = [];
+  const rows = (
+    await db.query<{
+      id: string; fee_minor: string; fixed_minor: string; month: string; capped: string | null; cap_minor: string; shopify_status: string;
+      plan_name: string; period_start: Date; period_end: Date; overlap: OverlapInput;
+    }>(
+      `select s.id, s.fee_minor::text, s.fixed_minor::text, to_char(s.month, 'YYYY-MM') as month, e.shopify_capped_minor::text as capped,
+              (e.terms ->> 'capMinor') as cap_minor, e.shopify_status, p.name as plan_name, s.period_start, s.period_end, ${OVERLAP_JSON} as overlap
+         from outcome_statements s join outcome_enrolments e on e.id = s.enrolment_id join plans p on p.id = e.plan_id
+        where s.status = 'final' and e.channel = 'shopify' and s.shopify_usage_record_gid is null and s.charge_path is null
+          and e.shopify_status in ('uninstalled', 'cancelled')
+        order by s.month
+        for update of s`,
+    )
+  ).rows;
+  let credit = rows.length ? await creditAvailable(db, 'shopify') : 0;
+  const profile = rows.length ? await buyer(db) : null;
+  for (const s of rows) {
+    const reason: OutcomeFallbackReason = s.shopify_status === 'uninstalled' ? 'uninstalled' : 'cancelled';
+    const m = istMonth(new Date(`${s.month}-15T00:00:00+05:30`));
+    const c = shopifyOutcomeCharge({
+      feeMinor: Number(s.fee_minor),
+      fixedMinor: Number(s.fixed_minor),
+      creditMinor: credit,
+      cappedMinor: Number(s.capped ?? s.cap_minor ?? 0),
+      overlapMinor: overlapFor(s.overlap, s.month, now),
+    });
+    credit -= c.creditAppliedMinor;
+    const lines = outcomeFallbackInvoiceLines({ planName: s.plan_name, monthLabel: monthLabel(m), reason, charge: c });
+    const state: OutcomeFallbackState = c.chargeMinor === 0 ? 'nothing_due' : profile ? 'invoiced' : 'awaiting_billing_details';
+    await db.query(
+      `update outcome_statements set charge_path = 'invoice_fallback', fallback_state = $2, fallback_reason = $3, fallback_at = $4,
+              credit_applied_minor = $5, overlap_credit_minor = $6, charge_note = $7, charge_error = null,
+              status = case when $2 = 'nothing_due' then 'paid' else status end,
+              paid_at = case when $2 = 'nothing_due' then $4 else paid_at end
+        where id = $1`,
+      [s.id, state === 'invoiced' ? 'awaiting_billing_details' : state, reason, now, c.creditAppliedMinor, c.overlapAppliedMinor, c.note?.slice(0, 500) ?? null],
+    );
+    const payload: Record<string, unknown> = { statement_id: s.id, month: monthLabel(m), reason, state, taxable_minor: c.chargeMinor };
+    if (state === 'invoiced') {
+      const doc = await issueFallbackInvoice(db, workspaceId, supplier, { ...s, reason, lines }, now);
+      Object.assign(payload, { total_minor: doc.totalMinor, invoice: doc.number, due_at: new Date(now.getTime() + OUTCOME_PAY_DAYS * DAY).toISOString() });
+    }
+    await notify(db, workspaceId, 'billing_outcome_fallback', payload);
+    await audit(db, workspaceId, null, 'billing.outcome_invoice_fallback', 'outcome_statements', s.id, {
+      ...payload, credit_minor: c.creditAppliedMinor, overlap_credit_minor: c.overlapAppliedMinor,
+    });
+    notices.push({ type: 'billing_outcome_fallback', payload });
+  }
+  notices.push(...(await issueAwaiting(db, workspaceId, supplier, now)));
+  return notices;
+}
+
+/** Fallback statements waiting for billing details get their invoice once the details exist. */
+async function issueAwaiting(db: Queryable, workspaceId: string, supplier: Supplier, now: Date): Promise<OutcomeNotice[]> {
+  const waiting = (
+    await db.query<{ id: string; month: string; plan_name: string; period_start: Date; period_end: Date; reason: OutcomeFallbackReason; fee_minor: string; fixed_minor: string; credit: string; overlap: string; capped: string | null; cap_minor: string }>(
+      `select s.id, to_char(s.month, 'YYYY-MM') as month, p.name as plan_name, s.period_start, s.period_end, s.fallback_reason as reason,
+              s.fee_minor::text, s.fixed_minor::text, s.credit_applied_minor::text as credit, s.overlap_credit_minor::text as overlap,
+              e.shopify_capped_minor::text as capped, (e.terms ->> 'capMinor') as cap_minor
+         from outcome_statements s join outcome_enrolments e on e.id = s.enrolment_id join plans p on p.id = e.plan_id
+        where s.charge_path = 'invoice_fallback' and s.fallback_state = 'awaiting_billing_details' and s.status = 'final'
+        order by s.month
+        for update of s`,
+    )
+  ).rows;
+  if (!waiting.length || !(await buyer(db))) return [];
+  const notices: OutcomeNotice[] = [];
+  for (const s of waiting) {
+    const m = istMonth(new Date(`${s.month}-15T00:00:00+05:30`));
+    // The credit and overlap were fixed when the statement moved to the fallback.
+    const c = shopifyOutcomeCharge({
+      feeMinor: Number(s.fee_minor),
+      fixedMinor: Number(s.fixed_minor),
+      creditMinor: Number(s.credit),
+      cappedMinor: Number(s.capped ?? s.cap_minor ?? 0),
+      overlapMinor: Number(s.overlap),
+    });
+    const reason = s.reason ?? 'uninstalled';
+    const lines = outcomeFallbackInvoiceLines({ planName: s.plan_name, monthLabel: monthLabel(m), reason, charge: c });
+    const doc = await issueFallbackInvoice(db, workspaceId, supplier, { ...s, reason, lines }, now);
+    const payload = {
+      statement_id: s.id, month: monthLabel(m), reason, state: 'invoiced', taxable_minor: c.chargeMinor, total_minor: doc.totalMinor,
+      invoice: doc.number, due_at: new Date(now.getTime() + OUTCOME_PAY_DAYS * DAY).toISOString(),
+    };
+    await notify(db, workspaceId, 'billing_outcome_fallback', payload);
+    await audit(db, workspaceId, null, 'billing.outcome_invoice_fallback_issued', 'outcome_statements', s.id, payload);
+    notices.push({ type: 'billing_outcome_fallback', payload });
+  }
+  return notices;
+}
+
+/**
+ * Right after a brand saves its billing details: issue any outcome invoice that was waiting for
+ * them (the worker would also do it on its next run). Returns the notices to email.
+ */
+export async function issueAwaitingOutcomeInvoices(pool: Pool, workspaceId: string, supplier: Supplier, now = new Date()): Promise<OutcomeNotice[]> {
+  if (!UUID_RE.test(workspaceId)) return [];
+  return withWorkspace(pool, sys(workspaceId), (db) => issueAwaiting(db, workspaceId, supplier, now));
 }
 
 // ---------------------------------------------------------------------------
@@ -1110,6 +1295,7 @@ async function activateShopifyOutcome(db: Queryable, workspaceId: string, e: Enr
  */
 async function syncShopifyOutcome(pool: Pool, workspaceId: string, shopify: NonNullable<OutcomeBillingDeps['shopify']>, now: Date): Promise<void> {
   await confirmShopifyOutcome(pool, shopify.vault, workspaceId, shopify.api, { now }).catch(() => undefined);
+  await syncShopifyTail(pool, workspaceId, shopify, now).catch(() => undefined);
   const found = await withWorkspace(pool, sys(workspaceId), async (db) => {
     const e = (await db.query<EnrolRow>(`${ENROL_SQL} where e.channel = 'shopify' and e.status = 'active' limit 1`)).rows[0];
     if (!e?.shopify_subscription_gid) return null;
@@ -1129,10 +1315,44 @@ async function syncShopifyOutcome(pool: Pool, workspaceId: string, shopify: NonN
   });
 }
 
+/**
+ * After switching back, the Shopify charge stays open until the last month is charged. If the
+ * merchant cancels it on Shopify in the meantime, that month can no longer be charged there: it
+ * is marked 'cancelled' so the month moves to a Nudgely invoice (invoiceFallbacks).
+ */
+async function syncShopifyTail(pool: Pool, workspaceId: string, shopify: NonNullable<OutcomeBillingDeps['shopify']>, now: Date): Promise<void> {
+  const found = await withWorkspace(pool, sys(workspaceId), async (db) => {
+    const rows = (
+      await db.query<{ id: string; gid: string }>(
+        `select e.id, e.shopify_subscription_gid as gid from outcome_enrolments e
+          where e.channel = 'shopify' and e.status = 'ended' and e.activated_at is not null and e.shopify_status in ('active', 'frozen')
+            and e.shopify_cancelled_at is null and e.shopify_subscription_gid is not null`,
+      )
+    ).rows;
+    if (!rows.length) return null;
+    return { rows, acct: await shopifyAccount(db, shopify.vault, workspaceId) };
+  });
+  if (!found?.acct) return;
+  for (const r of found.rows) {
+    const node = await shopify.api.appSubscription(found.acct.shop, found.acct.token, r.gid).catch(() => undefined);
+    if (!node) continue;
+    const st = chargeStatus(node.status);
+    if (st === 'active' || st === 'frozen' || st === 'pending') continue;
+    await withWorkspace(pool, sys(workspaceId), async (db) => {
+      const u = await db.query(
+        `update outcome_enrolments set shopify_status = 'cancelled', shopify_ended_at = coalesce(shopify_ended_at, $2)
+          where id = $1 and shopify_status in ('active', 'frozen') and shopify_cancelled_at is null`,
+        [r.id, now],
+      );
+      if (u.rowCount) await audit(db, workspaceId, null, 'billing.outcome_shopify_ended', 'outcome_enrolments', r.id, { reason: 'cancelled', after_opt_out: true });
+    });
+  }
+}
+
 /** Ends a live Shopify enrolment now (Shopify ended the charge, or the app was uninstalled). */
 async function endShopifyEnrolment(db: Queryable, workspaceId: string, id: string, why: 'cancelled' | 'uninstalled', now: Date): Promise<void> {
   const r = await db.query<{ status: string }>(
-    `update outcome_enrolments x set status = 'ended', ended_at = $2, shopify_status = $3
+    `update outcome_enrolments x set status = 'ended', ended_at = $2, shopify_status = $3, shopify_ended_at = $2
        from (select id, status from outcome_enrolments where id = $1 for update) old
       where x.id = old.id and x.status in ('pending', 'active') returning old.status`,
     [id, now, why],
@@ -1154,8 +1374,9 @@ export async function endShopifyOutcomeOnUninstall(db: Queryable, workspaceId: s
   for (const r of rows.rows) await endShopifyEnrolment(db, workspaceId, r.id, 'uninstalled', now);
   // A last month still to charge can no longer go through Shopify.
   await db.query(
-    `update outcome_enrolments set shopify_status = 'uninstalled'
+    `update outcome_enrolments set shopify_status = 'uninstalled', shopify_ended_at = coalesce(shopify_ended_at, $1)
       where channel = 'shopify' and status = 'ended' and shopify_status in ('active', 'frozen') and shopify_cancelled_at is null`,
+    [now],
   );
 }
 
@@ -1185,7 +1406,7 @@ async function cancelSettledShopifyOutcome(pool: Pool, workspaceId: string, shop
       continue; // try again tomorrow
     }
     await withWorkspace(pool, sys(workspaceId), async (db) => {
-      await db.query(`update outcome_enrolments set shopify_status = 'cancelled', shopify_cancelled_at = $2 where id = $1`, [r.id, now]);
+      await db.query(`update outcome_enrolments set shopify_status = 'cancelled', shopify_cancelled_at = $2, shopify_ended_at = coalesce(shopify_ended_at, $2) where id = $1`, [r.id, now]);
       await audit(db, workspaceId, null, 'billing.outcome_shopify_cancelled', 'outcome_enrolments', r.id, { subscription: r.gid });
     });
   }
@@ -1196,8 +1417,8 @@ async function cancelSettledShopifyOutcome(pool: Pool, workspaceId: string, shop
 // ---------------------------------------------------------------------------
 async function creditDisputes(db: Queryable, workspaceId: string, supplier: Supplier, now: Date): Promise<OutcomeNotice[]> {
   const rows = (
-    await db.query<{ id: string; statement_id: string; line_counted: string; order_number: string | null; invoice_id: string | null; channel: string; place: string | null; month: string }>(
-      `select d.id, d.statement_id, l.counted_minor::text as line_counted, l.order_number, s.invoice_id, e.channel,
+    await db.query<{ id: string; statement_id: string; line_counted: string; order_number: string | null; invoice_id: string | null; channel: string; charge_path: string | null; place: string | null; month: string }>(
+      `select d.id, d.statement_id, l.counted_minor::text as line_counted, l.order_number, s.invoice_id, e.channel, s.charge_path,
               (select place_of_supply from invoices i where i.id = s.invoice_id) as place, to_char(s.month, 'YYYY-MM') as month
          from outcome_disputes d
          join outcome_statement_lines l on l.id = d.line_id
@@ -1231,7 +1452,8 @@ async function creditDisputes(db: Queryable, workspaceId: string, supplier: Supp
       thisBasis,
     );
     let noteId: string | null = null;
-    if (credit > 0 && d.channel === 'direct' && d.invoice_id) {
+    // A GST credit note follows a Nudgely invoice: direct statements and invoice fallbacks (115).
+    if (credit > 0 && (d.channel === 'direct' || d.charge_path === 'invoice_fallback') && d.invoice_id) {
       const doc = await issueDoc(
         db,
         workspaceId,
@@ -1334,7 +1556,8 @@ async function sub(db: Queryable, lock = false): Promise<SubLite> {
 const STMT_SQL = `select s.id, to_char(s.month, 'YYYY-MM') as month, s.status, p.name as plan_name, s.active_days, s.month_days, s.orders_counted,
          s.counted_minor::text, s.adjustments_minor::text, s.basis, s.basis_note, s.fee_minor::text, s.invoice_id,
          (select round(i.total * 100)::bigint::text from invoices i where i.id = s.invoice_id) as invoice_total,
-         s.credit_applied_minor::text, s.due_at, s.paid_at, e.channel, s.shopify_charged_minor::text, s.charge_note, s.charge_error
+         s.credit_applied_minor::text, s.due_at, s.paid_at, e.channel, s.shopify_charged_minor::text, s.charge_note, s.charge_error,
+         s.charge_path, s.fallback_state, s.fallback_reason, s.fallback_at, s.overlap_credit_minor::text
     from outcome_statements s join outcome_enrolments e on e.id = s.enrolment_id join plans p on p.id = e.plan_id`;
 
 interface StmtRow {
@@ -1359,6 +1582,11 @@ interface StmtRow {
   shopify_charged_minor: string | null;
   charge_note: string | null;
   charge_error: string | null;
+  charge_path: OutcomeChargePath | null;
+  fallback_state: OutcomeFallbackState | null;
+  fallback_reason: OutcomeFallbackReason | null;
+  fallback_at: Date | null;
+  overlap_credit_minor: string;
 }
 
 const stmtView = (s: StmtRow): OutcomeStatementSummary => {
@@ -1387,6 +1615,9 @@ const stmtView = (s: StmtRow): OutcomeStatementSummary => {
     shopifyChargedMinor: s.shopify_charged_minor === null ? null : Number(s.shopify_charged_minor),
     chargeNote: s.charge_note,
     chargeError: s.charge_error,
+    chargePath: s.charge_path,
+    fallback: s.fallback_state && s.fallback_at ? { state: s.fallback_state, reason: s.fallback_reason, at: s.fallback_at } : null,
+    overlapCreditMinor: Number(s.overlap_credit_minor),
   };
 };
 
@@ -1673,14 +1904,16 @@ export async function payOutcomeStatement(pool: Pool, actor: Actor, statementId:
   if (!deps.gateway && !deps.sandbox) throw new OutcomeError('not_configured', 'Payments are not set up on this server yet. Contact Nudgely support.');
   const prepared = await withWorkspace(pool, ctx(actor), async (db) => {
     const s = (
-      await db.query<{ id: string; status: string; invoice_id: string | null; month: string; channel: string }>(
-        `select s.id, s.status, s.invoice_id, to_char(s.month, 'YYYY-MM') as month, e.channel
+      await db.query<{ id: string; status: string; invoice_id: string | null; month: string; channel: string; charge_path: string | null }>(
+        `select s.id, s.status, s.invoice_id, to_char(s.month, 'YYYY-MM') as month, e.channel, s.charge_path
            from outcome_statements s join outcome_enrolments e on e.id = s.enrolment_id where s.id = $1 for update of s`,
         [statementId],
       )
     ).rows[0];
     if (!s) throw new OutcomeError('not_found', 'Statement not found.');
-    if (s.status !== 'final' || !s.invoice_id || s.channel !== 'direct') throw new OutcomeError('conflict', 'Nothing to pay on this statement.');
+    // Invoice fallbacks (115) are paid like direct statements; their dispute credit is already on the invoice.
+    const fallback = s.charge_path === 'invoice_fallback';
+    if (s.status !== 'final' || !s.invoice_id || (s.channel !== 'direct' && !fallback)) throw new OutcomeError('conflict', 'Nothing to pay on this statement.');
     const inv = (
       await db.query<{ subtotal: string; cgst: string; sgst: string; igst: string; total: string; place_of_supply: string | null; invoice_number: string }>(
         `select subtotal::text, cgst::text, sgst::text, igst::text, total::text, place_of_supply, invoice_number from invoices where id = $1`,
@@ -1691,7 +1924,7 @@ export async function payOutcomeStatement(pool: Pool, actor: Actor, statementId:
       (l) => ({ description: l.description, taxableMinor: Number(l.taxable_minor) }),
     );
     const total = Math.round(Number(inv.total) * 100);
-    const credit = amountDue(total, await creditAvailable(db, 'direct'));
+    const credit = fallback ? { appliedMinor: 0, dueMinor: total } : amountDue(total, await creditAvailable(db, 'direct'));
     if (credit.dueMinor === 0) {
       await db.query(`update invoices set status = 'paid', paid_at = now() where id = $1`, [s.invoice_id]);
       await db.query(`update outcome_statements set status = 'paid', paid_at = $2, credit_applied_minor = $3 where id = $1`, [s.id, now, credit.appliedMinor]);
@@ -1705,6 +1938,7 @@ export async function payOutcomeStatement(pool: Pool, actor: Actor, statementId:
       statementId: s.id,
       invoiceId: s.invoice_id,
       creditAppliedMinor: credit.appliedMinor,
+      ...(fallback ? { fallback: true } : {}),
       lines: credit.appliedMinor
         ? [...lines, { description: `Credit applied from earlier credit notes (incl. GST): −${formatPaise(credit.appliedMinor)}`, taxableMinor: 0 }]
         : lines,
@@ -1756,9 +1990,10 @@ export async function payOutcomeStatement(pool: Pool, actor: Actor, statementId:
 export async function applyOutcomePayment(db: Queryable, workspaceId: string, paymentId: string, createdBy: string | null, intent: OutcomePaymentIntent): Promise<void> {
   await db.query(`update invoices set status = 'paid', paid_at = now(), payment_transaction_id = $2 where id = $1`, [intent.invoiceId, paymentId]);
   await db.query(
-    `update outcome_statements set status = 'paid', paid_at = now(), payment_transaction_id = $2, credit_applied_minor = $3
+    `update outcome_statements set status = 'paid', paid_at = now(), payment_transaction_id = $2,
+            credit_applied_minor = case when $4 then credit_applied_minor else $3 end
       where id = $1 and status = 'final'`,
-    [intent.statementId, paymentId, intent.creditAppliedMinor],
+    [intent.statementId, paymentId, intent.creditAppliedMinor, intent.fallback === true],
   );
   await notify(db, workspaceId, 'billing_paid', { label: intent.label, total_minor: intent.totalMinor });
   await audit(db, workspaceId, createdBy, 'billing.outcome_paid', 'payment_transactions', paymentId, { statement_id: intent.statementId, total_minor: intent.totalMinor });
@@ -1851,4 +2086,25 @@ export function listOutcomeDisputes(pool: Pool, userId: string, status: OutcomeD
 export async function decideOutcomeDispute(pool: Pool, userId: string, id: string, accept: boolean, note: string | null): Promise<ConsoleOutcomeDispute> {
   if (!UUID_RE.test(id)) throw new OutcomeError('not_found', 'Not found.');
   return staffCall(pool, userId, 'app.op_dispute_decide($1, $2, $3, $4)', [id, accept, note]);
+}
+
+/** Console (migration 115): months Shopify could not charge, billed on a Nudgely invoice instead. */
+export interface ConsoleOutcomeFallback {
+  statementId: string;
+  month: string;
+  status: OutcomeStatementSummary['status'];
+  state: OutcomeFallbackState;
+  reason: OutcomeFallbackReason | null;
+  at: string;
+  feeMinor: number;
+  overlapCreditMinor: number;
+  invoiceNumber: string | null;
+  invoiceTotalMinor: number | null;
+  dueAt: string | null;
+  paidAt: string | null;
+  brand: { id: string; name: string; slug: string };
+}
+
+export function listOutcomeFallbacks(pool: Pool, userId: string): Promise<ConsoleOutcomeFallback[]> {
+  return staffCall(pool, userId, 'app.op_fallback_console($1)', []);
 }

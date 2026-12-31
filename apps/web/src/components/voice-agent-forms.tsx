@@ -291,7 +291,7 @@ export function VoiceAgentForm({
               />
             </label>
             <label className={label}>
-              Calls a day (answered and placed)
+              Calls the agent places per day
               <input
                 type="number"
                 className={input}
@@ -300,6 +300,9 @@ export function VoiceAgentForm({
                 value={s.dailyCap}
                 onChange={(e) => set({ dailyCap: Number(e.target.value) })}
               />
+              <span className="text-xs text-fg-subtle">
+                Customer calls the agent answers are not counted and never blocked by this.
+              </span>
             </label>
           </div>
         </section>

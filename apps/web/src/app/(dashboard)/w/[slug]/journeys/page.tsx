@@ -5,6 +5,7 @@ import {
   EDITOR_TRIGGERS,
   TRIGGER_LABELS,
   can,
+  REORDER_SLOT_SKIP_LABEL,
   reorderSlotNote,
   reorderSlotShortNote,
 } from '@nudgely/core';
@@ -113,7 +114,17 @@ export default async function JourneysPage({ params }: { params: Promise<{ slug:
                       <JourneyStatusBadge status={j.status} />
                     </td>
                     <td className="py-2 pr-4 text-right tabular-nums">{n(j.inProgress)}</td>
-                    <td className="py-2 pr-4 text-right tabular-nums">{n(j.entered)}</td>
+                    <td className="py-2 pr-4 text-right tabular-nums">
+                      {n(j.entered)}
+                      {j.skippedReorderSlot ? (
+                        <span
+                          className="block text-xs text-fg-muted"
+                          data-testid="journey-skipped-slot"
+                        >
+                          {REORDER_SLOT_SKIP_LABEL}: {n(j.skippedReorderSlot)}
+                        </span>
+                      ) : null}
+                    </td>
                     <td className="py-2 pr-4 text-right tabular-nums">{n(j.sent)}</td>
                     <td className="py-2 text-right tabular-nums">{n(j.goalMet)}</td>
                   </tr>
