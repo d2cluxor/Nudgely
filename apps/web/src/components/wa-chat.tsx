@@ -767,6 +767,12 @@ export function WaConversation({
             </div>
           </div>,
         );
+      else if (it.kind === 'voice_call')
+        out.push(
+          <WaNote key={it.id} icon={Phone}>
+            {it.summary}
+          </WaNote>,
+        );
       else if (it.kind === 'cod_decision')
         out.push(
           <WaNote key={it.id} icon={ShoppingBag}>

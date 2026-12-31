@@ -246,6 +246,12 @@ importers:
       '@nudgely/crypto':
         specifier: workspace:*
         version: link:../crypto
+      hyparquet:
+        specifier: 1.35.4
+        version: 1.35.4
+      hyparquet-writer:
+        specifier: 0.18.13
+        version: 0.18.13
     devDependencies:
       vitest:
         specifier: ^5.1.2
@@ -3457,6 +3463,12 @@ packages:
   https-proxy-agent@7.0.6:
     resolution: {integrity: sha512-vK9P5/iUfdl95AI+JVyUuIcVtd4ofvtrOr3HNtM2yxC9bnMbEdp3x01OhQNnjb8IJYi38VlTE3mBXwcfvywuSw==}
     engines: {node: '>= 14'}
+
+  hyparquet-writer@0.18.13:
+    resolution: {integrity: sha512-brKCsqQuqCtbgkamO3q4foNWzQ12yLbtm8XRePBxoLRtVYXMKeSD88Qbhbv1NE9WGBsdLioseoFe5Ykwp0TatQ==}
+
+  hyparquet@1.35.4:
+    resolution: {integrity: sha512-Nz0S5m7oNLEczDMt53JHbKbyCNdwqo5szGbHgRSvTfN1XSlyDQyFxTbxxuxx1iyrJTqJqP6dfuhmKxUQdWiAdg==}
 
   hyphenate-style-name@1.1.0:
     resolution: {integrity: sha512-WDC/ui2VVRrz3jOVi+XtjqkDjiVjTtFaAGiW37k6b+ohyQ5wYDOGkvCZa8+H0nx3gyvv0+BST9xuOgIyGQ00gw==}
@@ -8448,6 +8460,12 @@ snapshots:
       debug: 4.4.3
     transitivePeerDependencies:
       - supports-color
+
+  hyparquet-writer@0.18.13:
+    dependencies:
+      hyparquet: 1.35.4
+
+  hyparquet@1.35.4: {}
 
   hyphenate-style-name@1.1.0: {}
 

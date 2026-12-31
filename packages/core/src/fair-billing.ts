@@ -533,7 +533,9 @@ export type BillingNoticeType =
   | 'billing_auto_renewal'
   | 'billing_price_change'
   | 'billing_trial_hold'
-  | 'billing_refund_update';
+  | 'billing_refund_update'
+  | 'billing_outcome_statement'
+  | 'billing_outcome_dispute';
 
 const inr = (minor: number) =>
   `₹${(minor / 100).toLocaleString('en-IN', { maximumFractionDigits: 2, minimumFractionDigits: Number.isInteger(minor / 100) ? 0 : 2 })}`;
@@ -606,6 +608,32 @@ export function billingNoticeText(
         lines: [
           'Marketing messages have stopped because no plan was picked. Order updates still go, and none of your data was deleted.',
           'Pick a plan from Billing to start campaigns and journeys again.',
+        ],
+      };
+    case 'billing_outcome_statement':
+      return {
+        subject: `Your Nudgely outcome statement for ${String(p.month ?? 'last month')}`,
+        lines: [
+          `Your statement for ${String(p.month ?? 'last month')} is final. It lists every order we counted, and why.`,
+          p.shopify === true
+            ? `The fee of ${inr(Number(p.fee_minor) || 0)} is added to your Shopify bill.`
+            : Number(p.fee_minor) > 0
+              ? `The fee is ${inr(Number(p.fee_minor) || 0)} plus GST${typeof p.due_minor === 'number' ? `; ${inr(p.due_minor)} to pay by ${fmtDate(p.due_at)}` : ''}. The GST invoice is in Billing.`
+              : 'There is nothing to pay this month.',
+          'If an order should not count, flag it on the statement within 60 days and we will check it.',
+        ],
+      };
+    case 'billing_outcome_dispute':
+      return {
+        subject: 'An order you flagged on your outcome statement',
+        lines: [
+          `We checked order ${String(p.order_number ?? '')} and agreed it should not count.`.replace(
+            '  ',
+            ' ',
+          ),
+          Number(p.credit_minor) > 0
+            ? `A credit of ${inr(Number(p.credit_minor) || 0)} plus GST is in Billing as a credit note, and comes off your next payment.`
+            : 'Your fee for that month was already at its cap or minimum, so the amount does not change.',
         ],
       };
     case 'billing_refund_update': {

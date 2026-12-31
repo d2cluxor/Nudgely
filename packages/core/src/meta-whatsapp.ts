@@ -62,6 +62,16 @@ export function routeMetaWebhook(payload: unknown): MetaRouteSlice[] {
         const contacts = arr(value.contacts);
         for (const m of arr(value.messages)) {
           const id = str(obj(m)?.id);
+          // WhatsApp Groups (H3): a message with group_id belongs to the group, never to a 1:1 chat.
+          if (id && str(obj(m)?.group_id)) {
+            out.push({
+              externalAccountId: phoneNumberId,
+              dedupeKey: `gmsg:${id}`.slice(0, 200),
+              topic: 'group_messages',
+              slice: { type: 'group_message', message: m, contacts, phoneNumberId },
+            });
+            continue;
+          }
           if (id)
             out.push({
               externalAccountId: phoneNumberId,
@@ -81,10 +91,29 @@ export function routeMetaWebhook(payload: unknown): MetaRouteSlice[] {
             slice: { type: 'user_action', action: ua },
           });
         }
+        // WhatsApp Groups (H3): statuses of group messages (recipient_type group), one slice per
+        // message and status; delivered and read arrive aggregated with one object per member.
+        const groupStatuses = new Map<string, unknown[]>();
         for (const s of arr(value.statuses)) {
           const st = obj(s);
           const id = str(st?.id);
           const status = str(st?.status);
+          if (!id || !status || st?.recipient_type !== 'group') continue;
+          const key = `${id}:${status}`;
+          groupStatuses.set(key, [...(groupStatuses.get(key) ?? []), s]);
+        }
+        for (const [key, list] of groupStatuses)
+          out.push({
+            externalAccountId: phoneNumberId,
+            dedupeKey: `gstatus:${key}`.slice(0, 200),
+            topic: 'group_statuses',
+            slice: { type: 'group_status', statuses: list },
+          });
+        for (const s of arr(value.statuses)) {
+          const st = obj(s);
+          const id = str(st?.id);
+          const status = str(st?.status);
+          if (st?.recipient_type === 'group') continue;
           if (id && status && st?.type === 'call') {
             // A call status that came on the messages field: treat it like the calls field.
             out.push(callStatusSlice(phoneNumberId, id, status, s));
@@ -128,6 +157,39 @@ export function routeMetaWebhook(payload: unknown): MetaRouteSlice[] {
           if (id && status && (o?.type === undefined || o.type === 'call'))
             out.push(callStatusSlice(phoneNumberId, id, status, st));
         }
+      } else if (
+        field === 'group_lifecycle_update' ||
+        field === 'group_participants_update' ||
+        field === 'group_settings_update' ||
+        field === 'group_status_update'
+      ) {
+        // WhatsApp Groups (H3). Routed by phone number id when Meta sends metadata, else by the
+        // WABA id [VERIFY: Meta's samples show the usual metadata block].
+        const phoneNumberId = str(obj(value.metadata)?.phone_number_id);
+        const account = phoneNumberId ?? wabaId;
+        if (!account) continue;
+        const list = arr(value.groups).filter((g) => obj(g));
+        const items = list.length ? list : str(value.group_id) || str(value.type) ? [value] : [];
+        items.forEach((g, i) => {
+          const it = obj(g)!;
+          const who = obj(arr(it.added_participants ?? it.removed_participants)[0]);
+          const ref =
+            str(it.request_id) ??
+            str(it.join_request_id) ??
+            str(who?.user_id) ??
+            str(who?.wa_id) ??
+            String(i);
+          out.push({
+            externalAccountId: account,
+            dedupeKey:
+              `${field}:${str(it.group_id) ?? ''}:${str(it.type) ?? ''}:${ref}:${String(it.timestamp ?? entry?.time ?? '')}`.slice(
+                0,
+                200,
+              ),
+            topic: field,
+            slice: { type: 'group_update', field, item: g, phoneNumberId: phoneNumberId ?? null },
+          });
+        });
       } else if (field === 'smb_message_echoes') {
         // Coexistence: a message the brand typed in the WhatsApp Business app.
         const phoneNumberId = str(obj(value.metadata)?.phone_number_id);

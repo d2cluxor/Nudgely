@@ -15,6 +15,9 @@ export type CallHistoryRow = {
   ringingAt: Date;
   durationSeconds: number | null;
   costInr: number | null;
+  /** H2: 'ai' when the voice agent handled the call, with its one-line summary. */
+  handledBy?: 'team' | 'ai';
+  aiSummary?: string | null;
 };
 
 const ANSWERED: CallStatus[] = ['answered', 'completed'];
@@ -57,6 +60,7 @@ function callWhen(c: CallHistoryRow): string {
   const talked = ANSWERED.includes(c.status) && c.durationSeconds;
   const parts = [day === time ? (talked ? time : '') : talked ? `${day} ${time}` : day];
   if (c.agentName) parts.push(c.agentName);
+  else if (c.handledBy === 'ai') parts.push('AI agent');
   const out = parts.filter(Boolean).join(' · ');
   return out ? `· ${out}` : '';
 }

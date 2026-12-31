@@ -22,6 +22,7 @@ import {
   type AdapterContext,
   type CallAction,
   type CallPermissionState,
+  type CallRecordingRequest,
   type FlowInfo,
   type FlowValidationError,
   type NormalizedEvent,
@@ -29,6 +30,17 @@ import {
   type WhatsAppProvider,
   type WhatsAppTemplateInput,
 } from '@nudgely/core/ports';
+
+/** The recording object of POST /{phone-number-id}/calls (connect or accept) [VERIFY]. */
+function metaRecording(r: CallRecordingRequest): { recording: Record<string, string> } {
+  return {
+    recording: {
+      status: 'ENABLED',
+      purpose: r.purpose.slice(0, 250),
+      announcement_language: r.language,
+    },
+  };
+}
 
 /** Meta's portfolio-level messaging limit field (replaces messaging_limit_tier). */
 const PORTFOLIO_LIMIT_FIELD = 'whatsapp_business_manager_messaging_limit';
@@ -899,7 +911,7 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
 
   async callAction(
     ctx: AdapterContext,
-    input: { callId: string; action: CallAction; sdp?: string },
+    input: { callId: string; action: CallAction; sdp?: string; recording?: CallRecordingRequest },
   ): Promise<void> {
     if (!input.callId || input.callId.length > 200)
       throw new ProviderError('bad_request', false, 'bad_call_id');
@@ -910,12 +922,13 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
       call_id: input.callId,
       action: input.action,
       ...(needsSdp ? { session: { sdp_type: 'answer', sdp: input.sdp } } : {}),
+      ...(input.action === 'accept' && input.recording ? metaRecording(input.recording) : {}),
     });
   }
 
   async startCall(
     ctx: AdapterContext,
-    input: { to: string; sdp: string; opaque?: string },
+    input: { to: string; sdp: string; opaque?: string; recording?: CallRecordingRequest },
   ): Promise<{ callId: string }> {
     const to = input.to.trim().replace(/^\+/, '');
     if (!/^[1-9]\d{7,14}$/.test(to)) throw new ProviderError('invalid_recipient', false, 'bad_to');
@@ -926,6 +939,7 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
       action: 'connect',
       session: { sdp_type: 'offer', sdp: input.sdp },
       ...(input.opaque ? { biz_opaque_callback_data: input.opaque.slice(0, 512) } : {}),
+      ...(input.recording ? metaRecording(input.recording) : {}),
     });
     const first = Array.isArray(r.calls) ? (r.calls[0] as Json | undefined) : undefined;
     const callId = typeof first?.id === 'string' && first.id ? first.id : null;

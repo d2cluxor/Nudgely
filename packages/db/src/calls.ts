@@ -82,6 +82,10 @@ export interface CallRow {
   durationSeconds: number | null;
   costInr: number | null;
   endReason: string | null;
+  /** H2: who handled the call ('ai' = the voice agent), its outcome and one-line summary. */
+  handledBy?: 'team' | 'ai';
+  aiOutcome?: string | null;
+  aiSummary?: string | null;
 }
 
 export interface CallingSetup {
@@ -473,7 +477,8 @@ export async function sweepCalls(pool: Pool, workspaceId: string): Promise<void>
 // Agent actions
 // ---------------------------------------------------------------------------
 const ROW_SQL = `select k.id, k.direction, k.status, k.contact_id, nullif(btrim(concat_ws(' ', c.first_name, c.last_name)), '') as contact_name,
-       c.phone_e164 as phone, u.name as agent_name, k.ringing_at, k.answered_at, k.ended_at, k.duration_seconds, k.cost_inr::text, k.end_reason
+       c.phone_e164 as phone, u.name as agent_name, k.ringing_at, k.answered_at, k.ended_at, k.duration_seconds, k.cost_inr::text,
+       k.handled_by, k.ai_outcome, k.ai_summary, k.end_reason
   from calls k left join contacts c on c.id = k.contact_id left join users u on u.id = k.agent_id`;
 interface RawRow {
   id: string;
@@ -489,6 +494,9 @@ interface RawRow {
   duration_seconds: number | null;
   cost_inr: string | null;
   end_reason: string | null;
+  handled_by?: 'team' | 'ai';
+  ai_outcome?: string | null;
+  ai_summary?: string | null;
 }
 const toRow = (r: RawRow): CallRow => ({
   id: r.id,
@@ -504,6 +512,9 @@ const toRow = (r: RawRow): CallRow => ({
   durationSeconds: r.duration_seconds,
   costInr: r.cost_inr === null ? null : Number(r.cost_inr),
   endReason: r.end_reason,
+  handledBy: r.handled_by ?? 'team',
+  aiOutcome: r.ai_outcome ?? null,
+  aiSummary: r.ai_summary ?? null,
 });
 
 /** Ringing customer calls nobody has picked up yet (the call bar polls this every 2 s). */

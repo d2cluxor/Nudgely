@@ -97,3 +97,68 @@ describe('WhatsApp webhook endpoint', () => {
     expect((await handleWhatsAppWebhook(post(body, sign(body)), deps)).status).toBe(503);
   });
 });
+
+describe('WhatsApp Groups webhooks (H3)', () => {
+  const groupBody = JSON.stringify({
+    object: 'whatsapp_business_account',
+    entry: [
+      {
+        id: '1022',
+        changes: [
+          {
+            field: 'group_participants_update',
+            value: {
+              messaging_product: 'whatsapp',
+              metadata: { phone_number_id: '1065' },
+              groups: [
+                {
+                  type: 'group_participants_add',
+                  group_id: 'G123abc',
+                  reason: 'invite_link',
+                  timestamp: '1767139200',
+                  added_participants: [{ wa_id: '919812345678', user_id: 'IN.123456' }],
+                },
+              ],
+            },
+          },
+          {
+            field: 'messages',
+            value: {
+              metadata: { phone_number_id: '1065' },
+              messages: [
+                {
+                  id: 'wamid.G1',
+                  from: '919812345678',
+                  group_id: 'G123abc',
+                  type: 'text',
+                  text: { body: 'hi all' },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  });
+
+  it('checks the signature and stores group events under their own topics', async () => {
+    const seen: InboundEvent[] = [];
+    const deps = {
+      appSecrets: [secret],
+      verifyToken: 't',
+      ingest: async (e: InboundEvent) => {
+        seen.push(e);
+        return 'accepted' as const;
+      },
+    };
+    expect(
+      (await handleWhatsAppWebhook(post(groupBody, sign(groupBody, 'wrong')), deps)).status,
+    ).toBe(401);
+    expect(seen).toHaveLength(0);
+    expect((await handleWhatsAppWebhook(post(groupBody, sign(groupBody)), deps)).status).toBe(200);
+    expect(seen.map((e) => [e.externalAccountId, e.topic])).toEqual([
+      ['1065', 'group_participants_update'],
+      ['1065', 'group_messages'],
+    ]);
+  });
+});

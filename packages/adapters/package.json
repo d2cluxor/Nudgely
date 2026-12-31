@@ -15,7 +15,9 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^1.23.0",
     "@nudgely/core": "workspace:*",
-    "@nudgely/crypto": "workspace:*"
+    "@nudgely/crypto": "workspace:*",
+    "hyparquet": "1.35.4",
+    "hyparquet-writer": "0.18.13"
   },
   "devDependencies": {
     "vitest": "^5.1.2"

@@ -7,6 +7,7 @@ import {
   REPORT_GROUPS,
   REPORT_RANGES,
   adsReport,
+  benchmarkView,
   teamInboxReport,
   attributionReport,
   creditedOrders,
@@ -18,6 +19,7 @@ import {
   type ReportRow,
 } from '@nudgely/db';
 import { AdsReportView } from '@/components/ads-report';
+import { BenchmarksView } from '@/components/benchmarks-view';
 import { TeamReportView } from '@/components/team-report';
 import { TopBar } from '@/components/top-bar';
 import { appPool } from '@/lib/db';
@@ -102,6 +104,19 @@ export default async function AnalyticsPage({
             rangeHref={(d) => `${W}/analytics?view=team&days=${d}`}
             tabCls={tabCls}
           />
+        </main>
+      </>
+    );
+  }
+  if (sp.view === 'peers') {
+    // H4: "You vs similar brands" (k-anonymous Indian benchmarks).
+    const bm = await benchmarkView(appPool(), actor);
+    return (
+      <>
+        <TopBar title="Analytics" />
+        <main className="space-y-6 p-4 lg:p-6">
+          <ViewTabs current="peers" base={`${W}/analytics`} days={30} />
+          <BenchmarksView view={bm} slug={slug} />
         </main>
       </>
     );
@@ -424,7 +439,7 @@ function ViewTabs({
   base,
   days,
 }: {
-  current: 'revenue' | 'delivery' | 'ads' | 'team';
+  current: 'revenue' | 'delivery' | 'ads' | 'team' | 'peers';
   base: string;
   days: number;
 }) {
@@ -434,6 +449,7 @@ function ViewTabs({
     { id: 'ads', label: 'WhatsApp ads', href: `${base}?view=ads&days=${days}` },
     { id: 'team', label: 'Team inbox', href: `${base}?view=team&days=${days}` },
     { id: 'lift', label: 'Lift (holdout)', href: `${base}/lift` },
+    { id: 'peers', label: 'You vs similar brands', href: `${base}?view=peers` },
   ] as const;
   return (
     <nav aria-label="Report" className="flex gap-1 border-b border-border">

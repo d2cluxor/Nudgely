@@ -33,6 +33,7 @@ import {
 import type { GatewayKeys, PaymentGatewayProvider } from '@nudgely/core/ports';
 export type { Supplier } from '@nudgely/core';
 import { brandMarkupTerms, quoteAgencyMarkup } from './agency-markup';
+import { applyOutcomePayment, hasActiveOutcomeEnrolment, type OutcomePaymentIntent } from './outcome-pricing';
 import { withRole, withWorkspace, type Pool, type Queryable } from './with-workspace';
 
 /**
@@ -545,7 +546,8 @@ export type CheckoutInput = { kind: 'plan'; plan: string; interval: BillingInter
 export type CheckoutResult = { kind: 'redirect'; url: string; paymentId: string } | { kind: 'scheduled'; note: string };
 
 interface Intent {
-  kind: 'plan' | 'topup';
+  /** 'outcome_fee': H5 outcome statement payment (handled by outcome-pricing.ts). */
+  kind: 'plan' | 'topup' | 'outcome_fee';
   label: string;
   plan?: string;
   interval?: BillingInterval;
@@ -573,6 +575,9 @@ export async function startCheckout(pool: Pool, actor: Actor, input: CheckoutInp
     const s = await liveSub(db, true);
     if (input.kind === 'plan' && s.billing_channel === 'shopify' && !s.cancel_at_period_end)
       throw new BillingError('conflict', 'Your plan is paid through Shopify. Change it from the Shopify section, or cancel it there first.');
+    // H5: on an outcome plan the monthly statement replaces the flat price (never both).
+    if (input.kind === 'plan' && (await hasActiveOutcomeEnrolment(db)))
+      throw new BillingError('conflict', 'You are on outcome pricing. Switch back to a flat plan from the outcome pricing page first.');
     let intent: Intent;
     // The agency's markup inside a plan payment (taxable paise), recorded for its payout.
     let markup: { baseMinor: number; markupMinor: number } | null = null;
@@ -704,6 +709,8 @@ interface PaymentRow {
 async function applyPayment(db: Queryable, workspaceId: string, pt: PaymentRow, supplier: Supplier, method: string, now: Date): Promise<void> {
   await db.query(`update payment_transactions set status = 'captured', captured_at = now(), method = $2 where id = $1`, [pt.id, method]);
   const i = pt.intent;
+  // H5: an outcome statement's invoice was issued when the statement became final; mark it paid.
+  if (i.kind === 'outcome_fee') return applyOutcomePayment(db, workspaceId, pt.id, pt.created_by, i as unknown as OutcomePaymentIntent);
   if (i.kind === 'plan') {
     const s = await liveSub(db, true);
     const plan = await db.query<{ id: string }>(`select id from plans where code = $1`, [i.plan]);

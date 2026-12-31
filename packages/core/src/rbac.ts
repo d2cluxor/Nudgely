@@ -50,6 +50,8 @@ export const PERMISSIONS = [
   'ai.manage',
   'analytics.read',
   'analytics.export',
+  /** H4: connect and change warehouse exports (BigQuery, S3). Owner, admin, developer. */
+  'data_export.manage',
   'api_keys.manage',
   'webhooks.manage',
   'webhook_deliveries.manage',
@@ -150,6 +152,7 @@ const MATRIX: Record<WorkspaceRole, ReadonlySet<Permission>> = {
     'journeys.read',
     'analytics.read',
     'analytics.export',
+    'data_export.manage',
     'api_keys.manage',
     'webhooks.manage',
     'webhook_deliveries.manage',

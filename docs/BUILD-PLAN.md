@@ -217,3 +217,13 @@ All planned code is built. Before launch:
   stay off by default.
 - **Later ideas:** Status and click-to-WhatsApp ads from a winning message, a voice AI agent,
   WhatsApp Groups, BigQuery/S3 export, Indian benchmarks, outcome-based pricing.
+
+## Phase H: later ideas (31 December 2026) ✅
+
+| #   | Item                                                                                                                                                       | Migration | Status                                                         |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | -------------------------------------------------------------- |
+| H1  | Promote a winning message as a click-to-WhatsApp / WhatsApp Status ad (approval, spend cap, daily sync, report, consented custom audiences)                | 104       | ✅ built; needs Meta ads App Review + `META_ADS_CONFIG_ID`     |
+| H2  | AI voice agent on WhatsApp calls (Hindi/English/Hinglish; COD confirm, address check, delivery failed, opted-in cart calls; hand-over; per-minute billing) | 105       | ✅ built; real calls need the voice gateway (Pipecat + Sarvam) |
+| H3  | WhatsApp Groups (create, invite link/QR, consented invites, posts, group chat in inbox, moderation, analytics)                                             | 106       | ✅ built; needs blue tick + group webhooks                     |
+| H4  | Data export to BigQuery / S3 / R2, and "You vs similar brands" benchmarks (k ≥ 10)                                                                         | 107       | ✅ built                                                       |
+| H5  | Outcome-based pricing (share of attributed or lift revenue, caps, statements, disputes, GST invoices)                                                      | 108       | ✅ built; off until the owner sets terms                       |

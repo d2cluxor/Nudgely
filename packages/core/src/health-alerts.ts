@@ -338,7 +338,8 @@ export function numberConditions(nums: NumberState[]): HealthCondition[] {
   return out;
 }
 
-export type ConnectionWhat = 'whatsapp' | 'email' | 'sms' | 'shopify' | 'payment_gateway';
+export type ConnectionWhat =
+  'whatsapp' | 'email' | 'sms' | 'shopify' | 'payment_gateway' | 'data_export';
 export interface BrokenConnection {
   what: ConnectionWhat;
   objectId: string;
@@ -350,7 +351,10 @@ export function connectionConditions(list: BrokenConnection[]): HealthCondition[
   return list.map((c) => ({
     kind: 'connection_broken' as const,
     objectKey: `${c.what}:${c.objectId}`,
-    severity: c.what === 'payment_gateway' ? ('warning' as const) : ('danger' as const),
+    severity:
+      c.what === 'payment_gateway' || c.what === 'data_export'
+        ? ('warning' as const)
+        : ('danger' as const),
     details: { what: c.what, id: c.objectId, label: c.label, error: c.error },
   }));
 }
@@ -593,6 +597,11 @@ const WHAT_WORDS: Record<ConnectionWhat, { name: string; fix: string; href: stri
     fix: 'The gateway keys stopped working, so payment links cannot be made. Check them in Settings → Payments.',
     href: '/settings/payments',
   },
+  data_export: {
+    name: 'Data warehouse export',
+    fix: 'The last few exports to your warehouse failed, so new data is not reaching it. Open Settings → Data export to see the error and fix the key or permissions.',
+    href: '/settings/data-export',
+  },
 };
 
 /** The plain-words alert for the bell, email, push and WhatsApp. */
@@ -644,7 +653,7 @@ export function healthAlertCopy(
         title: `${again}${w.name} needs attention${label ? `: ${label}` : ''}`,
         body: w.fix,
         href: w.href,
-        tone: what === 'payment_gateway' ? 'warning' : 'danger',
+        tone: what === 'payment_gateway' || what === 'data_export' ? 'warning' : 'danger',
       };
     }
     case 'number_quality': {

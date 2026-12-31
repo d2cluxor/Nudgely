@@ -142,7 +142,7 @@ export async function codQueue(
 }
 
 /** End the order's running COD journey, if any: someone has handled it by hand. */
-async function stopJourney(db: Queryable, orderId: string) {
+export async function stopJourney(db: Queryable, orderId: string) {
   const e = await db.query<{ id: string }>(
     `update journey_enrollments e set status = 'exited', exit_reason = 'handled_manually', exited_at = now(), next_run_at = null
        from journeys j

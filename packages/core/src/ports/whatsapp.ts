@@ -50,6 +50,18 @@ export interface CallPermissionState {
 
 export type CallAction = 'pre_accept' | 'accept' | 'reject' | 'terminate';
 
+/**
+ * Ask Meta to record a call (H2 voice agent, brand opt-in). Meta speaks an announcement with the
+ * purpose before recording starts and sends call_recording_available when the file is ready.
+ * Fields per Meta's call-recording doc: recording.status/purpose/announcement_language [VERIFY].
+ */
+export interface CallRecordingRequest {
+  /** Spoken to both sides; at most 250 characters, in the announcement language. */
+  purpose: string;
+  /** Meta locale, e.g. en_US or hi. */
+  language: string;
+}
+
 export type WhatsAppBillingMode = 'merchant_direct_meta' | 'platform_wallet';
 
 export interface WhatsAppProvider {
@@ -215,12 +227,12 @@ export interface WhatsAppProvider {
   /** Answer (pre_accept/accept need our SDP answer), decline or hang up a call. */
   callAction?(
     ctx: AdapterContext,
-    input: { callId: string; action: CallAction; sdp?: string },
+    input: { callId: string; action: CallAction; sdp?: string; recording?: CallRecordingRequest },
   ): Promise<void>;
   /** Call a customer (needs their permission) with our SDP offer; Meta's answer comes by webhook. */
   startCall?(
     ctx: AdapterContext,
-    input: { to: string; sdp: string; opaque?: string },
+    input: { to: string; sdp: string; opaque?: string; recording?: CallRecordingRequest },
   ): Promise<{ callId: string }>;
 
   // webhooks

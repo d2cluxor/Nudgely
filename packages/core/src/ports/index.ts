@@ -10,3 +10,7 @@ export * from './sms';
 export * from './rcs';
 export * from './helpdesk';
 export * from './subscriptions';
+export * from './whatsapp-groups';
+export * from './ads';
+export * from './warehouse';
+export * from './voice';

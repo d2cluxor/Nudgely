@@ -29,6 +29,7 @@ export * from './tasks/dpdp';
 export * from './tasks/export-import';
 export * from './tasks/health-alerts';
 export * from './tasks/fair-billing';
+export * from './tasks/outcome-pricing';
 
 import type { AnyTask, ScheduleDef } from './task';
 import {
@@ -40,6 +41,7 @@ import {
 import { erasuresRun, erasuresSweep } from './tasks/erasure';
 import { campaignSend, campaignStart, campaignsDueSweep } from './tasks/campaigns';
 import { adConversions, adConversionsSweep } from './tasks/ads';
+import { adPromotionsSync, adPromotionsSweep } from './tasks/ad-promotions';
 import { birthdaysSweep } from './tasks/birthdays';
 import { catalogSync, catalogSyncSweep } from './tasks/catalog';
 import { journeysAdvance, journeysSweep } from './tasks/journeys';
@@ -112,6 +114,7 @@ import {
   walletRefundsSweep,
   walletRefundsWork,
 } from './tasks/fair-billing';
+import { outcomeBilling, outcomeBillingSweep } from './tasks/outcome-pricing';
 
 import { popupsApply, popupsSweep } from './tasks/popups';
 export * from './tasks/popups';
@@ -134,6 +137,26 @@ import {
   subscriptionsWork,
 } from './tasks/reviews-subscriptions';
 export * from './tasks/reviews-subscriptions';
+
+import { waGroupsSweep, waGroupsWork } from './tasks/wa-groups';
+export * from './tasks/wa-groups';
+
+import {
+  benchmarksBrand,
+  benchmarksNightly,
+  benchmarksPublish,
+  warehouseExportRun,
+  warehouseExportsSweep,
+} from './tasks/warehouse';
+export * from './tasks/warehouse';
+
+import {
+  voiceAgentPlan,
+  voiceAgentPlanSweep,
+  voiceAgentRun,
+  voiceAgentSweep,
+} from './tasks/voice-agent';
+export * from './tasks/voice-agent';
 
 export const ALL_TASKS: AnyTask[] = [
   segmentRefresh,
@@ -166,6 +189,7 @@ export const ALL_TASKS: AnyTask[] = [
   billingLifecycle,
   shopifyBillingCheck,
   adConversions,
+  adPromotionsSync,
   catalogSync,
   instagramEventsProcess,
   instagramWork,
@@ -190,6 +214,12 @@ export const ALL_TASKS: AnyTask[] = [
   reviewsWork,
   subscriptionsWork,
   subscriptionOrders,
+  waGroupsWork,
+  outcomeBilling,
+  warehouseExportRun,
+  benchmarksBrand,
+  voiceAgentRun,
+  voiceAgentPlan,
 ];
 export const ALL_SCHEDULES: ScheduleDef[] = [
   segmentsDueSweep,
@@ -209,6 +239,7 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   whatsappAccountsSweep,
   whatsappAppSyncSweep,
   adConversionsSweep,
+  adPromotionsSweep,
   catalogSyncSweep,
   birthdaysSweep,
   emailEventsSweep,
@@ -245,6 +276,13 @@ export const ALL_SCHEDULES: ScheduleDef[] = [
   commerceLearnNightly,
   reviewsSweep,
   subscriptionsSweep,
+  waGroupsSweep,
+  outcomeBillingSweep,
+  warehouseExportsSweep,
+  benchmarksNightly,
+  benchmarksPublish,
+  voiceAgentSweep,
+  voiceAgentPlanSweep,
 ];
 /** Local concurrency per queue (doc 04 §7 lists the hosted limits). */
 export const DEFAULT_QUEUES: Record<string, number> = {

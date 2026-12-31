@@ -285,3 +285,135 @@ export {
 export { SandboxSubscriptions, SandboxJudgeMe } from './sandbox-subscriptions';
 export { JudgeMeClient, reviewsPublisher, type JudgeMeOptions } from './judgeme';
 export { subscriptionGateways } from './subscription-gateways';
+
+import type { WhatsAppGroupsProvider } from '@nudgely/core/ports';
+import { MetaWhatsAppGroupsProvider, SandboxWhatsAppGroupsProvider } from './meta-whatsapp-groups';
+export {
+  MetaWhatsAppGroupsProvider,
+  SandboxWhatsAppGroupsProvider,
+  type MetaGroupsOptions,
+} from './meta-whatsapp-groups';
+
+const groupsSandbox = new SandboxWhatsAppGroupsProvider();
+let groupsMeta: MetaWhatsAppGroupsProvider | undefined;
+
+/** WhatsApp Groups (H3) for a channel account's `provider`: `sandbox` or `meta_cloud`. */
+export function whatsAppGroupsProviderFor(provider: string): WhatsAppGroupsProvider {
+  if (provider === 'sandbox') return groupsSandbox;
+  if (provider === 'meta_cloud')
+    return (groupsMeta ??= new MetaWhatsAppGroupsProvider({
+      graphVersion: process.env.META_GRAPH_VERSION || undefined,
+      baseUrl: process.env.META_GRAPH_BASE_URL || undefined,
+    }));
+  throw new ProviderError('provider_unavailable', false, `adapter_missing:${provider}`);
+}
+
+// -- Meta ads (Phase H1: promote a winning message) -----------------------------------------
+import { MetaMarketingAdsProvider, SandboxAdsProvider } from './meta-ads';
+import type { AdsProvider } from '@nudgely/core/ports';
+export { MetaMarketingAdsProvider, SandboxAdsProvider, type MetaAdsOptions } from './meta-ads';
+
+let metaAds: MetaMarketingAdsProvider | undefined;
+const sandboxAds = new SandboxAdsProvider();
+
+/**
+ * Real Meta ad accounts need the Meta app (META_APP_ID and META_APP_SECRET). Without them, or
+ * with ADS_SANDBOX=1, new ad accounts are sandbox ones: nothing is sent to Meta and nothing is spent.
+ */
+export function adsSandboxMode(): boolean {
+  return (
+    process.env.ADS_SANDBOX === '1' || !process.env.META_APP_ID || !process.env.META_APP_SECRET
+  );
+}
+
+/** The ads adapter for an ad account's `provider` column: `meta` or `sandbox`. */
+export function adsProviderFor(provider: string): AdsProvider {
+  if (provider === 'sandbox') return sandboxAds;
+  if (provider === 'meta')
+    return (metaAds ??= new MetaMarketingAdsProvider({
+      graphVersion: process.env.META_GRAPH_VERSION || undefined,
+      baseUrl: process.env.META_GRAPH_BASE_URL || undefined,
+      appId: process.env.META_APP_ID || undefined,
+      appSecret: process.env.META_APP_SECRET || undefined,
+    }));
+  throw new ProviderError('provider_unavailable', false, `adapter_missing:${provider}`);
+}
+
+// -- Data warehouse export (Phase H4: BigQuery, S3 / R2, local sandbox) ----------------------
+export {
+  BigQueryWarehouseWriter,
+  S3WarehouseWriter,
+  SandboxWarehouseWriter,
+  encodeBatch,
+  encodeParquet,
+  sigV4Authorization,
+  warehouseSandboxDir,
+  warehouseWriterFor,
+  type WarehouseWriterOptions,
+} from './warehouse';
+
+// -- AI voice agent (H2) --------------------------------------------------------------------------
+import type { SpeechProvider, VoiceBrain, VoicePipeline } from '@nudgely/core/ports';
+import { AnthropicVoiceBrain } from './anthropic-voice';
+import { DemoVoiceBrain } from './demo-voice';
+import { SandboxSpeech, SandboxVoicePipeline } from './sandbox-voice';
+import { SarvamSpeech } from './sarvam-speech';
+import { GatewayVoicePipeline } from './voice-gateway';
+export { AnthropicVoiceBrain } from './anthropic-voice';
+export { DemoVoiceBrain } from './demo-voice';
+export { SandboxSpeech, SandboxVoicePipeline, playScript, sandboxSdp } from './sandbox-voice';
+export { SarvamSpeech } from './sarvam-speech';
+export { GatewayVoicePipeline } from './voice-gateway';
+
+/**
+ * The voice agent's reasoning step: Claude when ANTHROPIC_API_KEY is set (model from
+ * AI_VOICE_MODEL, else AI_COPILOT_MODEL, else AI_MODEL, else the default), else the rule-based demo.
+ */
+export function voiceBrain(): VoiceBrain {
+  if (process.env.ANTHROPIC_API_KEY)
+    return new AnthropicVoiceBrain({
+      model:
+        process.env.AI_VOICE_MODEL ||
+        process.env.AI_COPILOT_MODEL ||
+        process.env.AI_MODEL ||
+        undefined,
+    });
+  return new DemoVoiceBrain();
+}
+
+const sandboxVoice = new SandboxVoicePipeline();
+let gatewayVoice: GatewayVoicePipeline | undefined;
+
+/** Whether real AI calls can run (VOICE_GATEWAY_URL and VOICE_GATEWAY_KEY set). */
+export function voiceGatewayConfigured(): boolean {
+  return Boolean(process.env.VOICE_GATEWAY_URL && process.env.VOICE_GATEWAY_KEY);
+}
+
+/**
+ * The voice pipeline for a WhatsApp channel's provider: the sandbox for test numbers (and when no
+ * gateway is set up), else the voice gateway.
+ */
+export function voicePipelineFor(provider: string): VoicePipeline {
+  if (provider === 'sandbox' || !voiceGatewayConfigured()) return sandboxVoice;
+  gatewayVoice ??= new GatewayVoicePipeline({
+    baseUrl: process.env.VOICE_GATEWAY_URL!,
+    apiKey: process.env.VOICE_GATEWAY_KEY!,
+    sttModel: process.env.SARVAM_STT_MODEL || undefined,
+    ttsModel: process.env.SARVAM_TTS_MODEL || undefined,
+  });
+  return gatewayVoice;
+}
+
+const sandboxSpeech = new SandboxSpeech();
+let sarvam: SarvamSpeech | undefined;
+
+/** One-shot speech for the browser test call: Sarvam when SARVAM_API_KEY is set, else silent. */
+export function speechProvider(): SpeechProvider {
+  if (!process.env.SARVAM_API_KEY) return sandboxSpeech;
+  sarvam ??= new SarvamSpeech({
+    apiKey: process.env.SARVAM_API_KEY,
+    ttsModel: process.env.SARVAM_TTS_MODEL || undefined,
+    sttModel: process.env.SARVAM_STT_MODEL || undefined,
+  });
+  return sarvam;
+}

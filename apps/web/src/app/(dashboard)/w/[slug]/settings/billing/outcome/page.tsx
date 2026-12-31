@@ -1,0 +1,246 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { can, formatPaise, formatRateBp } from '@nudgely/core';
+import { outcomeOverview, type OutcomeStatementSummary } from '@nudgely/db';
+import { optInOutcomeAction, optOutOutcomeAction } from '@/app/outcome-actions';
+import { OutcomeOptInForm, OutcomeOptOutForm } from '@/components/outcome-forms';
+import { TopBar } from '@/components/top-bar';
+import { appPool } from '@/lib/db';
+import { requireMembership } from '@/lib/session';
+
+export const metadata: Metadata = { title: 'Outcome pricing' };
+export const dynamic = 'force-dynamic';
+
+const day = (d: Date) =>
+  new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' }).format(d);
+
+const STATUS: Record<OutcomeStatementSummary['status'], string> = {
+  draft: 'Draft (changes daily)',
+  final: 'Final, to pay',
+  paid: 'Paid',
+  void: 'Void',
+};
+
+/**
+ * H5: outcome-based pricing for the brand. Shows the offer per plan (only when Nudgely has turned
+ * it on), "you'd have paid ₹X last month", the exact rules, opt-in and switching back, and the
+ * monthly statements.
+ */
+export default async function OutcomePricingPage({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}) {
+  const { slug } = await params;
+  const { user, membership } = await requireMembership(slug);
+  if (!can(membership.role, 'subscription.read')) notFound();
+  const actor = { workspaceId: membership.workspaceId, userId: user.id, role: membership.role };
+  const o = await outcomeOverview(appPool(), actor);
+  const canManage = can(membership.role, 'subscription.manage');
+  const e = o.enrolment;
+
+  if (!e && o.offers.length === 0 && o.statements.length === 0) notFound();
+
+  return (
+    <>
+      <TopBar title="Outcome pricing" />
+      <main className="max-w-5xl space-y-6 p-4 lg:p-6">
+        <p className="text-sm">
+          <Link href={`/w/${slug}/settings/billing`} className="text-primary hover:underline">
+            ← Billing
+          </Link>
+        </p>
+        <section
+          className="rounded-lg border border-border bg-surface p-5"
+          aria-labelledby="how-title"
+        >
+          <h2 id="how-title" className="text-h3 font-semibold">
+            Pay for results, not for a flat fee
+          </h2>
+          <p className="mt-1 text-sm text-fg-muted">
+            A lower fixed fee each month plus a small share of the sales our messages bring in,
+            never more than a monthly cap and never less than a monthly minimum. Every order we
+            count is listed on your monthly statement, and you can flag any order you disagree with.
+          </p>
+          <p className="mt-2 text-sm text-fg-muted">{o.walletNote}</p>
+        </section>
+
+        {e ? (
+          <section
+            className="rounded-lg border border-primary bg-surface p-5"
+            aria-labelledby="enrolled-title"
+            data-testid="outcome-enrolled"
+          >
+            <h2 id="enrolled-title" className="text-h3 font-semibold">
+              You are on the {e.planName} outcome plan
+            </h2>
+            <p className="mt-1 text-sm">
+              Since {day(e.startedAt)}: {formatPaise(e.terms.fixedFeeMinor)} a month +{' '}
+              {formatRateBp(e.terms.rateBp)} of{' '}
+              {e.mode === 'lift' ? 'the extra revenue your holdout shows' : 'counted revenue'}, at
+              most {formatPaise(e.terms.capMinor)} and at least {formatPaise(e.terms.minimumMinor)}{' '}
+              a month, before 18% GST.
+              {e.mode === 'lift'
+                ? e.liftFallbackAgreed
+                  ? ' When the holdout lacks data, the percentage applies to all counted revenue (as you agreed).'
+                  : ' When the holdout lacks data, only the fixed fee and minimum apply.'
+                : ''}
+            </p>
+            <h3 className="mt-4 text-sm font-semibold">How orders are counted</h3>
+            <ul className="mt-1 list-disc space-y-1 pl-5 text-sm">
+              {e.rules.map((r) => (
+                <li key={r}>{r}</li>
+              ))}
+            </ul>
+            {o.creditAvailableMinor > 0 ? (
+              <p className="mt-3 text-sm">
+                Credit waiting to come off your next payment: {formatPaise(o.creditAvailableMinor)}{' '}
+                (incl. GST).
+              </p>
+            ) : null}
+            {canManage ? (
+              <div className="mt-4">
+                <OutcomeOptOutForm action={optOutOutcomeAction.bind(null, slug)} />
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+
+        {!e && o.offers.length ? (
+          <section aria-labelledby="offers-title" className="space-y-4">
+            <h2 id="offers-title" className="text-h3 font-semibold">
+              Plans you can switch to
+            </h2>
+            {!o.hasProfile ? (
+              <p className="rounded-md border border-warning bg-warning-bg p-3 text-sm">
+                Add your billing details on the{' '}
+                <Link href={`/w/${slug}/settings/billing#details-title`} className="underline">
+                  Billing page
+                </Link>{' '}
+                first: they go on the GST invoice.
+              </p>
+            ) : null}
+            {o.current.channel === 'shopify' ? (
+              <p className="rounded-md border border-info bg-info-bg p-3 text-sm">
+                Your plan is paid through Shopify. Outcome pricing is billed on a Nudgely GST
+                invoice for now, so cancel the Shopify charge first or ask support to set up a
+                Shopify usage charge.
+              </p>
+            ) : null}
+            {o.offers.map((offer) => (
+              <article
+                key={offer.planCode}
+                className="rounded-lg border border-border bg-surface p-5"
+                data-testid={`outcome-offer-${offer.planCode}`}
+              >
+                <h3 className="text-h4 font-semibold">{offer.planName} outcome plan</h3>
+                <p className="mt-1 text-sm">
+                  {formatPaise(offer.terms.fixedFeeMinor)} a month +{' '}
+                  {formatRateBp(offer.terms.rateBp)} of counted revenue · cap{' '}
+                  {formatPaise(offer.terms.capMinor)} · minimum{' '}
+                  {formatPaise(offer.terms.minimumMinor)} · before 18% GST
+                  {offer.flatMonthlyMinor !== null
+                    ? ` (flat ${offer.planName}: ${formatPaise(offer.flatMonthlyMinor)} a month)`
+                    : ''}
+                </p>
+                <p
+                  className="mt-3 rounded-md bg-surface-2 p-3 text-sm"
+                  data-testid="outcome-comparison"
+                >
+                  <strong>{o.lastMonthLabel}:</strong> {offer.comparison.sentence}
+                </p>
+                <h4 className="mt-4 text-sm font-semibold">How orders are counted</h4>
+                <ul className="mt-1 list-disc space-y-1 pl-5 text-sm">
+                  {offer.rules.map((r) => (
+                    <li key={r}>{r}</li>
+                  ))}
+                </ul>
+                <p className="mt-2 text-sm text-fg-muted">
+                  Switching mid-month is fair both ways: the fixed fee, cap and minimum count only
+                  the days you are on the plan, and unused days you already paid for come back as a
+                  credit note.
+                </p>
+                {canManage && o.current.channel === 'direct' && o.hasProfile ? (
+                  <div className="mt-4">
+                    <OutcomeOptInForm
+                      action={optInOutcomeAction.bind(null, slug)}
+                      planCode={offer.planCode}
+                      planName={offer.planName}
+                      liftModeAllowed={offer.terms.liftModeAllowed}
+                      holdoutReady={o.holdout.ready}
+                      holdoutNote={o.holdout.note}
+                    />
+                  </div>
+                ) : !canManage ? (
+                  <p className="mt-3 text-sm text-fg-muted">Only the workspace owner can switch.</p>
+                ) : null}
+              </article>
+            ))}
+          </section>
+        ) : null}
+
+        {o.statements.length ? (
+          <section
+            aria-labelledby="statements-title"
+            className="rounded-lg border border-border bg-surface p-5"
+          >
+            <h2 id="statements-title" className="text-h3 font-semibold">
+              Monthly statements
+            </h2>
+            <p className="mb-3 text-sm text-fg-muted">
+              A month&apos;s statement becomes final 15 days after the month ends, so cash on
+              delivery orders, refunds and returns can settle.
+            </p>
+            <table className="w-full text-sm">
+              <thead className="text-left text-xs text-fg-muted">
+                <tr>
+                  <th className="py-1 font-medium">Month</th>
+                  <th className="py-1 font-medium">Orders counted</th>
+                  <th className="py-1 font-medium">Revenue counted</th>
+                  <th className="py-1 font-medium">Fee (before GST)</th>
+                  <th className="py-1 font-medium">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {o.statements.map((s) => (
+                  <tr key={s.id}>
+                    <td className="py-2">
+                      <Link
+                        href={`/w/${slug}/settings/billing/outcome/${s.id}`}
+                        className="font-medium text-primary hover:underline"
+                      >
+                        {s.label}
+                      </Link>
+                      {s.activeDays < s.monthDays ? (
+                        <span className="block text-xs text-fg-muted">
+                          {s.activeDays} of {s.monthDays} days
+                        </span>
+                      ) : null}
+                    </td>
+                    <td className="py-2 tabular-nums">{s.ordersCounted}</td>
+                    <td className="py-2 tabular-nums">
+                      {formatPaise(Math.max(0, s.countedMinor + s.adjustmentsMinor))}
+                    </td>
+                    <td className="py-2 tabular-nums">{formatPaise(s.feeMinor)}</td>
+                    <td className="py-2">
+                      {STATUS[s.status]}
+                      {s.status === 'draft' ? (
+                        <span className="block text-xs text-fg-muted">
+                          Final on {day(s.finalAt)}
+                        </span>
+                      ) : null}
+                      {s.status === 'final' && s.dueAt ? (
+                        <span className="block text-xs text-warning">Due {day(s.dueAt)}</span>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        ) : null}
+      </main>
+    </>
+  );
+}

@@ -33,10 +33,12 @@ export default async function AdminLayout({ children }: { children: React.ReactN
       : []),
     { key: 'releases' as const, href: '/admin/release-notes', label: 'Release notes' },
     { key: 'alerts' as const, href: '/admin/alerts', label: 'Brand alerts' },
+    { key: 'benchmarks' as const, href: '/admin/benchmarks', label: 'Benchmarks' },
     ...(can.support(staff.level)
       ? [
           { key: 'support' as const, href: '/admin/support', label: 'Support' },
           { key: 'status' as const, href: '/admin/status', label: 'Status page' },
+          { key: 'outcome' as const, href: '/admin/outcome-pricing', label: 'Outcome pricing' },
         ]
       : []),
   ];

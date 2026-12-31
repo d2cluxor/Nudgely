@@ -237,6 +237,8 @@ export interface ShopifyOrder {
   total: number;
   gateways: string[];
   financialStatus: string | null;
+  /** H5: money refunded so far (successful refund transactions), 0 when none. */
+  refundedTotal: number;
   fulfillmentStatus: string | null;
   checkoutExternalId: string | null;
   checkoutToken: string | null;
@@ -316,6 +318,7 @@ export function parseOrder(v: unknown): ShopifyOrder | null {
     total,
     gateways,
     financialStatus: str(o.financial_status, 40),
+    refundedTotal: refundedTotal(o.refunds, total, str(o.financial_status, 40)),
     fulfillmentStatus: str(o.fulfillment_status, 40),
     checkoutExternalId: shopifyId(o.checkout_id),
     checkoutToken: str(o.checkout_token, 100),
@@ -351,6 +354,29 @@ export function parseOrder(v: unknown): ShopifyOrder | null {
         }
       : null,
   };
+}
+
+/**
+ * H5: money refunded on an order, from the REST order payload's `refunds[].transactions[]`
+ * (kind "refund", status "success"). A fully refunded order without transaction detail counts as
+ * its total. [VERIFY] the orders/updated webhook keeps carrying `refunds` with transactions.
+ */
+export function refundedTotal(
+  refunds: unknown,
+  total: number,
+  financialStatus: string | null,
+): number {
+  let sum = 0;
+  for (const r of Array.isArray(refunds) ? refunds.slice(0, 200) : []) {
+    const txs = (r as { transactions?: unknown })?.transactions;
+    for (const t of Array.isArray(txs) ? txs.slice(0, 50) : []) {
+      const x = obj(t);
+      if (x.kind === 'refund' && (x.status === 'success' || x.status === undefined))
+        sum += money(x.amount) ?? 0;
+    }
+  }
+  if (sum === 0 && financialStatus === 'refunded') sum = total;
+  return Math.round(Math.min(Math.max(sum, 0), Math.max(total, 0)) * 100) / 100;
 }
 
 /**

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   Activity,
+  BarChart3,
   Building2,
   ClipboardCheck,
   Handshake,
@@ -12,6 +13,7 @@ import {
   Radio,
   LayoutDashboard,
   Megaphone,
+  Percent,
   ScrollText,
   ShieldCheck,
   Siren,
@@ -30,6 +32,8 @@ const ICONS = {
   alerts: Siren,
   support: LifeBuoy,
   status: Radio,
+  outcome: Percent,
+  benchmarks: BarChart3,
 };
 
 export function AdminNav({

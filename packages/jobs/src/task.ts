@@ -3,6 +3,8 @@ import type {
   AiCopilot,
   AiResponder,
   PaymentGatewayProvider,
+  VoiceBrain,
+  WarehouseWriterFactory,
 } from '@nudgely/core/ports';
 import type { CredentialVault, IdentityHasher, Pool, WebhookTransport } from '@nudgely/db';
 
@@ -41,6 +43,8 @@ export interface TaskServices {
   ai?: AiResponder;
   /** Copilot tasks (conversation tags); defaults to Claude when ANTHROPIC_API_KEY is set, else the demo copilot. */
   copilot?: AiCopilot;
+  /** AI voice agent turns (H2); defaults to Claude when ANTHROPIC_API_KEY is set, else the demo brain. */
+  voiceBrain?: VoiceBrain;
   /** Tests swap in a fake; the worker uses each brand's gateway (Razorpay, Cashfree or PayU). */
   paymentGateway?: PaymentGatewayProvider;
   /** Tests swap in a fake Web Push sender; the worker reads VAPID keys from its environment. */
@@ -62,6 +66,8 @@ export interface TaskServices {
   ) => Promise<{ bytes: Uint8Array; mime: string | null }>;
   /** Tests swap in a fake system mailer (release-note emails); the worker uses Resend from its environment. */
   systemMail?: (mail: { to: string; subject: string; text: string; html: string }) => Promise<void>;
+  /** Tests swap in a fake warehouse destination; the worker uses BigQuery / S3 (or WAREHOUSE_SANDBOX_DIR). */
+  warehouseWriter?: WarehouseWriterFactory;
 }
 
 export interface TaskContext {

@@ -9,6 +9,7 @@ import {
   Megaphone,
   Settings,
   Users,
+  UsersRound,
   Workflow,
   type LucideIcon,
 } from 'lucide-react';
@@ -64,6 +65,14 @@ export const NAV_AREAS: NavArea[] = [
     icon: Inbox,
     description: 'WhatsApp chats with your customers: replies, button taps and opt-outs.',
     sprint: 'S3',
+  },
+  {
+    slug: 'groups',
+    label: 'WhatsApp groups',
+    icon: UsersRound,
+    description:
+      'Small WhatsApp groups for VIPs, launches and workshops: invite link, posts and members.',
+    sprint: 'H3',
   },
   {
     slug: 'instagram',

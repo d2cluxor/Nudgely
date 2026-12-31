@@ -267,6 +267,8 @@ function messageView(t: TimelineItem): MobileMessage | null {
       return { kind: 'event', id: `${t.id}:e`, at, text: `Left journey “${t.journey}”` };
     case 'cod_decision':
       return { kind: 'event', id: t.id, at, text: `COD order ${t.number ?? ''} ${t.decision} by the team`.replace('  ', ' ') };
+    case 'voice_call':
+      return { kind: 'event', id: t.id, at, text: t.summary };
     default:
       return null;
   }

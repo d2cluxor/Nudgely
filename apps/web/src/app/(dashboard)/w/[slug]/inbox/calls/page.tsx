@@ -158,7 +158,12 @@ export default async function CallsPage({
                   <td className="px-3 py-2" title={callKind(c)}>
                     {CALL_STATUS_LABELS[c.status]}
                   </td>
-                  <td className="px-3 py-2 text-fg-muted">{c.agentName ?? '—'}</td>
+                  <td className="px-3 py-2 text-fg-muted">
+                    {c.agentName ?? (c.handledBy === 'ai' ? 'AI agent' : '—')}
+                    {c.aiSummary ? (
+                      <span className="block max-w-xs text-xs text-fg-subtle">{c.aiSummary}</span>
+                    ) : null}
+                  </td>
                   <td className="px-3 py-2 text-right tabular-nums">
                     {c.durationSeconds ? formatCallDuration(c.durationSeconds) : '—'}
                   </td>

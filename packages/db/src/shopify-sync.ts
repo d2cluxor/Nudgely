@@ -444,6 +444,8 @@ async function handleOrder(c: Ctx, payload: unknown): Promise<Outcome> {
     ],
   );
   const orderId = r.rows[0]!.id;
+  // H5 outcome pricing: refunds come off counted revenue.
+  await c.db.query(`update orders set refunded_total = $2 where id = $1 and refunded_total is distinct from $2`, [orderId, o.refundedTotal.toFixed(2)]);
 
   await c.db.query(`delete from order_items where order_id = $1`, [orderId]);
   for (const li of o.lineItems) {

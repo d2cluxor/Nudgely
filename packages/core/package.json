@@ -29,6 +29,7 @@
     "./integrations": "./src/integrations.ts",
     "./helpdesk": "./src/helpdesk.ts",
     "./ai": "./src/ai.ts",
+    "./voice-agent": "./src/voice-agent.ts",
     "./ai-copilot": "./src/ai-copilot.ts",
     "./conversation-insights": "./src/conversation-insights.ts",
     "./campaign-score": "./src/campaign-score.ts",

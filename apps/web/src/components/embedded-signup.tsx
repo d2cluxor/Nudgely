@@ -42,7 +42,7 @@ type Finish = {
 };
 
 let sdkPromise: Promise<FB> | null = null;
-function loadSdk(cfg: SignupConfig): Promise<FB> {
+export function loadSdk(cfg: Pick<SignupConfig, 'appId' | 'graphVersion' | 'sdkUrl'>): Promise<FB> {
   if (sdkPromise) return sdkPromise;
   sdkPromise = new Promise<FB>((resolve, reject) => {
     const ready = () => {

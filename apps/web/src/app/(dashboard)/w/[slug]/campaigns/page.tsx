@@ -64,6 +64,12 @@ export default async function CampaignsPage({ params }: { params: Promise<{ slug
             <Sparkles aria-hidden className="size-4" />
             Plan with AI
           </Link>
+          <Link
+            href={`/w/${slug}/ads`}
+            className="inline-flex min-h-11 items-center gap-2 rounded-md border border-border px-4 text-sm font-medium hover:bg-surface-2"
+          >
+            Promote a winner as an ad
+          </Link>
         </div>
         {waiting.length ? (
           <section

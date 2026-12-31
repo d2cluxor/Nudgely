@@ -86,6 +86,12 @@ const SECTIONS = [
     live: true,
   },
   {
+    href: 'voice-agent',
+    label: 'Voice agent',
+    description: 'AI that answers WhatsApp calls and calls customers to confirm COD orders.',
+    live: true,
+  },
+  {
     href: 'payments',
     label: 'Payments',
     description:
@@ -108,6 +114,12 @@ const SECTIONS = [
     href: 'attribution',
     label: 'Attribution',
     description: 'How orders are credited to messages: click window and revenue.',
+    live: true,
+  },
+  {
+    href: 'ads',
+    label: 'Ads',
+    description: 'Meta ad account and daily cap for promoting winning messages as ads.',
     live: true,
   },
   {
@@ -150,6 +162,18 @@ const SECTIONS = [
     href: 'subscriptions',
     label: 'Subscriptions',
     description: 'Refills on a schedule with UPI Autopay through your own gateway.',
+    live: true,
+  },
+  {
+    href: 'data-export',
+    label: 'Data export',
+    description: 'Copy your data to BigQuery or Amazon S3 every day or hour.',
+    live: true,
+  },
+  {
+    href: 'benchmarks',
+    label: 'Benchmarks',
+    description: 'Your category for “You vs similar brands”, and whether you take part.',
     live: true,
   },
 ];

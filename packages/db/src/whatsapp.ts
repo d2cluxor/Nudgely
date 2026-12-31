@@ -1,5 +1,6 @@
 import { applyCallWebhook } from './calls';
-import { COEXISTENCE_SYNC_HOURS, COEXISTENCE_THROUGHPUT_MPS, assertCan, effectiveMarketingRoute, metaTemplateStatus, parseMetaSlice, type WorkspaceRole } from '@nudgely/core';
+import { applyWaGroupEvents } from './wa-groups';
+import { COEXISTENCE_SYNC_HOURS, COEXISTENCE_THROUGHPUT_MPS, assertCan, isGroupSlice, parseGroupSlice, effectiveMarketingRoute, metaTemplateStatus, parseMetaSlice, type WorkspaceRole } from '@nudgely/core';
 import type { CredentialVault } from './credentials';
 import { recordMessageStatus } from './campaigns';
 import { ChannelError, channelAccountById, type ChannelAccount } from './channels';
@@ -297,7 +298,14 @@ export async function processWhatsAppEvents(pool: Pool, workspaceId: string, lim
     let note: string | null = null;
     try {
       const parsed = parseMetaSlice(ev.payload);
-      if (!parsed.length) {
+      if (!parsed.length && isGroupSlice(ev.payload)) {
+        // WhatsApp Groups (H3): lifecycle, participants, settings, group messages and statuses.
+        const r = await applyWaGroupEvents(pool, workspaceId, ev.external_account_id, parseGroupSlice(ev.payload));
+        if (r === 'retry') {
+          status = 'failed';
+          note = 'group post not stored yet';
+        } else if (r === 'ignored') status = 'ignored';
+      } else if (!parsed.length) {
         // Coexistence: messages typed in the WhatsApp Business app, chat history, app contacts.
         const coex = await applyCoexistenceSlice(pool, workspaceId, ev.external_account_id, ev.payload, opts.hasher ? { hasher: opts.hasher } : {});
         if (coex.ignored) status = 'ignored';

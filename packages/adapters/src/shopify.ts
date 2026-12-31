@@ -3,6 +3,9 @@ import {
   FLOW_TRIGGER_RECEIVE_MUTATION,
   APP_SUBSCRIPTION_CANCEL_MUTATION,
   APP_SUBSCRIPTION_CREATE_MUTATION,
+  APP_SUBSCRIPTION_CREATE_WITH_USAGE_MUTATION,
+  APP_USAGE_RECORD_CREATE_MUTATION,
+  readUsageLineItemId,
   ORDER_MARK_PAID_MUTATION,
   shopifyApiVersion,
   SHOPIFY_WEBHOOK_TOPICS,
@@ -395,6 +398,76 @@ export class ShopifyAdminClient {
       throw new ProviderError('bad_request', false, String(e.message).slice(0, 120));
     }
     return d.appSubscriptionCancel?.appSubscription ?? { id, status: 'CANCELLED' };
+  }
+
+  /**
+   * H5 outcome pricing: a 30-day recurring fixed fee plus a usage line capped at `cap` (both in
+   * `currency`). Returns the usage line item the monthly outcome fee is charged against.
+   */
+  async createOutcomeSubscription(
+    shop: string,
+    token: string,
+    input: {
+      name: string;
+      amount: string;
+      cap: string;
+      terms: string;
+      currency: string;
+      returnUrl: string;
+      test: boolean;
+    },
+  ): Promise<{ id: string; status: string; confirmationUrl: string; usageLineItemId: string }> {
+    const d = await this.graphql<{
+      appSubscriptionCreate: {
+        appSubscription: { id: string; status: string; lineItems?: unknown } | null;
+        confirmationUrl: string | null;
+        userErrors: Json[];
+      };
+    }>(shop, token, APP_SUBSCRIPTION_CREATE_WITH_USAGE_MUTATION, {
+      ...input,
+      replacement: 'STANDARD',
+    });
+    const r = d.appSubscriptionCreate;
+    const e = r?.userErrors?.[0];
+    if (e) throw new ProviderError('bad_request', false, String(e.message).slice(0, 120));
+    const url = r?.confirmationUrl ?? '';
+    const usageLineItemId = readUsageLineItemId(r?.appSubscription);
+    if (!r?.appSubscription?.id || !/^https:\/\//.test(url) || !usageLineItemId)
+      throw new ProviderError('provider_unavailable', true, 'no_confirmation_url');
+    return {
+      id: r.appSubscription.id,
+      status: r.appSubscription.status,
+      confirmationUrl: url,
+      usageLineItemId,
+    };
+  }
+
+  /** H5: one usage charge (the month's outcome fee). `key` makes a retry safe. */
+  async createUsageRecord(
+    shop: string,
+    token: string,
+    input: {
+      lineItemId: string;
+      amount: string;
+      currency: string;
+      description: string;
+      key: string;
+    },
+  ): Promise<{ id: string }> {
+    const d = await this.graphql<{
+      appUsageRecordCreate: { appUsageRecord: { id: string } | null; userErrors: Json[] };
+    }>(shop, token, APP_USAGE_RECORD_CREATE_MUTATION, {
+      lineItemId: input.lineItemId,
+      amount: input.amount,
+      currency: input.currency,
+      description: input.description.slice(0, 255),
+      key: input.key,
+    });
+    const e = d.appUsageRecordCreate?.userErrors?.[0];
+    if (e) throw new ProviderError('bad_request', false, String(e.message).slice(0, 120));
+    const id = d.appUsageRecordCreate?.appUsageRecord?.id;
+    if (!id) throw new ProviderError('provider_unavailable', true, 'no_usage_record');
+    return { id };
   }
 
   /** The app's live charges on this shop (Shopify allows one plan charge at a time). */

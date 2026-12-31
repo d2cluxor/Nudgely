@@ -61,6 +61,32 @@ export function describeNotification(
         tone: 'warning',
       };
     }
+    case 'billing_outcome_statement': {
+      const fee = Number(payload.fee_minor);
+      const sid = id(payload.statement_id);
+      return {
+        title: `Outcome statement for ${str(payload.month) ?? 'last month'} is final`,
+        body:
+          Number.isFinite(fee) && fee > 0
+            ? `Fee ₹${(fee / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })} + GST. Check the orders we counted and pay from Billing.`
+            : 'Nothing to pay this month. You can still check the orders we counted.',
+        href: sid ? `/settings/billing/outcome/${sid}` : '/settings/billing/outcome',
+        tone: Number.isFinite(fee) && fee > 0 ? 'warning' : 'info',
+      };
+    }
+    case 'billing_outcome_dispute': {
+      const credit = Number(payload.credit_minor);
+      const sid = id(payload.statement_id);
+      return {
+        title: 'Flagged order accepted',
+        body: `Order ${str(payload.order_number) ?? ''} no longer counts.${Number.isFinite(credit) && credit > 0 ? ` Credit ₹${(credit / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })} + GST comes off your next payment.` : ''}`.replace(
+          '  ',
+          ' ',
+        ),
+        href: sid ? `/settings/billing/outcome/${sid}` : '/settings/billing/outcome',
+        tone: 'info',
+      };
+    }
     case 'billing_paid': {
       const total = Number(payload.total_minor);
       return {
@@ -166,6 +192,35 @@ export function describeNotification(
               tone: 'warning',
             };
     }
+    case 'ad_promotion_approval_requested':
+    case 'ad_promotion_approved':
+    case 'ad_promotion_rejected': {
+      const promo = id(payload.promotion_id);
+      const name = str(payload.name) ?? 'An ad promotion';
+      const max = Number(payload.max_spend_inr);
+      const money = max > 0 ? ` (up to ₹${max.toLocaleString('en-IN')})` : '';
+      const href = promo ? `/ads/${promo}` : '/ads';
+      if (type === 'ad_promotion_approval_requested')
+        return {
+          title: `${name} needs your approval to spend${money}`,
+          body: `${str(payload.by) ?? 'Someone'} wants to run this as a Meta ad. Nothing is spent until an owner or admin approves it.`,
+          href,
+          tone: 'warning',
+        };
+      if (type === 'ad_promotion_approved')
+        return {
+          title: `${name} was approved${money}`,
+          body: 'It is being created on Meta. Meta reviews ads before they run.',
+          href,
+          tone: 'info',
+        };
+      return {
+        title: `${name} was not approved`,
+        body: `${str(payload.note) ? `Note: ${str(payload.note)} ` : ''}It is back in draft. Change it and ask again.`,
+        href,
+        tone: 'warning',
+      };
+    }
     case 'ai_handoff': {
       const contact = id(payload.contact_id);
       const reason = str(payload.reason);
@@ -175,6 +230,19 @@ export function describeNotification(
           ? `Reason: ${reason}. Reply in the inbox.`
           : 'A customer needs a person. Reply in the inbox.',
         href: contact ? `/inbox?c=${contact}` : '/inbox',
+        tone: 'warning',
+      };
+    }
+    // H2 AI voice agent (migration 105): a call needs a person (or an order change by hand).
+    case 'voice_handoff': {
+      const contact = id(payload.contact_id);
+      const reason = str(payload.reason);
+      return {
+        title: 'AI voice agent needs your team',
+        body: reason
+          ? `After a call: ${reason}. Call or message the customer back.`
+          : 'A customer on a call needs a person. Call or message them back.',
+        href: contact ? `/inbox?c=${contact}` : '/calls',
         tone: 'warning',
       };
     }

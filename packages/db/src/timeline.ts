@@ -55,7 +55,9 @@ export type TimelineItem =
   | { kind: 'cod_decision'; id: string; at: Date; orderId: string; number: string | null; decision: 'confirmed' | 'cancelled' }
   | { kind: 'order'; id: string; at: Date; number: string | null; total: string; currency: string; payment: string; codStatus: string; test: boolean; cancelled: boolean }
   /** Team inbox: an internal note (never sent to the customer). */
-  | { kind: 'note'; id: string; at: Date; body: string; authorId: string | null; author: string };
+  | { kind: 'note'; id: string; at: Date; body: string; authorId: string | null; author: string }
+  /** H2: a call the AI voice agent handled, with its one-line summary. */
+  | { kind: 'voice_call'; id: string; at: Date; direction: 'inbound' | 'outbound'; purpose: string; outcome: string | null; summary: string; callId: string | null };
 
 export interface CartView {
   items: Array<{ retailerId: string; name: string | null; quantity: number; price: string | null; lineTotal: string | null }>;
@@ -131,7 +133,7 @@ export async function contactTimeline(
 
   return withWorkspace(pool, { workspaceId: actor.workspaceId, userId: actor.userId, actorType: 'user' }, async (db) => {
     const args = [contactId, before, limit + 1];
-    const [sent, received, journeys, orderRows, decisions, notes] = await Promise.all([
+    const [sent, received, journeys, orderRows, decisions, notes, voiceCalls] = await Promise.all([
       db.query<{
         id: string; at: Date; channel: string; status: string; rendered: Record<string, unknown>; components: unknown;
         template: string | null; campaign_id: string | null; campaign: string | null; journey_id: string | null; journey: string | null;
@@ -196,6 +198,14 @@ export async function contactTimeline(
            from conversation_notes n left join users u on u.id = n.author_id
           where n.contact_id = $1 and n.created_at < $2
           order by n.created_at desc limit $3`,
+        args,
+      ),
+      // H2: calls the AI voice agent finished (outcome and summary).
+      db.query<{ id: string; at: Date; direction: 'inbound' | 'outbound'; purpose: string; outcome: string | null; summary: string; call_id: string | null }>(
+        `select v.id, coalesce(v.ended_at, v.created_at) as at, v.direction, v.purpose, v.outcome, v.summary, v.call_id
+           from voice_sessions v
+          where v.contact_id = $1 and v.mode = 'live' and v.summary is not null and coalesce(v.ended_at, v.created_at) < $2
+          order by 2 desc limit $3`,
         args,
       ),
     ]);
@@ -343,6 +353,9 @@ export async function contactTimeline(
       ),
       ...notes.rows.map(
         (n): TimelineItem => ({ kind: 'note', id: n.id, at: n.at, body: n.body, authorId: n.author_id, author: n.author ?? 'A teammate' }),
+      ),
+      ...voiceCalls.rows.map(
+        (v): TimelineItem => ({ kind: 'voice_call', id: v.id, at: v.at, direction: v.direction, purpose: v.purpose, outcome: v.outcome, summary: v.summary, callId: v.call_id }),
       ),
     ].sort((a, b) => b.at.getTime() - a.at.getTime() || a.id.localeCompare(b.id));
 

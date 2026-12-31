@@ -309,6 +309,9 @@ async function eraseContact(db: Queryable, workspaceId: string, contactId: strin
   // Photos, voice notes and documents in their chat (inbound rows keep no link: on delete set null).
   await n(`delete from media_files where contact_id = $1`);
   await n(`delete from imported_chat_messages where contact_id = $1`);
+  // WhatsApp Groups (H3): their phone, name and words in group chats; membership history keeps no link.
+  await n(`update wa_group_messages set body = null, sender_name = null, contact_id = null where contact_id = $1`);
+  await n(`update wa_group_participants set phone_e164 = null, user_id = null, username = null, display_name = null, member_key = 'u:erased-' || id::text, contact_id = null where contact_id = $1`);
   await n(`update ai_tasks set status = 'skipped', reason = 'contact erased', finished_at = now() where contact_id = $1 and status in ('pending', 'processing')`);
   const identities = await n(`delete from contact_identities where contact_id = $1`);
   await n(

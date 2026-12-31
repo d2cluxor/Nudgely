@@ -1256,6 +1256,208 @@ ends in 24 min — End".
 Everything is also in the console's platform audit log (`brand.view_as_start`, `_page`,
 `_action`, `_write`, `_end`).
 
+### Promote a winning message as a Meta ad (H1)
+
+Turn a WhatsApp campaign that did well, or the winning version of an A/B test, into a paid Meta ad. You don't leave Nudgely to do it.
+
+**Two kinds of ad**
+
+- **Click-to-WhatsApp ad on Facebook and Instagram.** The ad's button opens a chat with your WhatsApp number. The shopper can send a welcome message you write in one tap.
+- **WhatsApp Status ad.** The ad also shows between Status updates in the Updates tab. Meta only runs Status ads together with Instagram Stories, never on their own.
+
+**How it works**
+
+1. **Connect your Meta ad account.** An owner or admin does this once in **Settings → Ads**. There are three ways:
+   - **Connect with Facebook.** Log in with a Facebook account that can advertise for your brand. Then pick the ad account and the Facebook Page the ads run from. The Page must have your WhatsApp number linked.
+   - **Use your WhatsApp connection.** You can use your WhatsApp number's existing Meta connection, but only if that login also allowed ads.
+   - **Test ad account.** Use this to try the feature. Nothing goes to Meta and nothing is spent.
+2. **Pick a winner.** Open **Ads**, or the **Promote this message as a Meta ad** link on a campaign page. Each campaign shows how many people it was sent to, its read and click rates, and the orders and sales it brought in.
+3. **Edit the ad.** Nudgely copies the message text and fills in its placeholders. Ads go to people who may not know you, so read the text through. You set:
+   - a headline, an image and the welcome message
+   - a daily budget in rupees, and start and end dates (India time)
+   - who sees the ad: states, cities, age and gender
+   - optionally, an audience of only your opted-in customers
+4. **Estimate reach.** Meta can estimate how many people the targeting could reach.
+5. **Ask for approval.** Marketers send the ad for approval. Owners and admins get a notification. Only an owner or admin can approve, and they must type the most the promotion can spend: the daily budget times the number of days. Nothing is created on Meta before that.
+6. **Launch.** Once approved, Nudgely creates the campaign, ad set, creative and ad on Meta, all paused. If you chose "Start right away", it then switches them on, and Meta reviews the ad before it runs (usually within a day). Otherwise you turn it on yourself, here or in Ads Manager. If creating the ad fails halfway, approve it again: Nudgely carries on from where it stopped and doesn't make duplicates.
+
+**Daily cap.** In **Settings → Ads** you set the most all your running ads together can spend in a day (₹2,000 unless you change it). Nudgely checks the cap when you ask for approval, at launch and when you turn a paused ad back on. On some days Meta spends up to 75% more than the daily budget, but never more than 7 times the daily budget in a week.
+
+**Pausing.** Anyone who can send campaigns can pause an ad. Only an owner or admin can turn it back on.
+
+**Report.** Nudgely checks each ad about once a day, and every few hours while Meta is reviewing it. The report shows:
+
+- Meta's status for the ad (for example, in review or rejected)
+- spend, impressions, clicks and chats started, day by day
+- what reached Nudgely: chats that started from the ad, new contacts, and orders those shoppers placed within 7 days, with sales
+- cost per chat, and sales per ₹1 spent
+
+These numbers show what came after the ad. They don't prove the ad caused it.
+
+**Privacy (DPDP).** A custom audience only uses contacts who agreed to WhatsApp marketing. It leaves out anyone suppressed or in a holdout group. Phone numbers are turned into SHA-256 codes on our server before anything is sent, so Meta never receives the numbers themselves. Nudgely deletes the audience from Meta when the promotion ends.
+
+**For the operator**
+
+- Env: `META_APP_ID` and `META_APP_SECRET` (the existing Meta app), plus `META_ADS_CONFIG_ID`. That is a Facebook Login for Business configuration asking for `ads_management`, `ads_read`, `business_management`, `pages_show_list`, `pages_read_engagement` and `pages_manage_ads`.
+- `ADS_SANDBOX=1` forces test ad accounts. They are also used when the Meta app isn't set up.
+- Worker task: `ad-promotions-sync`. The hourly schedule `ad-promotions-sweep` picks the ads that are due a check.
+- Migration: `104_ad_promotions.sql`.
+
+### AI voice agent on WhatsApp calls (H2, migration 105)
+
+**Settings → Voice agent.** An AI assistant that talks to customers on WhatsApp calls in English, Hindi and Hinglish. Other Indian languages (Bengali, Tamil, Telugu, Marathi, Gujarati, Kannada, Malayalam, Punjabi, Odia) can be switched on: the model and the speech vendor speak them, and the fixed lines are in English. It builds on WhatsApp calling (Calls, migration 075).
+
+**What it does**
+
+- **Answers customer calls**: never, when nobody on the team picks up within N seconds (and at once when you are closed), only when closed, or always.
+- **Places calls for set reasons only**: COD confirmation (when the WhatsApp confirmation got no reply after N hours), address check (when the order's address looks incomplete), delivery failed (after a courier NDR), and abandoned cart. Each one is off until you turn it on.
+- **Uses what it knows**: answers from the AI assistant's knowledge base and the customer's recent orders and saved facts.
+- **Acts, but only after a clear yes**: it confirms or cancels a COD order and takes a new address. It reads every change back and acts only on the customer's "yes"; it never acts on the model's word alone. It does not cancel an order that has shipped. An address is passed to the team as a note and a notification (Shopify is not edited). It can also ask for another delivery try.
+- **Hands over** when the customer asks for a person, is upset, has a refund or complaint, can't be understood three times, or when something fails. Hand-over adds an inbox note, assigns the chat (auto-assign rules) and sends a "voice_handoff" notification. Meta has no API to transfer a live call, so the team calls or messages back.
+- **Never takes payment details**: card numbers (Luhn check), CVV, OTP, UPI PIN and bank details are refused. Long numbers are removed from the stored transcript. A reply from the model that asks for them is replaced. Scripts that ask for them can't be saved.
+- **Says it is an AI first, every time**: "This call is handled by an AI assistant", plus "and may be recorded" when recording is on. Recording is off by default. When the brand turns it on, Meta also plays its own recording notice.
+- **Limits**: longest call (60–600 s, with a polite wrap-up at the end), calls per day, 1–2 tries per order (Meta revokes call permission after 4 unanswered calls), calling hours (never outside 09:00–21:00).
+
+**Outbound rules, checked again just before each call**: the agent is on and the purpose is on; WhatsApp calling is on; billing standing is OK (a marketing pause stops cart calls only); the wallet has a balance; the customer has WhatsApp call permission and has not opted out of WhatsApp messages; the order still needs the call; no other call with the customer is going on; the daily cap and tries are not used up; it is within calling hours. Cart calls also need a "permanent" permission or one the customer gave themselves (not the 7-day callback grant from calling in), marketing consent, no marketing hold-out, and no quiet hours.
+
+**Where results go**: the transcript, outcome and summary are stored on the call (`calls.handled_by = 'ai'`, `ai_outcome`, `ai_summary`, `transcript`) and in `voice_sessions`. A one-line summary appears in the contact timeline, the inbox chat and the phone app, and the Calls log shows "AI agent" with the summary.
+
+**Billing**: per-minute usage in 6-second pulses at `VOICE_AGENT_INR_PER_MINUTE` (default ₹6/min, a placeholder) is debited from the wallet once per call (`wallet_ledger` adjustment, key `voice:<session>`). Meta's own calling charge for calls you place is shown in Calls, as before.
+
+**Try a call**: on the settings page you play the customer, by voice (Chrome speech recognition) or by typing, against a made-up order. You can also play the sample scripts. Test calls change nothing and cost nothing. You hear Sarvam's voice when `SARVAM_API_KEY` is set, otherwise the browser's own voice.
+
+**How it is built**
+
+- `core/voice-agent.ts`: the pure rules (settings, pickup, outbound checks, language detection, intents, guardrails, fixed lines, prompt, turn decisions, outcome, summary, charge). `core/ports/voice.ts`: `VoicePipeline`, `VoiceBrain`, `SpeechProvider`.
+- Adapters:
+  - `AnthropicVoiceBrain`: Claude with structured JSON output, a cached system prompt, the per-turn context as a mid-conversation system message, low effort and an 8 s timeout. It uses server-side fallback.
+  - `DemoVoiceBrain`: rule-based, used when there is no key.
+  - `GatewayVoicePipeline`: the realtime media gateway.
+  - `SandboxVoicePipeline` / `playScript`: for tests and sandbox numbers.
+  - `SarvamSpeech` / `SandboxSpeech`: one-shot text-to-speech and speech-to-text.
+- `db/voice-agent.ts` and jobs:
+  - `voice-agent-sweep` (every 3 s): picks up, dials, relays the SDP, hangs up and closes calls.
+  - `voice-agent-plan-sweep` (every 5 min): queues outbound calls.
+- Routes: `POST /api/voice/turn` and `/api/voice/event`, for the gateway.
+
+**Voice gateway contract** (ours; run it next to the app, e.g. Pipecat's WhatsApp/SmallWebRTC transport with Sarvam STT/TTS). Auth on every request is `Authorization: Bearer VOICE_GATEWAY_KEY`.
+
+- `POST {VOICE_GATEWAY_URL}/sessions`: `{session_id, direction, sdp_offer?, language, voice, opening_line, turn_url, event_url, token, max_seconds, stt, tts}` returns `{external_id, sdp_answer | sdp_offer}`.
+- `POST /sessions/{external_id}/answer`: `{sdp_answer}` (outbound: Meta's answer).
+- `DELETE /sessions/{external_id}`.
+- The gateway calls us:
+  - `POST turn_url` with `{token, text}` returns `{say, language, end_call}`.
+  - `POST event_url` with `{token, type: answered|ended|error, duration_seconds?, reason?}`.
+- It speaks `opening_line` first, word for word, and hangs up after `end_call` or `max_seconds`.
+
+**Environment**
+
+- `ANTHROPIC_API_KEY`: Claude. Without it the demo brain answers.
+- `AI_VOICE_MODEL`: optional. Falls back to `AI_COPILOT_MODEL`, then `AI_MODEL`.
+- `VOICE_GATEWAY_URL`, `VOICE_GATEWAY_KEY`, `VOICE_GATEWAY_SECRET`: the media gateway and the per-session token secret. Without them only sandbox numbers and test calls work.
+- `SARVAM_API_KEY`: optional; the voice preview on the settings page. `SARVAM_TTS_MODEL` / `SARVAM_STT_MODEL` are optional (defaults `bulbul:v3` / `saaras:v4`).
+- `VOICE_AGENT_INR_PER_MINUTE`: the price per minute.
+- `APP_BASE_URL`: used for the gateway's callback URLs.
+
+### WhatsApp groups (H3, migration 106)
+
+Brands can run small WhatsApp groups from Nudgely: a VIP or loyalty circle, a launch/drop group, or one group per workshop or course. This uses Meta's Cloud API Groups feature.
+
+- **Who can use it:** only numbers with an Official Business Account (blue tick) on the Cloud API. Coexistence numbers (WhatsApp Business app plus API) cannot. Nudgely shows why a number can't be picked.
+- **Meta's limits:** at most 8 people per group. People join only through the invite link; you cannot add anyone directly. Posts can be text, a photo, video, document or voice note, or an approved text/media template. Buttons, lists, catalogue, payment and login messages are not allowed. Posts can't be edited or deleted.
+- **Create** at _WhatsApp groups_: name (up to 128 characters), description, purpose, and whether you approve each joiner. Upload a square JPG (192px or more, up to 5 MB) as the picture.
+- **Invite link and QR:** copy the link, download the QR as PNG (for print) or SVG, or get a new link (the old one stops working). _Send the link on WhatsApp_ sends a template to a segment. Only contacts with WhatsApp marketing consent get it, and the send respects opt-outs, suppression, holdouts, quiet hours and frequency caps. Anyone invited in the last 7 days is skipped.
+- **Consent:** joining by link is the customer's own choice. It goes in its own record (`wa_group_events`, consent kind `whatsapp_group_membership`, which you can add to but not change). It is **never** treated as marketing consent for 1:1 messages.
+- **Chat:** group messages show on the group page in the same chat style as the inbox, with a _Group_ badge. Group chats are also listed at the top of the inbox. Free-form posts and replies are allowed for 24 hours after a member writes. Outside that window, use a template.
+- **Moderation:** remove a member, and approve or decline join requests. Meta's API has no "only admins can post" setting.
+- **Analytics:** members over time (IST days, with a table view), member messages, your posts with delivered/read counts, and link clicks. Links in posts become Nudgely short links when _Count link clicks_ is on.
+- **Webhooks:** arrive on the existing `/webhooks/whatsapp` endpoint, which checks the same `X-Hub-Signature-256` signature. In the Meta app, subscribe to these fields: `group_lifecycle_update`, `group_participants_update`, `group_settings_update`, `group_status_update` (plus `messages`, which you already have).
+- **Worker:** the `wa-groups-work` task, with a sweep every minute, makes the Meta API calls and retries up to 5 times.
+- **Sandbox:** groups on the sandbox number are created at once. The group page can simulate a join, a message, a leave or a join request.
+- **No new environment variables.**
+
+### Data warehouse export (H4)
+
+Brands can copy their own data to **BigQuery** or **Amazon S3** (also Cloudflare R2 and other S3-compatible storage) every day at about 02:00 IST, or every hour. Set it up in **Settings → Data export**. Owner, admin and developer can manage it. Staff viewing a brand cannot.
+
+- **Tables:** contacts (with consent state), consents, consent_events, messages, message_events, campaigns, campaign_runs, journeys, journey_enrollments, orders, attribution, link_clicks, conversations, erasures.
+- **Personal data is off by default.** Phone and email are sent as HMAC-SHA256 with a per-export hash key, which is shown once when the export is connected. Turning personal data on needs the owner or an admin (`contacts.export_pii`).
+- **S3 / R2:** Parquet (default) or NDJSON files at `<folder>/<table>/dt=<IST date>/<watermark>.parquet`. The UI shows a bucket-scoped IAM policy that allows only `s3:PutObject` and `s3:AbortMultipartUpload` on the folder.
+- **BigQuery:** one table per kind of data. Rows are loaded into `_nudgely_stage_<table>`, then MERGEd on the key, so nothing is duplicated. Grant a dedicated service account BigQuery Data Editor on that one dataset, plus Job User on the project.
+- **Incremental:** each table keeps an `(updated_at, id)` watermark. The first run backfills everything. Rows changed in the last 5 minutes wait for the next run. Re-runs are idempotent: in S3 a file name depends on where its page starts, so a re-run overwrites the same file, and BigQuery uses MERGE. A run copies at most 500,000 rows, then continues a minute later.
+- **Failures** retry after 5 min, 15 min, 45 min and so on, up to 6 h. Three failures in a row raise a "Data warehouse export" alert through the F3 health alerts. Run history (row counts per table, errors) is kept for 90 days.
+- **Erasure:** an erased contact becomes an empty contacts row (`erased = true`, all personal fields null) and appears in the `erasures` table. In BigQuery the MERGE replaces the row. Old S3 files are not rewritten, so brands must delete the listed contacts from their own copies.
+- **Data residency:** the UI marks India regions (S3 ap-south-1 Mumbai and ap-south-2 Hyderabad; BigQuery asia-south1 Mumbai and asia-south2 Delhi) and warns for any other region.
+- **Local and tests:** set `WAREHOUSE_SANDBOX_DIR` to write to a local folder instead of the cloud: `s3/<bucket>/<key>` for S3, and merged `bigquery/<project>/<dataset>/<table>.ndjson` for BigQuery.
+- **Jobs:**
+  - `warehouse-export-run` (queue analytics)
+  - `warehouse-exports-sweep` (every 5 min)
+
+### Benchmarks: You vs similar brands (H4)
+
+**Analytics → You vs similar brands** compares a brand's last 30 days with anonymous Indian brands on Nudgely on seven metrics: read rate, click rate, reply rate, opt-out/block rate, abandoned-cart recovery, COD to prepaid, and revenue per message.
+
+- **Grouping:** by category (chosen in **Settings → Benchmarks**) and by size band (orders in 30 days: up to 300, up to 3,000, more). If a group is too small, the comparison falls back to category only, then size only, then all brands.
+- **k-anonymity:** a group is published only when at least 10 brands contribute. The floor of 10 is enforced in SQL. Only the 25th, 50th and 75th percentiles are shown, rounded to a step per metric. A brand's own value counts only above a minimum volume (for example, 200 messages).
+- **Plain-words tip** for each metric where the brand is below the median.
+- **Opting out:** brands contribute by default and can opt out. Opting out deletes their numbers and hides benchmarks for them.
+- **Staff:** **Console → Benchmarks** shows only the published groups.
+- **Jobs:**
+  - `benchmarks-nightly` (02:40 IST) queues `benchmarks-brand` for each contributing brand.
+  - `benchmarks-publish` (05:10 IST) computes the groups.
+
+### Outcome-based pricing (H5, migration 108)
+
+Optional plan type, **off by default**. A platform owner turns it on per plan in the console
+(**Console → Outcome pricing**) and sets a lower fixed monthly fee, a percentage of attributed
+revenue (e.g. 2–5%, max 10%), a monthly cap and a monthly minimum, the click window (1–168 h),
+which channels count, whether revenue is the order subtotal or the full total, and whether
+"pay only for lift" is offered. Saving bumps the terms version; brands already enrolled keep the
+snapshot they agreed to.
+
+**Brand side** (`/w/[slug]/settings/billing/outcome`, linked from Billing): each offered plan shows
+the rules in plain words and "You'd have paid ₹X on this plan last month" next to the flat price.
+Only the owner (`subscription.manage`, real membership, not view-as) can opt in, and must tick
+"I agree" to the rules. Opting in mid-month credits unused prepaid flat-plan days with a GST credit
+note; the fixed fee, cap and minimum are prorated by active days (opt-in day counts, leave day does
+not). Switching back ends the outcome plan today and sends the brand to the flat-plan checkout.
+Flat plan checkout is refused while enrolled, so the two models never overlap.
+
+**Counting rules** (shown to the brand, applied per order in `packages/core/src/outcome-pricing.ts`):
+last-click attribution from `conversions`; click within the window; only chosen channels;
+cancelled, test and RTO/returned orders excluded; COD counted only once delivered or paid;
+refunds deducted proportionally (`orders.refunded_total`, now synced from Shopify refunds).
+
+**Statements**: one per brand per IST calendar month, rebuilt daily while draft, final 15 days after
+month end (so COD/refunds settle). Every attributed order is listed with its status. COD delivered
+after a final statement appears as "counted late" on the next one; refunds/returns after a final
+statement appear as a negative adjustment. Fee = clamp(fixed + rate × basis, minimum, cap).
+Lift mode uses the account holdout (`liftNumbers`/`liftReport`): basis = counted × incremental
+share when the holdout is ready; otherwise attributed revenue if the brand agreed to the fallback,
+else zero (fixed fee/minimum only).
+
+**Invoices and payment**: final statements produce a normal GST invoice (`invoices`, purpose
+`outcome_fee`, SAC from supplier config, 18 %, CGST+SGST in-state else IGST, same numbering), due in
+7 days, paid through the existing gateway (Cashfree/Razorpay or sandbox page). Outcome credit
+notes are netted off the next payment. The plan's paid-through date is extended monthly unless an
+outcome invoice is overdue, so the existing billing holds apply to unpaid statements.
+
+**Disputes**: brands flag counted orders on a final statement within 60 days; owner-level staff
+accept/reject in the console; accepted disputes get a GST credit note for the fee difference
+(respecting cap and minimum) and an email/in-app notice.
+
+**Wallet and per-message charges**: outcome pricing replaces the flat plan fee only. Meta bills
+WhatsApp conversation fees to the brand's own Meta account; the prepaid wallet (SMS/RCS/etc.) is
+untouched and outcome payments never debit it. No message is charged twice.
+
+**Shopify**: adapter methods exist for `appSubscriptionCreate` with usage pricing (cappedAmount)
+and `appUsageRecordCreate` (idempotency key per statement); the job charges usage records for
+Shopify-channel enrolments. Opt-in for Shopify-billed brands is not offered yet (they must move to
+direct billing). Shopify Managed App Pricing does not support usage caps, so this needs
+`SHOPIFY_PRICING_MODE=billing_api`.
+
+Jobs: `outcomeBilling` (per workspace) and `outcomeBillingSweep` (daily 00:47 UTC).
+
 ## Security programme (ISO 27001 / SOC 2 — console → Compliance)
 
 There is **no certificate yet**. This builds the evidence an auditor asks for, so it piles up as

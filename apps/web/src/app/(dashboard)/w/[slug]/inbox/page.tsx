@@ -35,6 +35,7 @@ import {
   getChatAi,
   getContact,
   getInboxSettings,
+  groupInboxList,
   latestFormSentTo,
   listPaymentRequests,
   payComposer,
@@ -106,6 +107,7 @@ import { ContactCalls } from '@/components/call-history';
 import { credentialVault } from '@/lib/keys';
 import { Avatar, listTime, Ticks, WaConversation, WaHeader, WaNote } from '@/components/wa-chat';
 import { WaComposer } from '@/components/wa-composer';
+import { GroupChatRows } from '@/components/wa-group-inbox';
 import { retryInboxMessageAction } from '@/app/smart-retry-actions';
 import { RetryMessageButton } from '@/components/smart-retry-forms';
 import { appPool } from '@/lib/db';
@@ -294,6 +296,9 @@ export default async function InboxPage({
       getInboxSettings(pool, actor),
     ]);
   const forms = can(membership.role, 'inbox.reply') ? await publishedForms(pool, actor) : [];
+  // WhatsApp groups (H3) on top of the full list.
+  const groupChats =
+    filter === 'all' && !search ? await groupInboxList(pool, actor).catch(() => []) : [];
   const meMember = members.find((m) => m.userId === user.id) ?? null;
   const canAdmin = can(membership.role, 'members.manage');
   const [timeline, window, contact, chatAi, memories, helpdesk, tickets, retries] = selected
@@ -465,6 +470,7 @@ export default async function InboxPage({
               ))}
             </nav>
             <ul className="flex-1 overflow-y-auto">
+              <GroupChatRows groups={groupChats} slug={slug} />
               {chats.map((c) => (
                 <ChatRow
                   key={c.contactId}

@@ -306,6 +306,19 @@ export default async function CampaignPage({
                   ? `${(c.abResult.winner === 'a' ? c.abResult.a : c.abResult.b).templateName ?? '—'} (version ${c.abResult.winner.toUpperCase()}, the winner)`
                   : (c.templateName ?? '—')}
               </dd>
+              {whatsapp && c.run && canSend ? (
+                <>
+                  <dt className="text-fg-muted">Ads</dt>
+                  <dd>
+                    <Link
+                      href={`/w/${slug}/ads/new?campaign=${c.id}`}
+                      className="text-primary hover:underline"
+                    >
+                      Promote this message as a Meta ad
+                    </Link>
+                  </dd>
+                </>
+              ) : null}
               {c.parent ? (
                 <>
                   <dt className="text-fg-muted">Follow-up of</dt>

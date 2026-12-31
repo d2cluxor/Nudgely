@@ -5,6 +5,7 @@ import { AlertTriangle, CheckCircle2, FileText, Wallet } from 'lucide-react';
 import { GST_STATES, can, formatPaise, usageLevel, type BillingInterval } from '@nudgely/core';
 import {
   billingOverview,
+  outcomeTeaser,
   quotePlan,
   shopifyBillingState,
   walletRefunds,
@@ -133,7 +134,7 @@ export default async function BillingPage({
   searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ paid?: string; pending?: string; shopify?: string }>;
+  searchParams: Promise<{ paid?: string; pending?: string; shopify?: string; outcome?: string }>;
 }) {
   const { slug } = await params;
   const sp = await searchParams;
@@ -146,6 +147,7 @@ export default async function BillingPage({
   const openRefund = refunds.find((r) => ['requested', 'approved', 'refunding'].includes(r.status));
   const canPay = can(membership.role, 'subscription.manage');
   const shopify = await shopifyBillingState(appPool(), actor);
+  const outcome = await outcomeTeaser(appPool(), actor);
   // Paid through Shopify: plan changes happen in the Shopify section until that is cancelled.
   const viaShopify = o.channel === 'shopify' && !o.cancelAtPeriodEnd;
   const ready = Boolean(o.profile) && pb.mode !== 'off';
@@ -205,6 +207,12 @@ export default async function BillingPage({
         {sp.shopify === 'declined' ? (
           <p role="status" className="rounded-md border border-warning bg-warning-bg p-3 text-sm">
             The Shopify charge was not approved. Choose a plan again to retry.
+          </p>
+        ) : null}
+        {sp.outcome === 'ended' ? (
+          <p role="status" className="rounded-md border border-info bg-info-bg p-3 text-sm">
+            Outcome pricing has ended. Choose a flat plan below to keep sending; your last outcome
+            statement covers the days up to today.
           </p>
         ) : null}
         {viaShopify ? (
@@ -300,6 +308,32 @@ export default async function BillingPage({
         </section>
 
         <ShopifyBillingCard slug={slug} state={shopify} overview={o} canPay={canPay} />
+
+        {outcome.enrolledPlan || outcome.offered.length ? (
+          <section
+            className="rounded-lg border border-border bg-surface p-5"
+            data-testid="outcome-teaser"
+          >
+            <h2 className="text-h4 font-semibold">
+              {outcome.enrolledPlan
+                ? `You pay by results (${outcome.enrolledPlan} outcome plan)`
+                : 'Pay by results instead'}
+            </h2>
+            <p className="mt-1 text-sm text-fg-muted">
+              {outcome.enrolledPlan
+                ? outcome.unpaid
+                  ? `${outcome.unpaid} monthly statement${outcome.unpaid === 1 ? '' : 's'} to pay.`
+                  : 'See each month’s statement and every order we counted.'
+                : `A lower fixed fee plus a small share of the sales our messages bring in, on ${outcome.offered.join(', ')}. See what you would have paid last month.`}
+            </p>
+            <Link
+              href={`/w/${slug}/settings/billing/outcome`}
+              className="mt-2 inline-block text-sm font-medium text-primary underline"
+            >
+              {outcome.enrolledPlan ? 'Statements' : 'Compare'}
+            </Link>
+          </section>
+        ) : null}
 
         <section aria-labelledby="plans-title" className="space-y-3">
           <h2 id="plans-title" className="text-h3 font-semibold">

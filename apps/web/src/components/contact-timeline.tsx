@@ -6,6 +6,7 @@ import {
   CircleCheck,
   CircleX,
   Flag,
+  PhoneCall,
   Play,
   ShoppingBag,
   StickyNote,
@@ -264,6 +265,22 @@ function Item({ item, slug }: { item: TimelineItem; slug: string }) {
           <p className="text-fg-muted">
             <Link href={`/w/${slug}/cod`} className="text-primary hover:underline">
               COD orders
+            </Link>
+          </p>
+        </Row>
+      );
+    case 'voice_call':
+      return (
+        <Row
+          icon={PhoneCall}
+          tone="bg-info-bg text-info"
+          title={`AI voice agent ${item.direction === 'inbound' ? 'answered a call' : 'called'}`}
+          at={item.at}
+        >
+          <p className="text-fg-muted">{item.summary}</p>
+          <p className="text-fg-muted">
+            <Link href={`/w/${slug}/calls`} className="text-primary hover:underline">
+              Calls
             </Link>
           </p>
         </Row>
