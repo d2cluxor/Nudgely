@@ -17,7 +17,10 @@ import type { AdapterContext } from './common';
  *   POST   /<PHONE_NUMBER_ID>/messages        recipient_type "group", to = group id
  */
 export interface GroupCreateResult {
-  /** Meta's request id; the group_lifecycle_update webhook echoes it [VERIFY: sync response body]. */
+  /**
+   * Meta's request id; the group_lifecycle_update webhook echoes it (checked 2 Jan 2027). Whether
+   * the create call itself returns it [VERIFY] — not in public docs as of 2 Jan 2027.
+   */
   requestId: string | null;
   /** Filled at once by adapters that know it (the sandbox, or Meta if it answers with it). */
   groupId?: string | null;

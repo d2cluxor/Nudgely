@@ -53,7 +53,8 @@ export type CallAction = 'pre_accept' | 'accept' | 'reject' | 'terminate';
 /**
  * Ask Meta to record a call (H2 voice agent, brand opt-in). Meta speaks an announcement with the
  * purpose before recording starts and sends call_recording_available when the file is ready.
- * Fields per Meta's call-recording doc: recording.status/purpose/announcement_language [VERIFY].
+ * Fields per Meta's call-recording doc: recording.status/purpose/announcement_language
+ * (checked 2 Jan 2027: developers.facebook.com/documentation/business-messaging/whatsapp/calling/call-recording).
  */
 export interface CallRecordingRequest {
   /** Spoken to both sides; at most 250 characters, in the announcement language. */
@@ -68,7 +69,8 @@ export interface WhatsAppProvider {
   readonly id: 'meta_cloud' | `bsp_${string}`;
   readonly billingModes: ReadonlyArray<WhatsAppBillingMode>;
 
-  // onboarding (Embedded Signup for meta_cloud) [EXT-VERIFY flow]
+  // onboarding (Embedded Signup for meta_cloud): exchange the code, subscribe the app to the WABA,
+  // register the number (checked 2 Jan 2027: embedded-signup/onboarding-customers-as-a-tech-provider)
   completeSignup(
     code: string,
     ctx: Omit<AdapterContext, 'channelAccountId' | 'credentials'>,
@@ -138,7 +140,7 @@ export interface WhatsAppProvider {
     externalTemplateId: string,
     bidAmount: number | null,
   ): Promise<void>;
-  /** Only inside the customer service window [EXT-VERIFY 24h]. */
+  /** Only inside the 24-hour customer service window (checked 2 Jan 2027: error 131047). */
   sendSessionMessage(
     ctx: AdapterContext,
     msg: {
@@ -165,7 +167,8 @@ export interface WhatsAppProvider {
   ): Promise<{ bytes: Uint8Array; mime: string | null }>;
   markRead(ctx: AdapterContext, providerMessageId: string): Promise<void>;
 
-  // catalog (needs the catalog_management permission on the Meta app) [EXT-VERIFY]
+  // catalog (needs the catalog_management permission on the Meta app)
+  // (checked 2 Jan 2027: developers.facebook.com/docs/graph-api/reference/whats-app-business-account/product_catalogs)
   /** Catalogs connected to the WhatsApp Business Account. */
   listCatalogs(ctx: AdapterContext): Promise<Array<{ id: string; name: string }>>;
   /** Connect a catalog the business owns to the WhatsApp Business Account. */
@@ -182,7 +185,7 @@ export interface WhatsAppProvider {
     after?: string,
   ): Promise<{ items: CatalogProduct[]; next?: string }>;
 
-  // flows (WhatsApp Flows, shown as "forms") [EXT-VERIFY]
+  // flows (WhatsApp Flows, shown as "forms") (checked 2 Jan 2027: flows/guides/flowsapi)
   /** Create a draft Flow with its JSON. Meta keeps the draft even when the JSON has errors. */
   createFlow(
     ctx: AdapterContext,
@@ -203,7 +206,8 @@ export interface WhatsAppProvider {
   /** Upload the number's public key for Flows with live data (RSA-2048, PEM). */
   setFlowPublicKey(ctx: AdapterContext, publicKeyPem: string): Promise<void>;
 
-  // payments (Payments API — India) [EXT-VERIFY]
+  // payments (Payments API — India): GET /{phone}/payments/{configuration}/{reference}
+  // (checked 2 Jan 2027: payments/payments-in/pg)
   /**
    * Look an order_details payment up by its payment configuration and reference. Null when the
    * provider cannot look payments up (the sandbox simulates them in the database instead).

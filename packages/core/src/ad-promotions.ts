@@ -14,11 +14,12 @@ import type { WorkspaceRole } from './tenancy';
  *   Click-to-WhatsApp: developers.facebook.com/documentation/ads-commerce/marketing-api/ad-creative/messaging-ads/click-to-whatsapp
  *   WhatsApp Status:   developers.facebook.com/documentation/ads-commerce/marketing-api/ads-in-whatsapp-status
  *   Custom audiences:  developers.facebook.com/docs/marketing-api/audiences/guides/custom-audiences
- * Fields marked [VERIFY] were not confirmed on those pages and must be checked with a test ad
+ * Fields still marked [VERIFY] are not in Meta's public docs and must be checked with a test ad
  * account before go-live.
  *
  * Money: budgets are whole rupees here. Meta takes budgets in the account currency's smallest
- * unit (paise for INR, offset 100) [VERIFY against the ad account's currency offset].
+ * unit (paise for INR, offset 100) (checked 2 Jan 2027: developers.facebook.com/docs/marketing-api/currencies
+ * and .../marketing-api/bidding/overview/budgets).
  */
 
 export const AD_PLACEMENTS = ['ctwa', 'status'] as const;
@@ -54,11 +55,14 @@ export const AD_PROMOTION_STATUS_LABEL: Record<AdPromotionStatus, string> = {
 
 export const AD_LIMITS = {
   nameMax: 120,
-  /** Meta allows longer primary text; it cuts it off after about 125 characters in the feed [VERIFY]. */
+  /** Meta allows longer primary text; its feed ad spec suggests 50-150 characters (checked 2 Jan 2027: facebook.com/business/ads-guide). */
   primaryTextMax: 2000,
   headlineMax: 100,
   welcomeMax: 300,
-  /** Our floor; Meta's own minimum daily budget for INR may differ [VERIFY]. */
+  /**
+   * Our floor; Meta's own minimum daily budget for INR may differ [VERIFY] — not in public docs
+   * as of 2 Jan 2027: Meta gives it per ad account (GET /act_{id}/minimum_budgets).
+   */
   minDailyInr: 100,
   /** The highest daily cap a brand can set. */
   maxCapInr: 500_000,
@@ -68,7 +72,10 @@ export const AD_LIMITS = {
   maxGeo: 50,
   ageMin: 18,
   ageMax: 65,
-  /** Meta needs a list of roughly this size before an audience delivers [VERIFY]. */
+  /**
+   * Meta needs a list of roughly this size before an audience delivers [VERIFY] — not in public
+   * docs as of 2 Jan 2027 (Meta only reports delivery_status 300 "audience too small").
+   */
   minAudience: 100,
   /** Meta takes up to 10,000 people per upload request. */
   uploadBatch: 10_000,
@@ -304,7 +311,7 @@ export const AD_AUDIENCE_NOTICE =
 export const AD_AUDIENCE_SYNC_NOTICE =
   'Audience kept up to date: people who opt out or are deleted are removed within a day.';
 
-/** Phones removed from a custom audience per request (Meta's add limit; assumed for removal too) [VERIFY]. */
+/** Phones removed from a custom audience per request: 10,000, as for adds (checked 2 Jan 2027: developers.facebook.com/docs/marketing-api/reference/custom-audience/users). */
 export const AD_AUDIENCE_REMOVE_BATCH = 10_000;
 /** Removals that still fail after this many days are dropped (the audience ends with its promotion). */
 export const AD_AUDIENCE_REMOVAL_GIVE_UP_DAYS = 7;
@@ -329,11 +336,12 @@ export function normalizePhoneForMeta(e164: string | null | undefined): string |
 // ---------------------------------------------------------------------------
 
 /**
- * Video ads. Meta takes much bigger files (up to 4 GB [VERIFY]); the binding limit is our media
- * library, which keeps files up to 16 MB (MAX_MEDIA_BYTES, MP4 with H.264). Length: WhatsApp
- * Status allows long videos (Meta's Status page says up to 60 minutes) but the Instagram Stories
- * placement it runs with is shown in parts of up to 60 seconds, so Status ads are capped at
- * 60 seconds; Click-to-WhatsApp feed ads at 4 minutes [VERIFY both against Meta's ad specs].
+ * Video ads. Meta takes much bigger files (up to 4 GB); the binding limit is our media
+ * library, which keeps files up to 16 MB (MAX_MEDIA_BYTES, MP4 with H.264). Length: Meta allows
+ * up to 60 minutes in Status and Instagram Stories and up to 241 minutes in the feed, but Stories
+ * may split videos of 16 seconds or more into up to three cards, so we cap Status ads at
+ * 60 seconds and Click-to-WhatsApp feed ads at 4 minutes (our own limits; checked 2 Jan 2027:
+ * facebook.com/business/ads-guide, Facebook feed and Instagram Stories video specs).
  * Tall 9:16 video suits Status and Stories; 1:1 or 4:5 suits feeds.
  */
 export const AD_VIDEO_LIMITS = {
@@ -389,7 +397,11 @@ export function adVideoProblem(b: Uint8Array, placement: AdPlacement): string | 
   return null;
 }
 
-/** Meta's processing state of an uploaded ad video (status.video_status) [VERIFY values]. */
+/**
+ * Meta's processing state of an uploaded ad video (status.video_status: ready, processing, error,
+ * and `expired` in the video ads guide, which we treat as error) (checked 2 Jan 2027:
+ * developers.facebook.com/docs/graph-api/reference/video-status).
+ */
 export type AdVideoState = 'ready' | 'processing' | 'error';
 
 // ---------------------------------------------------------------------------
@@ -425,7 +437,8 @@ export function metaCampaignBody(p: Pick<MetaLaunchInput, 'name'>): Record<strin
     name: adName(p),
     objective: 'OUTCOME_ENGAGEMENT',
     special_ad_categories: [],
-    // The budget is on the ad set, not shared at campaign level [VERIFY: required since v24].
+    // The budget is on the ad set, not shared at campaign level; required since v24 when the
+    // budget is not on the campaign (checked 2 Jan 2027: .../marketing-api/bidding/guides/adset-budget-sharing).
     is_adset_budget_sharing_enabled: false,
     status: 'PAUSED',
   };
@@ -496,7 +509,8 @@ export function metaCreativeBody(p: MetaLaunchInput): Record<string, unknown> {
   const cta = { type: 'WHATSAPP_MESSAGE', value: { app_destination: 'WHATSAPP' } };
   // Video: AdCreativeVideoData has video_id, image_hash (cover), message, title, call_to_action
   // and page_welcome_message (Meta's reference). [VERIFY] that a CTWA video needs no `link` in
-  // call_to_action.value, with a test ad account.
+  // call_to_action.value, with a test ad account — not in public docs as of 2 Jan 2027 (the
+  // Click-to-WhatsApp guide has no video example).
   const story = p.videoId
     ? {
         video_data: {
@@ -522,7 +536,9 @@ export function metaCreativeBody(p: MetaLaunchInput): Record<string, unknown> {
     name: adName(p),
     object_story_spec: { page_id: p.pageId, ...story },
     // Status ads show the brand's WhatsApp identity; without it Meta may not deliver to Status.
-    // [VERIFY] which id type to send (Page, Page WhatsApp number, or WABA number id).
+    // Meta takes a Page id, a Page WhatsApp number id or a "WhatsApp Business Account to Number"
+    // id here; we send the Cloud API phone number id. [VERIFY] that this is the last kind — not
+    // in public docs as of 2 Jan 2027; a test Status ad settles it.
     ...(p.placement === 'status' && p.phoneNumberId
       ? {
           wamo_whatsapp_identity_spec: {
@@ -547,7 +563,7 @@ export interface AdInsightDay {
   conversations: number;
 }
 
-/** Meta's action type for a chat started from a messaging ad [VERIFY]. */
+/** Meta's action type for a chat started from a messaging ad (checked 2 Jan 2027: developers.facebook.com/docs/marketing-api/reference/ads-action-stats). */
 export const CONVERSATION_ACTION = 'onsite_conversion.messaging_conversation_started_7d';
 
 const num = (v: unknown) => {

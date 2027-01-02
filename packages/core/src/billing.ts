@@ -1,7 +1,9 @@
 /**
  * Billing rules that need no database (doc 13). Money is integer paise ("minor") everywhere
- * here; prices are HYPOTHESIS (doc 13 §3) and GST treatment is to be confirmed by a CA
- * (doc 13 §12, [EXT-VERIFY]).
+ * here; prices are HYPOTHESIS (doc 13 §3). 18% matches heading 9983 (ii) in the GST Council's
+ * services rate table (checked 2 Jan 2027: gstcouncil.gov.in/sites/default/files/2024-02/gstservicerates.pdf).
+ * The SAC and place-of-supply treatment still need a CA's sign-off (doc 13 §12, [EXT-VERIFY]) —
+ * not settled by public docs as of 2 Jan 2027.
  */
 
 export const GST_RATE_BP = 1800; // 18% in basis points

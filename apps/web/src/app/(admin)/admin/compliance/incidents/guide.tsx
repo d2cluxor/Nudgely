@@ -12,7 +12,8 @@ export function IncidentGuide() {
           <li>Record it here with the time it was detected.</li>
           <li>
             Decide if CERT-In must be told. Reportable incidents go to CERT-In within 6 hours of
-            detection [EXT-VERIFY].
+            noticing them (CERT-In directions of 28 Apr 2022; checked 2 Jan 2027:
+            cert-in.org.in/Directions70B.jsp).
           </li>
           <li>
             If personal data is affected, prepare the DPDP notice to the Board and the people

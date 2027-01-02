@@ -4,9 +4,13 @@
  * Every SMS must match a content template the brand registered on a DLT portal, sent under one of
  * its registered headers (sender ids) with its Principal Entity id. We let the brand write the
  * message with our {{tokens}}, generate the exact DLT text with `{#var#}` placeholders for them to
- * register, and fill the values at send time. [EXT-VERIFY: TRAI TCCCPR 2018 as amended Feb 2025;
- * operator DLT portal rules. Service-Explicit was discontinued; headers carry a -P/-S/-T/-G suffix
- * added by the operator.]
+ * register, and fill the values at send time. Rules: TRAI TCCCPR 2018 as amended 12 Feb 2025 and
+ * 18 Sep 2026 (checked 2 Jan 2027: trai.gov.in/sites/default/files/2025-02/Regulation_12022025.pdf,
+ * trai.gov.in/sites/default/files/2026-09/Regulation_18092026.pdf). Headers now carry a
+ * -P/-S/-T/-G suffix (promotional/service/transactional/government). Service messages on
+ * explicit consent still exist but the consent lasts only seven days, so we register service
+ * templates as implicit; transactional means a reply to the customer's own transaction within
+ * 30 minutes (OTPs, confirmations).
  */
 
 export type SmsPurpose = 'transactional' | 'marketing';
@@ -24,13 +28,21 @@ export const DLT_CATEGORY_LABEL: Record<DltCategory, string> = {
   transactional: 'Transactional',
 };
 
-/** Promotional SMS only between these hours, India time [EXT-VERIFY: TRAI; aggregators enforce 10:00–21:00]. */
+/**
+ * Promotional SMS only between these hours, India time: TRAI's time bands 00–06, 06–08, 08–10 and
+ * 21–24 are off by default for every customer (TCCCPR 2018 Schedule-II; checked 2 Jan 2027:
+ * trai.gov.in/sites/default/files/2025-01/RegulationUcc19072018.pdf).
+ */
 export const SMS_PROMO_WINDOW = { startHour: 10, endHour: 21 } as const;
 
 export const SMS_LIMITS = {
   text: 1000,
   name: 80,
-  /** DLT `{#var#}`: at most 30 characters per value [EXT-VERIFY]. */
+  /**
+   * DLT `{#var#}`: at most 30 characters per value. MSG91 allows 40 (checked 2 Jan 2027:
+   * msg91.com/help/dlt-registration-in-india/error-description-sms-not-matched-with-dlt-template);
+   * we keep the lower 30 that other aggregators quote.
+   */
   varLength: 30,
   /** `{#url#}` values may be longer; the domain must be whitelisted on DLT. */
   urlLength: 200,
@@ -135,7 +147,12 @@ export function smsSegments(text: string): {
   return { encoding: 'ucs2', units, segments: Math.ceil(units / per), perSegment: per };
 }
 
-/** Header (sender id) rules: 6 letters for service/transactional, 6 digits for promotional [EXT-VERIFY]. */
+/**
+ * Header (sender id) rules: 6 letters for service/transactional (checked 2 Jan 2027:
+ * msg91.com/help/MSG91/dlt-faqs, "6 alphabet Header"). TRAI itself only says up to 11 alphanumeric
+ * characters. 6 digits for promotional [EXT-VERIFY] — not in public docs as of 2 Jan 2027: MSG91
+ * says only 6-letter headers send; an operator DLT portal manual or MSG91 support settles it.
+ */
 export function headerProblem(header: string, kind: 'service' | 'promotional'): string | null {
   if (kind === 'service' && !/^[A-Z]{6}$/.test(header))
     return 'A service header is exactly 6 capital letters, like ROSECO.';
@@ -144,7 +161,11 @@ export function headerProblem(header: string, kind: 'service' | 'promotional'): 
   return null;
 }
 
-/** DLT Principal Entity ids and template ids are long numbers (usually 19 digits) [EXT-VERIFY]. */
+/**
+ * DLT Principal Entity ids and template ids are long numbers (usually 19 digits; MSG91's own DLT id
+ * is 19 digits, checked 2 Jan 2027: msg91.com/help/MSG91/dlt-faqs). The exact length is not in
+ * public docs, so we accept 12–25 digits.
+ */
 export const DLT_ID = /^\d{12,25}$/;
 
 /** Only Indian mobile numbers go over DLT. */

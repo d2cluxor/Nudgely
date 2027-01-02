@@ -61,8 +61,8 @@ create table if not exists channel_accounts (
   phone_number_id        text,
   phone_e164             text,
   business_portfolio_id  text,
-  quality_rating         text,                     -- GREEN/YELLOW/RED as reported by Meta [EXT-VERIFY]
-  messaging_limit_tier   text,                     -- e.g. TIER_250, TIER_1K ... [EXT-VERIFY]
+  quality_rating         text,                     -- GREEN/YELLOW/RED (or NA) as reported by Meta (checked 2 Jan 2027: phone number API reference)
+  messaging_limit_tier   text,                     -- e.g. TIER_250, TIER_2K ... (checked 2 Jan 2027: phone_number_quality_update webhook ref)
   throughput_mps         int,                      -- per-number send cap used by the rate limiter
   -- Email
   email_domain           citext,
@@ -230,7 +230,8 @@ create table if not exists message_charges (
   unique (workspace_id, id),
   unique (workspace_id, message_id, source)
   -- Deliberately NO FK to messages: charges are financial records kept ~8 years
-  -- [EXT-VERIFY], messages partitions are dropped after 13 months. Integrity is checked
+  -- [EXT-VERIFY — not in public docs as of 2 Jan 2027: Companies Act s.128(5) text on MCA/India Code
+  -- was not reachable], messages partitions are dropped after 13 months. Integrity is checked
   -- at insert by the billing worker and by a nightly orphan check (doc 05 §7, ADR-017).
 );
 create index if not exists message_charges_ws_time_idx on message_charges (workspace_id, occurred_at desc);

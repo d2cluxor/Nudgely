@@ -26,7 +26,11 @@ const sys = (workspaceId: string) => ({ workspaceId, actorType: 'system' as cons
 const isUuid = (v: unknown): v is string =>
   typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 
-/** FR-ERA-005: complete within 7 days of a verified request (HYPOTHESIS; [EXT-VERIFY] DPDP Rules). */
+/**
+ * FR-ERA-005: complete within 7 days of a verified request. This is our own target (HYPOTHESIS): the DPDP
+ * Rules 2025 give up to 90 days to act on access, correction and erasure requests, in force from
+ * May 2027 (checked 2 Jan 2027: static.pib.gov.in/WriteReadData/specificdocs/documents/2025/nov/doc20251117695301.pdf).
+ */
 export const ERASURE_DUE_DAYS = 7;
 
 export class ErasureError extends Error {

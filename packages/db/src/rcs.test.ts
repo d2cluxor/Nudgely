@@ -191,5 +191,19 @@ describe.skipIf(!url)('rcs against Postgres', () => {
     const consent = await withWorkspace(pool, sys(), async (db) =>
       (await db.query<{ status: string }>(`select status::text from consents where contact_id = $1 and channel = 'sms' and purpose = 'marketing'`, [c])).rows[0]!.status);
     expect(consent).toBe('withdrawn');
+
+    // The messaging app's Unsubscribe button is an opt-out too, with no click credited.
+    const c2 = await contact('45');
+    const q2 = await withWorkspace(pool, sys(), (db) => queueSms(db, ws.workspaceId, { contactId: c2, templateId: tpl, values, key: `k5:${run}` }));
+    if (!q2.ok) throw new Error(q2.reason);
+    await claimRcs(pool, ws.workspaceId);
+    await recordRcsResult(pool, ws.workspaceId, { id: q2.messageId }, { kind: 'sent' });
+    await ingest(agent.webhookKey!, 'rcs_sandbox', { agentId: agent.agentId, senderPhoneNumber: phone('45'), eventType: 'UNSUBSCRIBE', eventId: 'e-unsub', messageId: q2.messageId });
+    expect(await processRcsEvents(pool, ws.workspaceId, verify)).toMatchObject({ processed: 1, failed: 0 });
+    const after = await withWorkspace(pool, sys(), async (db) => ({
+      consent: (await db.query<{ status: string }>(`select status::text from consents where contact_id = $1 and channel = 'sms' and purpose = 'marketing'`, [c2])).rows[0]!.status,
+      clicks: (await db.query(`select 1 from message_events where message_id = $1 and event_type = 'clicked'`, [q2.messageId])).rowCount,
+    }));
+    expect(after).toEqual({ consent: 'withdrawn', clicks: 0 });
   });
 });

@@ -30,14 +30,16 @@ export const CAMPAIGN_STATUSES = [
 export type CampaignStatus = (typeof CAMPAIGN_STATUSES)[number];
 
 /**
- * Meta India per-message planning rates in INR (doc 00 §5, doc 13 §13). UNVERIFIED against
- * Meta's rate card [EXT-VERIFY]; shown only as an estimate, and Meta bills the merchant directly
- * in merchant_direct_meta mode.
+ * Meta India per-message list rates in INR (doc 00 §5, doc 13 §13), from Meta's INR rate card
+ * effective 1 Jan 2027 (same India rates as 1 Oct 2026). Utility and authentication get cheaper
+ * at Meta's volume tiers; we show the list rate. Shown only as an estimate, and Meta bills the
+ * merchant directly in merchant_direct_meta mode.
+ * (checked 2 Jan 2027: developers.facebook.com/documentation/business-messaging/whatsapp/pricing)
  */
 export const META_PLANNING_RATE_INR: Record<'marketing' | 'utility' | 'authentication', number> = {
   marketing: 0.8631,
-  utility: 0.145,
-  authentication: 0.145,
+  utility: 0.115,
+  authentication: 0.115,
 };
 
 export function estimateWhatsAppCost(category: TemplateCategory, messages: number): number | null {
@@ -435,7 +437,8 @@ function valueFor(d: TemplateDraft, slot: string, v: SendValues): string {
       default:
         value = '';
     }
-  // Meta rejects empty parameters and newlines/tabs/4+ spaces in text params [EXT-VERIFY].
+  // Meta rejects empty parameters and newlines/tabs/4+ spaces in text params [EXT-VERIFY —
+  // not in public docs as of 2 Jan 2027; only Meta's API error text says so].
   return (value || fallback)
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/ {4,}/g, '   ')

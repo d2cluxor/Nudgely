@@ -2,8 +2,8 @@
  * Shopify webhook payloads → plain records (doc 03 F-03, FR-SHOP-009). Pure functions only:
  * the worker's normaliser feeds these into the database layer.
  *
- * Field names follow Shopify's REST webhook JSON [EXT-VERIFY against the API version the app
- * subscribes with]. Anything missing or malformed becomes null rather than throwing, except the
+ * Field names follow Shopify's REST webhook JSON (checked 2 Jan 2027 for 2026-10:
+ * shopify.dev/docs/api/webhooks/2026-10; recheck when the app's webhook version moves). Anything missing or malformed becomes null rather than throwing, except the
  * few fields a record cannot exist without (id, timestamps, total), where the parser returns null
  * and the event is marked failed with a reason.
  */
@@ -161,7 +161,8 @@ export interface ShopifyMarketing {
 
 /**
  * `email_marketing_consent.state`: subscribed → granted; unsubscribed → withdrawn; anything else
- * (not_subscribed, pending, invalid, redacted) says nothing about our ledger [EXT-VERIFY states].
+ * (not_subscribed, pending, invalid, redacted) says nothing about our ledger (checked 2 Jan 2027:
+ * shopify.dev/docs/api/webhooks/2026-10).
  */
 export function marketingFrom(v: unknown): ShopifyMarketing {
   const o = obj(v);
@@ -359,7 +360,8 @@ export function parseOrder(v: unknown): ShopifyOrder | null {
 /**
  * H5: money refunded on an order, from the REST order payload's `refunds[].transactions[]`
  * (kind "refund", status "success"). A fully refunded order without transaction detail counts as
- * its total. [VERIFY] the orders/updated webhook keeps carrying `refunds` with transactions.
+ * its total. Order webhooks carry `refunds`, each with `transactions` (kind, status, amount)
+ * (checked 2 Jan 2027: shopify.dev/docs/api/webhooks/2026-10).
  */
 export function refundedTotal(
   refunds: unknown,
@@ -381,7 +383,8 @@ export function refundedTotal(
 
 /**
  * COD by gateway name (FR-SHOP-010): case- and space-insensitive match against the merchant's
- * list, plus anything that literally says "cash on delivery" [EXT-VERIFY common COD app names].
+ * list, plus anything that literally says "cash on delivery" [EXT-VERIFY common COD app names]
+ * — not in public docs as of 2 Jan 2027; gateway names from real Indian COD orders would settle it.
  */
 export function isCodOrder(gateways: readonly string[], codNames: readonly string[]): boolean {
   const norm = (s: string) =>
@@ -624,7 +627,8 @@ export function parseFulfillment(v: unknown): ShopifyFulfillment | null {
 }
 
 // ---------------------------------------------------------------------------
-// Privacy webhooks (mandatory for public apps) [EXT-VERIFY payload shape and deadlines]
+// Privacy webhooks (mandatory for public apps)
+// (checked 2 Jan 2027: shopify.dev/docs/apps/build/compliance/privacy-law-compliance)
 // ---------------------------------------------------------------------------
 export interface ShopifyPrivacyRequest {
   customerExternalId: string | null;
@@ -654,7 +658,7 @@ export function parsePrivacy(v: unknown): ShopifyPrivacyRequest {
   };
 }
 
-/** Shopify asks apps to act on redact requests within 30 days [EXT-VERIFY]. */
+/** Shopify asks apps to act on redact requests within 30 days of receiving them (checked 2 Jan 2027: shopify.dev/docs/apps/build/compliance/privacy-law-compliance). */
 export const SHOPIFY_REDACT_DAYS = 30;
 
 // ---------------------------------------------------------------------------

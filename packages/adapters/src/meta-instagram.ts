@@ -8,7 +8,8 @@ import {
 } from '@nudgely/core/ports';
 
 /**
- * Instagram API with Instagram Login (graph.instagram.com) [EXT-VERIFY: Meta docs 2026].
+ * Instagram API with Instagram Login (graph.instagram.com, /me/messages) (checked 2 Jan 2027:
+ * developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login/messaging-api).
  * The credential is the professional account's long-lived Instagram user token, so every call
  * goes to `/me/...`: no page or app ids needed. Private replies use `recipient.comment_id`.
  */

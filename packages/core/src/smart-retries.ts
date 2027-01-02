@@ -14,7 +14,7 @@ import { inQuietHours, nextSendableTime, type QuietHours } from './campaigns';
  * Everything here is pure; the database layer re-checks consent and state at send time.
  */
 
-/** Meta's per-person marketing limit codes [EXT-VERIFY against Meta's error reference]. */
+/** Meta's per-person marketing limit codes (checked 2 Jan 2027: developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes). */
 export const MARKETING_LIMIT_CODES = ['131049'] as const;
 /** 131066: held back for template quality or price; resending soon would fail again, so never auto-resent. */
 export const QUALITY_HOLD_CODES = ['131066'] as const;

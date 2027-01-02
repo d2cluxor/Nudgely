@@ -22,10 +22,12 @@ import {
 /**
  * WhatsApp Cloud API Groups adapter (H3). Same token and Graph version as the WhatsApp adapter
  * (META_GRAPH_VERSION). Endpoints follow Meta's Group Management and Group Messaging references
- * (checked 31 Dec 2026). Not shown in Meta's docs and marked [VERIFY]:
+ * (checked 31 Dec 2026). The send response for group messages is the Messages API one
+ * (messages[0].id; the pin sample shows it, checked 2 Jan 2027). Still not settled by Meta's
+ * docs and marked [VERIFY] — not in public docs as of 2 Jan 2027, a live group call settles them:
  *  - the synchronous body of POST /<phone>/groups (we read request_id, else id);
- *  - the multipart field for the group picture (`profile_picture_file`, from the JSON sample);
- *  - the send response for group messages (we read messages[0].id like 1:1 sends).
+ *  - the multipart field for the group picture: the JSON sample says `profile_picture_file`
+ *    (what we send) but the curl sample on the same page uses `file`.
  */
 export interface MetaGroupsOptions {
   graphVersion?: string;

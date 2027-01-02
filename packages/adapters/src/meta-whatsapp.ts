@@ -31,7 +31,10 @@ import {
   type WhatsAppTemplateInput,
 } from '@nudgely/core/ports';
 
-/** The recording object of POST /{phone-number-id}/calls (connect or accept) [VERIFY]. */
+/**
+ * The recording object of POST /{phone-number-id}/calls (connect or accept); purpose is at most
+ * 250 characters (checked 2 Jan 2027: developers.facebook.com/documentation/business-messaging/whatsapp/calling/call-recording).
+ */
 function metaRecording(r: CallRecordingRequest): { recording: Record<string, string> } {
   return {
     recording: {
@@ -59,8 +62,9 @@ function messagingLimitOf(r: Record<string, unknown>): string | undefined {
  * Embedded Signup) kept encrypted in the credential vault; `ctx.credentials.use` hands it over
  * for one call. `ctx.account` carries the WABA id and phone number id.
  *
- * Endpoints and fields follow the Cloud API reference [EXT-VERIFY against the Graph version in
- * META_GRAPH_VERSION]. Webhook signature checks happen in ingress, not here.
+ * Endpoints and fields follow the Cloud API reference for the Graph version in META_GRAPH_VERSION
+ * (v27.0 is the newest; checked 2 Jan 2027: developers.facebook.com/docs/graph-api/changelog).
+ * Webhook signature checks happen in ingress, not here.
  */
 export interface MetaOptions {
   graphVersion?: string;
@@ -77,7 +81,10 @@ type Json = Record<string, unknown>;
 export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
   readonly id = 'meta_cloud' as const;
   readonly billingModes = ['merchant_direct_meta'] as const;
-  /** Cloud API default per-number throughput [EXT-VERIFY]; the worker paces to this. */
+  /**
+   * Cloud API default per-number throughput, 80 messages a second; the worker paces to this
+   * (checked 2 Jan 2027: developers.facebook.com/documentation/business-messaging/whatsapp/throughput).
+   */
   readonly throughputMps = 80;
   readonly #base: string;
   readonly #fetch: typeof fetch;

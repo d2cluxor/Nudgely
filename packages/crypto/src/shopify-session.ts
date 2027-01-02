@@ -7,7 +7,8 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
  * minute, so a few seconds of clock skew are allowed either way.
  *
  * Claims checked: alg HS256, signature, aud = our client id (API key), dest = https://<shop>,
- * iss = https://<shop>/admin, exp and nbf. [EXT-VERIFY on Shopify changes]
+ * iss = https://<shop>/admin, exp and nbf (checked 2 Jan 2027:
+ * shopify.dev/docs/apps/build/authentication-authorization/id-tokens).
  */
 export interface ShopifySessionClaims {
   /** glow.myshopify.com */
@@ -123,7 +124,8 @@ export function signShopifySessionToken(
  * status opt-in block). Same HS256 signature and audience as admin tokens, but `dest` is the bare
  * shop domain ("glow.myshopify.com"), `sub` is the customer's GID when they are signed in, and the
  * token must NOT be an admin token (Shopify: reject an `iss` ending in /admin). They live about
- * five minutes. Source: shopify.dev checkout-ui-extensions Session Token API [EXT-VERIFY].
+ * five minutes (checked 2 Jan 2027:
+ * shopify.dev/docs/api/checkout-ui-extensions/2026-10/target-apis/platform-apis/session-token-api).
  */
 export interface ShopifyExtensionClaims {
   shop: string;

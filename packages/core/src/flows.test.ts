@@ -7,6 +7,7 @@ import {
   flowDate,
   flowToken,
   formToFlowJson,
+  labelLimit,
   parseFlowResponse,
   parseFlowToken,
   parseFormDefinition,
@@ -102,6 +103,9 @@ describe('forms (WhatsApp Flows)', () => {
     expect(errs).toContain('Two questions use the key “pick”.');
     expect(errs).toContain('save a birthday from a “Date” question.');
     expect(errs).toContain('only a tick box can record the opt-in.');
+    // Meta's Dropdown label is 20 characters; radio and checkbox groups allow 30.
+    expect(labelLimit('dropdown')).toBe(20);
+    expect(labelLimit('choice')).toBe(30);
   });
 
   it('builds one screen per page, carrying earlier answers to the end', () => {

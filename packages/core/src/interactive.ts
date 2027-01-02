@@ -1,7 +1,8 @@
 /**
  * WhatsApp interactive session messages (inside the 24-hour window): reply buttons, a list,
- * or a single link button. Limits follow Meta's Cloud API reference
- * [EXT-VERIFY limits against Meta's interactive message reference before go-live].
+ * or a single link button. Limits follow Meta's Cloud API reference; a list body may be 4096 and
+ * a reply button id 256, but we keep 1024 and 200 for all kinds
+ * (checked 2 Jan 2027: developers.facebook.com/documentation/business-messaging/whatsapp/messages/interactive-list-messages).
  */
 import { formatPaise } from './billing';
 import { MEDIA_REF_PREFIX } from './templates';

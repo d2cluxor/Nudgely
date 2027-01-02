@@ -9,9 +9,14 @@ import {
 import type { SmsDeliveryState } from '@nudgely/core';
 
 /**
- * MSG91 text SMS with DLT fields [EXT-VERIFY: MSG91 API docs]. The brand brings its own MSG91
- * account: the credential is its auth key. Route 4 is transactional/service, route 1 promotional;
- * `DLT_TE_ID` is the DLT template id. Delivery reports are pushed to the webhook URL set in MSG91.
+ * MSG91 text SMS with DLT fields: POST api.msg91.com/api/v2/sendsms, `authkey` header, body
+ * { sender, route, DLT_TE_ID, sms: [{ message, to }] } (checked 2 Jan 2027:
+ * msg91.com/help/MSG91/how-to-send-sms-in-clevertap-with-msg91). MSG91's main docs now lead with
+ * the v5 Flow API; v2 is still in its help pages. `PE_ID` [EXT-VERIFY] — not in public docs as of
+ * 2 Jan 2027 (the entity id is usually set on the MSG91 account); a live send settles whether it
+ * is read or ignored. The brand brings its own MSG91 account: the credential is its auth key.
+ * Route 4 is transactional/service, route 1 promotional. Delivery reports are pushed to the
+ * webhook URL set in MSG91.
  */
 export interface Msg91Options {
   baseUrl?: string;
@@ -21,7 +26,12 @@ export interface Msg91Options {
 
 type Json = Record<string, unknown>;
 
-/** MSG91 report status codes [EXT-VERIFY]: 1 delivered, 2 failed, 9 NDNC (DND), 16/17/25 rejected or blocked, 8 pending. */
+/**
+ * MSG91 report status codes: 1 delivered, 2 failed, 9 NDNC (DND), 16/25 rejected, 17 blocked
+ * number (checked 2 Jan 2027: msg91.com/help/webhooks/how-can-i-get-the-delivery-reports-on-my-webhook-url).
+ * 8/0 pending and 26 rejected [EXT-VERIFY] — not in public docs as of 2 Jan 2027; a real
+ * delivery report log settles them.
+ */
 export function msg91State(code: string): SmsDeliveryState {
   if (code === '1') return 'delivered';
   if (code === '9') return 'dnd';

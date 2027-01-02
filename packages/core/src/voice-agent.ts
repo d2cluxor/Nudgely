@@ -93,9 +93,14 @@ export const VOICE_LANGUAGE_INFO: Record<
   VoiceLanguage,
   {
     label: string;
-    /** BCP-47 code for speech-to-text and text-to-speech (Sarvam's codes [VERIFY]). */
+    /** BCP-47 code for speech-to-text and text-to-speech (Sarvam's codes; checked 2 Jan 2027: docs.sarvam.ai/api-reference-docs/text-to-speech/convert). */
     speech: string;
-    /** Meta's call recording announcement language [VERIFY the supported list]. */
+    /**
+     * Meta's call recording announcement language. Meta speaks only en/en_*, hi, kn, te (and some
+     * non-Indian languages), and the purpose text must be in that language. Our purpose text is
+     * English for every non-core language (Telugu and Kannada included), so those use en_US (checked 2 Jan 2027:
+     * developers.facebook.com/documentation/business-messaging/whatsapp/calling/call-recording).
+     */
     recordingLocale: string;
     core: boolean;
   }
@@ -103,21 +108,21 @@ export const VOICE_LANGUAGE_INFO: Record<
   en: { label: 'English', speech: 'en-IN', recordingLocale: 'en_US', core: true },
   hi: { label: 'Hindi', speech: 'hi-IN', recordingLocale: 'hi', core: true },
   hinglish: { label: 'Hinglish', speech: 'hi-IN', recordingLocale: 'hi', core: true },
-  bn: { label: 'Bengali', speech: 'bn-IN', recordingLocale: 'bn', core: false },
-  ta: { label: 'Tamil', speech: 'ta-IN', recordingLocale: 'ta', core: false },
-  te: { label: 'Telugu', speech: 'te-IN', recordingLocale: 'te', core: false },
-  mr: { label: 'Marathi', speech: 'mr-IN', recordingLocale: 'mr', core: false },
-  gu: { label: 'Gujarati', speech: 'gu-IN', recordingLocale: 'gu', core: false },
-  kn: { label: 'Kannada', speech: 'kn-IN', recordingLocale: 'kn', core: false },
-  ml: { label: 'Malayalam', speech: 'ml-IN', recordingLocale: 'ml', core: false },
-  pa: { label: 'Punjabi', speech: 'pa-IN', recordingLocale: 'pa', core: false },
+  bn: { label: 'Bengali', speech: 'bn-IN', recordingLocale: 'en_US', core: false },
+  ta: { label: 'Tamil', speech: 'ta-IN', recordingLocale: 'en_US', core: false },
+  te: { label: 'Telugu', speech: 'te-IN', recordingLocale: 'en_US', core: false },
+  mr: { label: 'Marathi', speech: 'mr-IN', recordingLocale: 'en_US', core: false },
+  gu: { label: 'Gujarati', speech: 'gu-IN', recordingLocale: 'en_US', core: false },
+  kn: { label: 'Kannada', speech: 'kn-IN', recordingLocale: 'en_US', core: false },
+  ml: { label: 'Malayalam', speech: 'ml-IN', recordingLocale: 'en_US', core: false },
+  pa: { label: 'Punjabi', speech: 'pa-IN', recordingLocale: 'en_US', core: false },
   od: { label: 'Odia', speech: 'od-IN', recordingLocale: 'en_US', core: false },
 };
 
 const coreLang = (l: VoiceLanguage): CoreVoiceLanguage =>
   l === 'hi' || l === 'hinglish' ? l : 'en';
 
-/** Voices of Sarvam's bulbul:v3 model [VERIFY the current speaker list]. */
+/** Voices of Sarvam's bulbul:v3 model (checked 2 Jan 2027: docs.sarvam.ai/api-reference-docs/text-to-speech/convert). */
 export const VOICE_OPTIONS: { id: string; label: string }[] = [
   { id: 'priya', label: 'Priya (female)' },
   { id: 'neha', label: 'Neha (female)' },

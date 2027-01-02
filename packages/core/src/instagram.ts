@@ -3,7 +3,8 @@
  *
  * Meta's Instagram API with Instagram Login: one webhook (object "instagram") per professional
  * account carries direct messages (`entry[].messaging[]`) and comments (`entry[].changes[]`,
- * field "comments"). Rules we follow [EXT-VERIFY: Meta Instagram Messaging docs, 2026]:
+ * field "comments"). Rules we follow (checked 2 Jan 2027: developers.facebook.com/docs/instagram-platform
+ * instagram-api-with-instagram-login/messaging-api and /private-replies):
  *
  * - A business may message someone only after they wrote first, inside 24 hours of their last
  *   message. A person on the team may answer up to 7 days later with the HUMAN_AGENT tag.
@@ -22,8 +23,16 @@ const str = (v: unknown): string | undefined =>
 export const INSTAGRAM_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const INSTAGRAM_HUMAN_AGENT_MS = 7 * 24 * 60 * 60 * 1000;
 export const INSTAGRAM_PRIVATE_REPLY_MS = 7 * 24 * 60 * 60 * 1000;
-/** Instagram text messages are capped at 1000 characters [EXT-VERIFY]. */
+/**
+ * Instagram text messages are capped at 1000 bytes of UTF-8, not characters (checked 2 Jan 2027:
+ * .../instagram-api-with-instagram-login/messaging-api). Hindi letters take 3 bytes each.
+ */
 export const INSTAGRAM_TEXT_MAX = 1000;
+
+/** Size of a text as Instagram counts it (UTF-8 bytes). */
+export function instagramTextBytes(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
 export const INSTAGRAM_ID = /^\d{5,30}$/;
 
 export interface InstagramRouteSlice {
@@ -406,8 +415,11 @@ export function cleanCommentRule(
     return { ok: false, message: 'Post ids are long numbers. Leave it empty for all posts.' };
   const dmText = (input.dmText ?? '').replace(/\r\n/g, '\n').trim();
   if (!dmText) return { ok: false, message: 'Write the message they get in their DMs.' };
-  if (dmText.length > L.dmText)
-    return { ok: false, message: `Keep the message under ${L.dmText} characters.` };
+  if (instagramTextBytes(dmText) > L.dmText)
+    return {
+      ok: false,
+      message: `The message is too long for Instagram (${L.dmText} bytes: about ${L.dmText} English or ${Math.floor(L.dmText / 3)} Hindi characters). Shorten it.`,
+    };
   const buttonTitle = (input.buttonTitle ?? '').trim() || null;
   const buttonUrl = (input.buttonUrl ?? '').trim() || null;
   if (buttonTitle && buttonTitle.length > L.buttonTitle)

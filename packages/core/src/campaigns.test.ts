@@ -39,7 +39,7 @@ describe('campaign rules', () => {
 
   it('estimates cost with planning rates', () => {
     expect(estimateWhatsAppCost('marketing', 1000)).toBe(863.1);
-    expect(estimateWhatsAppCost('utility', 10)).toBe(1.45);
+    expect(estimateWhatsAppCost('utility', 10)).toBe(1.15);
   });
 
   it('flags slots a broadcast cannot fill and builds send parameters', () => {

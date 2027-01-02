@@ -164,7 +164,7 @@ export function routeMetaWebhook(payload: unknown): MetaRouteSlice[] {
         field === 'group_status_update'
       ) {
         // WhatsApp Groups (H3). Routed by phone number id when Meta sends metadata, else by the
-        // WABA id [VERIFY: Meta's samples show the usual metadata block].
+        // WABA id (checked 2 Jan 2027: developers.facebook.com/documentation/business-messaging/whatsapp/groups/webhooks shows the usual metadata block).
         const phoneNumberId = str(obj(value.metadata)?.phone_number_id);
         const account = phoneNumberId ?? wabaId;
         if (!account) continue;
@@ -399,7 +399,8 @@ export function parseMetaSlice(slice: unknown): NormalizedEvent[] {
     const id = str(m?.id);
     const from = metaPhoneToE164(str(m?.from));
     // A customer with a WhatsApp username may arrive with only a business-scoped user id.
-    // [EXT-VERIFY field names against Meta's BSUID reference before go-live]
+    // messages[].from_user_id and contacts[].user_id (checked 2 Jan 2027:
+    // developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids).
     const contact = obj(arr(s.contacts)[0]);
     const bsuid = cleanBsuid(str(m?.from_user_id) ?? str(m?.user_id) ?? str(contact?.user_id));
     if (!m || !id || (!from && !bsuid)) return [];
@@ -483,7 +484,7 @@ export function parseMetaSlice(slice: unknown): NormalizedEvent[] {
                   id: mediaId,
                   ...(mime ? { mime } : {}),
                   ...(filename ? { filename } : {}),
-                  // Meta sends it base64-encoded [EXT-VERIFY]; we keep hex.
+                  // Meta sends it base64-encoded (checked 2 Jan 2027: image webhook ref); we keep hex.
                   ...(sha256 ? { sha256 } : {}),
                   ...(f?.voice === true ? { voice: true } : {}),
                 },
@@ -720,7 +721,9 @@ export function metaTemplateStatus(
 
 /**
  * Meta error code → our error kind and whether to retry. Codes from the Cloud API error reference
- * [EXT-VERIFY: Meta adds codes over time; anything unknown is "unknown", retryable on 5xx only].
+ * (checked 2 Jan 2027: developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes and /calling/reference). Meta adds codes over
+ * time; anything unknown is "unknown", retryable on 5xx only. 138039 and 139000–139004 are not in
+ * the public docs as of 2 Jan 2027; they map to a non-retried bad_request.
  */
 export function metaErrorKind(
   code: number | undefined,

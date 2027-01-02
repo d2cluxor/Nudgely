@@ -10,7 +10,7 @@ import { metaPhoneToE164, cleanBsuid } from './meta-whatsapp';
  * (https://developers.facebook.com/documentation/business-messaging/whatsapp/groups/):
  *  - Only an Official Business Account (blue tick) on the Cloud API can use groups. Numbers that
  *    also use the WhatsApp Business app (coexistence) cannot.
- *  - Up to 8 participants per group (the overview page says 8; Meta may raise it [VERIFY]).
+ *  - Up to 8 participants per group (overview page, checked 2 Jan 2027; Meta may raise it).
  *  - Up to 10,000 groups per business number; one Cloud API business per group.
  *  - Invite-only: people join with the group invite link. The business cannot add people.
  *  - Allowed: text, media, text and media templates. Not allowed: interactive, commerce, auth,
@@ -22,7 +22,8 @@ import { metaPhoneToE164, cleanBsuid } from './meta-whatsapp';
  *  - A member's message opens a customer service window with the whole group; billable messages
  *    are charged once per member they reach.
  *  - There is no "only admins can send messages" setting in the API (moderation is removing
- *    participants and approving join requests) [VERIFY].
+ *    participants and approving join requests): Update group settings takes only subject,
+ *    description and picture (checked 2 Jan 2027: .../whatsapp/groups/reference).
  */
 
 export const GROUP_MAX_PARTICIPANTS = 8;
@@ -34,7 +35,7 @@ export const GROUP_PICTURE_MAX_BYTES = 5 * 1024 * 1024;
 export const GROUP_PICTURE_MIN_PX = 192;
 export const GROUP_TEXT_MAX = 4096;
 export const GROUP_CAPTION_MAX = 1024;
-/** Customer service window of a group, from the last member message [VERIFY: same 24 h as 1:1]. */
+/** Customer service window of a group, from the last member message: 24 h as for 1:1 (checked 2 Jan 2027: .../whatsapp/groups/pricing). */
 export const GROUP_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** Invites one person can get for the same group (a resend after a week is allowed). */
 export const GROUP_INVITE_RESEND_DAYS = 7;
@@ -458,7 +459,10 @@ export const GROUP_WEBHOOK_FIELDS = [
 ] as const;
 export type GroupWebhookField = (typeof GROUP_WEBHOOK_FIELDS)[number];
 
-/** The items of one group webhook change: `value.groups[]`, or the value itself [VERIFY]. */
+/**
+ * The items of one group webhook change: `value.groups[]` (checked 2 Jan 2027:
+ * .../whatsapp/groups/webhooks), or the value itself as a fallback.
+ */
 export function groupWebhookItems(value: unknown): Obj[] {
   const v = obj(value);
   if (!v) return [];
@@ -794,18 +798,26 @@ export function membersSeries(
   });
 }
 
-/** Plain words for a Meta Groups error code (error-codes page [VERIFY exact codes]). */
+/** Plain words for a Meta Groups error code (checked 2 Jan 2027: .../whatsapp/groups/error-codes). */
 export function groupErrorText(code: string | null | undefined, fallback?: string | null): string {
   switch (code) {
     case 'not_eligible':
     case '131215':
       return 'Groups need an Official Business Account (blue tick) on the Cloud API. Ask Meta for the blue tick first.';
     case 'group_full':
+    case '131204':
       return `The group is full (${GROUP_MAX_PARTICIPANTS} people).`;
     case 'auth_expired':
       return 'The WhatsApp access token stopped working. Reconnect the number in Settings → Channels.';
     case 'rate_limited':
+    case '131208':
       return 'WhatsApp is busy. We will try again in a minute.';
+    case '131211':
+      return `This number already has the most groups WhatsApp allows (${GROUP_MAX_PER_NUMBER.toLocaleString('en-IN')}). Delete a group you no longer use.`;
+    case '131214':
+      return 'WhatsApp has paused group creation for this number because of too many marketing messages sent in service windows over the past 7 days. Try again later.';
+    case '131207':
+      return 'WhatsApp suspended this group for breaking its policies.';
     default:
       return fallback?.trim()
         ? fallback.trim().slice(0, 300)
@@ -817,7 +829,10 @@ export function groupErrorText(code: string | null | undefined, fallback?: strin
  * Template values that carry the invite link. A website button whose URL is
  * https://chat.whatsapp.com/{{1}} gets the group's code; a body or header variable whose sample
  * (or fallback) mentions "invite" gets the whole link. Meta's own "group invite link" template from
- * the Template Library is filled the same way [VERIFY its exact components].
+ * the Template Library is NOT filled this way: it takes a body parameter
+ * `{ type: 'group_id', group_id }` that Meta turns into the link (checked 2 Jan 2027:
+ * .../whatsapp/groups/reference). Sending that template needs group_id parameter support in
+ * the template send path, which we do not have yet.
  */
 export function inviteOverrides(
   draft: {
@@ -858,7 +873,7 @@ export function inviteOverrides(
  *  - Status webhooks carry `pricing` ({ billable, pricing_model, type, category }); `type` is
  *    `regular` for billable and `free_group_customer_service` for free deliveries.
  *  - Delivered and read statuses come as one aggregated webhook holding several status objects
- *    (one per member reached, as far as the docs show [VERIFY]); `delivered` may be skipped when a
+ *    (one per member reached; checked 2 Jan 2027: .../whatsapp/groups/webhooks); `delivered` may be skipped when a
  *    member reads at once, so read counts as reached too.
  */
 export type GroupPricingCategory = 'group_marketing' | 'group_utility' | 'group_service';
@@ -873,7 +888,8 @@ export const SERVICE_FREE_TIER_PER_MONTH = 1000;
 export const GROUP_PRICING_2026_10 = new Date('2026-09-30T18:30:00Z'); // 1 Oct 2026, 00:00 IST
 /**
  * Planning rate for a service message past the free tier, in INR. Meta's INR rate card is not on
- * the docs pages we can read; we plan with the utility rate until checked [VERIFY].
+ * the docs pages we can read; we plan with the utility rate until checked [VERIFY] — not in
+ * public docs as of 2 Jan 2027 (the rate card is a download linked from .../whatsapp/pricing).
  */
 export const SERVICE_PLANNING_RATE_INR = META_PLANNING_RATE_INR.utility;
 

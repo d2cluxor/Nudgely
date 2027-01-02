@@ -75,7 +75,8 @@ export function WhatsAppPreview({
     );
   const quick = draft.buttons.filter((b) => b.type === 'quick_reply');
   const cta = draft.buttons.filter((b) => b.type !== 'quick_reply');
-  // WhatsApp shows up to 3 buttons and folds the rest into "See all options" [EXT-VERIFY].
+  // WhatsApp shows up to 3 buttons; with more it shows 2 and a "See all options" button
+  // (checked 2 Jan 2027: developers.facebook.com/documentation/business-messaging/whatsapp/templates/components).
   const visible = [...cta, ...quick];
   const shown: WaButton[] = (visible.length > 3 ? visible.slice(0, 2) : visible).map((b) => ({
     text:

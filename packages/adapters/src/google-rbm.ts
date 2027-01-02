@@ -11,7 +11,8 @@ import {
  * - OAuth: service-account JWT (RS256) exchanged at the key file's token_uri, scope rcsbusinessmessaging.
  * - capabilities: GET /v1/phones/{E.164}/capabilities?requestId=&agentId= (404 = not reachable)
  * - send: POST /v1/phones/{E.164}/agentMessages?messageId=&agentId=
- * - revoke: DELETE /v1/phones/{E.164}/agentMessages/{messageId}?agentId= [EXT-VERIFY: 404 once delivered]
+ * - revoke: DELETE /v1/phones/{E.164}/agentMessages/{messageId}?agentId= (404 = already delivered;
+ *   checked 2 Jan 2027: developers.google.com/business-communications/rcs-business-messaging/reference/rest/v1/phones.agentMessages/delete)
  * The regional host (e.g. asia-) comes from RBM_BASE_URL; the default is the global host.
  */
 export const RBM_SCOPE = 'https://www.googleapis.com/auth/rcsbusinessmessaging';

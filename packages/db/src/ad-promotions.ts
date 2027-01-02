@@ -1130,7 +1130,10 @@ export async function adPromotionsToSync(pool: Pool, limit = 500): Promise<Array
   );
 }
 
-/** India time date (ad accounts here run on IST) [VERIFY: use the ad account's own time zone]. */
+/**
+ * India time date. Meta reports insights in the ad account's time zone (checked 2 Jan 2027:
+ * .../marketing-api/insights/best-practices); we assume the account runs on IST.
+ */
 const istDate = (d: Date) => new Date(d.getTime() + 330 * 60_000).toISOString().slice(0, 10);
 
 /**

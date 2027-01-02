@@ -927,10 +927,11 @@ interface OverlapInput {
   activated_at: string | null;
   ended_at: string | null;
   shopify_ended_at: string | null;
+  shopify_period_end: string | null;
   fixed_fee_minor: number | null;
 }
 const OVERLAP_JSON = `jsonb_build_object('status', e.status, 'activated_at', e.activated_at, 'ended_at', e.ended_at,
-                                         'shopify_ended_at', e.shopify_ended_at, 'fixed_fee_minor', (e.terms ->> 'fixedFeeMinor')::bigint)`;
+                                         'shopify_ended_at', e.shopify_ended_at, 'shopify_period_end', e.shopify_period_end, 'fixed_fee_minor', (e.terms ->> 'fixedFeeMinor')::bigint)`;
 
 /**
  * Fixed fees Shopify billed after the brand switched back, to take off the enrolment's last
@@ -945,6 +946,7 @@ function overlapFor(o: OverlapInput | null, month: string, now: Date): number {
     endedAt: ended,
     stoppedAt: o.shopify_ended_at ? new Date(o.shopify_ended_at) : now,
     fixedFeeMinor: Number(o.fixed_fee_minor),
+    periodEnd: o.shopify_period_end ? new Date(o.shopify_period_end) : null,
   }).minor;
 }
 
@@ -1095,7 +1097,8 @@ export interface StartShopifyOutcomeDeps {
  * A Shopify-billed brand opts in: we ask Shopify for one app subscription (recurring fixed fee
  * every 30 days + usage line capped at the plan's monthly cap) and return Shopify's approval page.
  * The enrolment stays 'pending' until confirmShopifyOutcome sees the subscription ACTIVE.
- * No Nudgely GST invoice: Shopify bills these charges, as for E2 plan charges [VERIFY with CA].
+ * No Nudgely GST invoice: Shopify bills these charges, as for E2 plan charges [VERIFY with CA]
+ * — not in public docs as of 2 Jan 2027; a CA would settle it.
  */
 export async function startShopifyOutcome(
   pool: Pool,
@@ -1113,9 +1116,11 @@ export async function startShopifyOutcome(
     if (!t || !t.enabled) throw new OutcomeError('not_offered', 'Outcome pricing is not offered on this plan.');
     const terms = rowTerms(t);
     if (mode === 'lift' && !terms.liftModeAllowed) throw new OutcomeError('invalid', '"Pay only for lift" is not offered on this plan.');
-    // [VERIFY] Shopify does not document a usage-only subscription, so the recurring line needs a fixed fee.
+    // Shopify does allow a usage-only subscription (checked 2 Jan 2027:
+    // shopify.dev/docs/api/admin-graphql/2026-10/mutations/appSubscriptionCreate), but our Shopify
+    // outcome charge always has a fixed-fee line, so plans without a fixed fee are not offered here yet.
     if (terms.fixedFeeMinor <= 0)
-      throw new OutcomeError('not_offered', 'This plan has no fixed fee, which Shopify billing needs. Pay Nudgely directly to use it, or contact support.');
+      throw new OutcomeError('not_offered', 'This plan has no fixed fee, which outcome pricing through Shopify does not support yet. Pay Nudgely directly to use it, or contact support.');
     // A request the merchant never approved is replaced by this one.
     await db.query(
       `update outcome_enrolments set status = 'ended', ended_at = $1, shopify_status = 'expired'
@@ -1307,7 +1312,11 @@ async function syncShopifyOutcome(pool: Pool, workspaceId: string, shopify: NonN
   const st = chargeStatus(node.status);
   await withWorkspace(pool, sys(workspaceId), async (db) => {
     if (st === 'active' || st === 'frozen') {
-      await db.query(`update outcome_enrolments set shopify_status = $2 where id = $1 and shopify_status is distinct from $2`, [found.e.id, st]);
+      await db.query(
+        `update outcome_enrolments set shopify_status = $2, shopify_period_end = coalesce($3::timestamptz, shopify_period_end)
+          where id = $1 and (shopify_status is distinct from $2 or shopify_period_end is distinct from coalesce($3::timestamptz, shopify_period_end))`,
+        [found.e.id, st, node.currentPeriodEnd],
+      );
       return;
     }
     if (st === 'pending') return;
@@ -1337,6 +1346,10 @@ async function syncShopifyTail(pool: Pool, workspaceId: string, shopify: NonNull
     const node = await shopify.api.appSubscription(found.acct.shop, found.acct.token, r.gid).catch(() => undefined);
     if (!node) continue;
     const st = chargeStatus(node.status);
+    if (node.currentPeriodEnd)
+      await withWorkspace(pool, sys(workspaceId), (db) =>
+        db.query(`update outcome_enrolments set shopify_period_end = $2 where id = $1 and shopify_period_end is distinct from $2`, [r.id, node.currentPeriodEnd]),
+      );
     if (st === 'active' || st === 'frozen' || st === 'pending') continue;
     await withWorkspace(pool, sys(workspaceId), async (db) => {
       const u = await db.query(

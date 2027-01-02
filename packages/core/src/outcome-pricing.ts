@@ -608,12 +608,19 @@ export const isDisputeReason = (v: unknown): v is OutcomeDisputeReason =>
 // - Shopify App Pricing (the managed default for public apps) bills usage through App Events
 //   meters with USD prices and does NOT support usage caps, and an app on App Pricing cannot
 //   create new Billing API recurring charges. Outcome billing through Shopify therefore needs
-//   SHOPIFY_PRICING_MODE=billing_api (manual pricing). [VERIFY] whether Shopify lets a public
-//   app on App Pricing keep a Billing API usage line for an "outlier pricing model".
+//   SHOPIFY_PRICING_MODE=billing_api (manual pricing). Shopify keeps the Billing API for "existing
+//   apps and outlier pricing models Shopify App Pricing doesn't cover", and an app that opts in to
+//   App Pricing "can't create new recurring application charges using the Billing API" (checked
+//   2 Jan 2027: shopify.dev/docs/apps/launch/billing/managed-pricing). [VERIFY] whether an app on
+//   App Pricing may still add a Billing API usage line — not in public docs as of 2 Jan 2027;
+//   Shopify Partner support would settle it.
 // - Shopify's 30-day cycle is not the calendar month: the usage record for a month is posted
-//   when that month's statement is final, so it lands in whichever cycle is open then. [VERIFY]
+//   when that month's statement is final, so it lands in whichever cycle is open then (the cap
+//   applies per billing interval; checked 2 Jan 2027:
+//   shopify.dev/docs/api/admin-graphql/2026-10/mutations/appUsageRecordCreate). [VERIFY]
 //   that Shopify adds GST to usage records for Indian merchants itself (no Nudgely GST invoice
-//   is issued for Shopify-billed charges, as for E2 plan charges).
+//   is issued for Shopify-billed charges, as for E2 plan charges) — not in public docs as of
+//   2 Jan 2027; a CA, with a real Shopify app-charge invoice for an Indian store, would settle it.
 export const APP_SUBSCRIPTION_CREATE_WITH_USAGE_MUTATION = `mutation SubscribeWithUsage($name: String!, $returnUrl: URL!, $test: Boolean, $amount: Decimal!, $currency: CurrencyCode!, $cap: Decimal!, $terms: String!, $replacement: AppSubscriptionReplacementBehavior) {
   appSubscriptionCreate(
     name: $name
@@ -756,7 +763,13 @@ export function shopifyOutcomeCharge(i: {
   };
 }
 
-/** Shopify's recurring line renews every 30 days from approval ([VERIFY]: no trial days are used). */
+/**
+ * Shopify's recurring line renews every 30 days. We send no trialDays, so billing starts on
+ * approval (checked 2 Jan 2027: shopify.dev/docs/apps/launch/billing/manual-pricing/subscription-billing).
+ * Shopify runs one 30-day app billing cycle per store that a new subscription can join part-way,
+ * so the daily sync keeps the charge's currentPeriodEnd (migration 116) and renewals are counted
+ * from it. The approval day is only the fallback before Shopify has reported one.
+ */
 export const SHOPIFY_CYCLE_DAYS = 30;
 
 /**
@@ -764,22 +777,36 @@ export const SHOPIFY_CYCLE_DAYS = 30;
  * stays open until the last month's usage charge is made (about 15 days after that month ends),
  * so Shopify may renew the recurring line in between. Each renewal strictly after `endedAt` and
  * no later than `stoppedAt` (when the charge was cancelled, or now) covers only days after the
- * brand left, so it is credited in full. Renewals are counted from `activatedAt` every 30 days.
+ * brand left, so it is credited in full. Renewals fall every 30 days from `periodEnd` (Shopify's
+ * reported renewal date) when known, else from `activatedAt`.
  */
 export function shopifyOverlapFees(i: {
   activatedAt: Date;
   endedAt: Date;
   stoppedAt: Date;
   fixedFeeMinor: number;
+  /**
+   * A renewal date Shopify reported for this charge (its currentPeriodEnd, migration 116). Shopify
+   * runs one 30-day cycle per store and a new charge can join it part-way, so when known this,
+   * not the approval day, fixes where the renewals fall.
+   */
+  periodEnd?: Date | null;
 }): { renewals: Date[]; minor: number } {
   const renewals: Date[] = [];
   const step = SHOPIFY_CYCLE_DAYS * DAY;
-  const start = i.activatedAt.getTime();
-  if (!(i.stoppedAt > i.endedAt) || i.fixedFeeMinor <= 0 || !(i.endedAt.getTime() >= start))
+  if (
+    !(i.stoppedAt > i.endedAt) ||
+    i.fixedFeeMinor <= 0 ||
+    !(i.endedAt.getTime() >= i.activatedAt.getTime())
+  )
     return { renewals, minor: 0 };
-  let k = Math.floor((i.endedAt.getTime() - start) / step) + 1;
+  const anchor =
+    i.periodEnd && !Number.isNaN(i.periodEnd.getTime())
+      ? i.periodEnd.getTime()
+      : i.activatedAt.getTime();
+  let k = Math.floor((i.endedAt.getTime() - anchor) / step) + 1;
   for (; renewals.length < 12; k++) {
-    const at = start + k * step;
+    const at = anchor + k * step;
     if (at > i.stoppedAt.getTime()) break;
     if (at > i.endedAt.getTime()) renewals.push(new Date(at));
   }

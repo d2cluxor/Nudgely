@@ -7,7 +7,9 @@ import { parseBirthday } from './product-journeys';
  *
  * Static forms only need Flow JSON. Forms with live data (dynamic) also need an endpoint; see
  * flow-endpoint helpers in @nudgely/crypto.
- * [EXT-VERIFY component limits against Meta's Flow JSON reference before go-live]
+ * Limits, categories, statuses and versions follow Meta's Flows pages (Flow JSON 7.3 is the
+ * recommended version; flow_message_version must be "3").
+ * (checked 2 Jan 2027: developers.facebook.com/documentation/business-messaging/whatsapp/flows/guides/components)
  */
 
 export const FLOW_JSON_VERSION = '7.3';
@@ -144,10 +146,10 @@ const ID_RE = /^[a-z][a-z0-9_]{0,39}$/;
 const ATTR_RE = /^attr:[a-z][a-z0-9_]{0,39}$/;
 const RESERVED_IDS = new Set(['flow_token', 'screen', 'data', 'form']);
 
+/** Meta: TextInput, TextArea and Dropdown labels 20; radio and checkbox groups 30; DatePicker 40. */
 export function labelLimit(kind: FormFieldKind): number {
   if (kind === 'opt_in') return L.optInLabel;
-  if (kind === 'dropdown' || kind === 'choice' || kind === 'checkboxes' || kind === 'date')
-    return L.choiceLabel;
+  if (kind === 'choice' || kind === 'checkboxes' || kind === 'date') return L.choiceLabel;
   return L.label;
 }
 
@@ -637,7 +639,7 @@ export const FORM_STARTERS: FormStarter[] = [
         {
           title: 'Find your match',
           fields: [
-            f('looking_for', 'dropdown', 'What are you looking for?', {
+            f('looking_for', 'dropdown', 'What do you need?', {
               options: ['A gift', 'Something for me', 'A bulk or corporate order'],
               saveTo: 'attr:looking_for',
             }),

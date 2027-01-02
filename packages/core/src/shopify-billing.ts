@@ -7,10 +7,11 @@ import { PAID_PLANS } from './billing';
  * limits and meters work the same whichever way the brand pays.
  *
  * One recurring charge every 30 days at the plan's monthly price. Yearly plans stay on the direct
- * (Razorpay) channel. Field names follow Admin API 2026-10 [EXT-VERIFY on each version bump].
+ * (Razorpay) channel. Field names follow Admin API 2026-10; recheck on each version bump
+ * (checked 2 Jan 2027: shopify.dev/docs/api/admin-graphql/2026-10/mutations/appSubscriptionCreate).
  */
 
-/** Shopify's AppSubscription.status values. */
+/** Shopify's AppSubscription.status values (ACCEPTED is deprecated and no longer sent). */
 export const SHOPIFY_SUBSCRIPTION_STATUSES = [
   'PENDING',
   'ACTIVE',

@@ -55,6 +55,28 @@ describe('Embedded Signup popup', () => {
       coexistence: true,
       phoneNumberId: null,
     });
+    // v5 names the account in messaging_account_ids instead of waba_id.
+    expect(
+      parseSignupMessage(
+        FB,
+        msg('FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING', {
+          phone_number_id: '106540352242922',
+          is_on_biz_app: true,
+          messaging_account_ids: ['102290129340398'],
+          primary_waac_ids: [],
+          business_id: '2729063490586005',
+        }),
+      ),
+    ).toEqual({
+      kind: 'finish',
+      coexistence: true,
+      wabaId: '102290129340398',
+      phoneNumberId: '106540352242922',
+      businessId: '2729063490586005',
+    });
+    expect(
+      parseSignupMessage(FB, msg('FINISH', { waba_ids: ['bad', '102290129340398'] })),
+    ).toMatchObject({ kind: 'finish', wabaId: '102290129340398' });
     expect(parseSignupMessage(FB, msg('CANCEL', { current_step: 'PHONE_NUMBER_SETUP' }))).toEqual({
       kind: 'cancel',
       step: 'PHONE_NUMBER_SETUP',

@@ -6,7 +6,9 @@
  * totals in paise, the `order_details` / `order_status` interactive payloads, the
  * "Review and Pay" template button parameter, order-status transitions, and how a payment
  * lookup is read. Amounts are integers in paise (Meta's `value` with `offset` 100).
- * [EXT-VERIFY field names and limits against Meta's Payments API (India) reference before go-live]
+ * Field names and Meta's limits checked 2 Jan 2027: developers.facebook.com/documentation/business-messaging/whatsapp/payments/payments-in/pg
+ * (reference_id 35, item name 60, body 1024, footer 60, configuration name 60, expiry at least
+ * 5 minutes, UPI up to ₹5,00,000). At most 20 items and 7 days' expiry are our own limits.
  */
 import { formatPaise } from './billing';
 
@@ -169,7 +171,7 @@ export function orderDetailsParameters(
       name: i.name.trim().slice(0, PAY_LIMITS.itemName),
       amount: money(i.amountPaise),
       quantity: i.quantity,
-      // Required by Meta when the items are not from a catalog [EXT-VERIFY].
+      // Required by Meta when the items are not from a catalog (checked 2 Jan 2027: payments-in/pg).
       ...(useCatalog
         ? {}
         : {
@@ -502,7 +504,8 @@ export const waPayGateway = (provider: string): WaPayGateway | undefined =>
 
 /**
  * Where a brand makes the payment configuration: WhatsApp Manager in Meta Business Suite, then
- * Payment configurations [EXT-VERIFY the menu path; Meta's doc says only "Meta Business Suite"].
+ * Payment configurations [EXT-VERIFY the menu path — not in public docs as of 2 Jan 2027; Meta's
+ * doc says only "Meta Business Suite". A look at WhatsApp Manager in a live account settles it].
  */
 export const META_PAYMENT_CONFIG_URL = 'https://business.facebook.com/wa/manage/home/';
 /** Meta's setup guide for the payment gateway integration. */

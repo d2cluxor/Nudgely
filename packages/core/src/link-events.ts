@@ -16,13 +16,20 @@
  * 2. tracking_token: an event whose token matches an already-mapped event of the same message.
  * 3. time window: the only unmatched non-bot open of a short link from that WhatsApp number
  *    within a minute of the click (a fallback, labelled as such).
- * [EXT-VERIFY: Meta does not name the query parameter that carries click_id; MM_CLICK_ID_PARAMS
- * lists the names we accept.]
+ * Meta says the click id is "commonly attached as the `fbclid` query parameter", so fbclid comes
+ * first; the other names are kept in case Meta uses them.
+ * (checked 2 Jan 2027: developers.facebook.com/documentation/business-messaging/whatsapp/marketing-messages/measure-conversion)
  */
 import type { MetaUserAction } from './meta-whatsapp';
 
 /** Query parameters that may carry Meta's click id on our short link (first match wins). */
-export const MM_CLICK_ID_PARAMS = ['click_id', 'wa_click_id', 'waclid', 'mm_click_id'] as const;
+export const MM_CLICK_ID_PARAMS = [
+  'fbclid',
+  'click_id',
+  'wa_click_id',
+  'waclid',
+  'mm_click_id',
+] as const;
 
 const CLICK_ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/;
 

@@ -3,7 +3,10 @@
  * and WhatsApp-formatting tokens for the live preview. Framework-free; the builder runs the same
  * lint in the browser that the server runs before saving.
  *
- * Every limit is [EXT-VERIFY] against current Meta docs before submission ships (doc 09 §9.3).
+ * Limits checked 2 Jan 2027 against developers.facebook.com/documentation/business-messaging/whatsapp/templates/components and the
+ * limited-time-offer and carousel pages. Ours are stricter in places: button text 25 (Meta: 40,
+ * but 25 on carousel cards), copy code 15 (Meta: 20, but 15 on offer templates). cardBodyMax 160,
+ * sampleMax 200 and offerHoursMax 720 are not in public docs as of 2 Jan 2027.
  */
 export const WA_LIMITS = {
   nameMax: 512,
@@ -716,7 +719,8 @@ export function hasErrors(issues: LintIssue[]): boolean {
 
 // ---------------------------------------------------------------------------
 // Meta components (stored in template_versions.components; submission sends these as-is)
-// Shapes follow the WhatsApp Cloud API message_templates endpoint [EXT-VERIFY].
+// Shapes follow the WhatsApp Cloud API message_templates endpoint (checked 2 Jan 2027:
+// developers.facebook.com/documentation/business-messaging/whatsapp/templates/components).
 // ---------------------------------------------------------------------------
 type Component = Record<string, unknown>;
 

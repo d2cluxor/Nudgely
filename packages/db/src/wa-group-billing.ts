@@ -19,7 +19,10 @@ import type { Queryable } from './with-workspace';
  * wa-groups.ts imports so both (and journeys) can use it.
  */
 
-/** Midnight on the 1st of this month, India time (Meta's month runs in the account's timezone [VERIFY]). */
+/**
+ * Midnight on the 1st of this month, India time. Meta's month (free tier reset) runs at 12am in
+ * the Messaging account's time zone (checked 2 Jan 2027: .../whatsapp/pricing); we assume IST.
+ */
 export function monthStartIstUtc(now = new Date()): Date {
   const ist = new Date(now.getTime() + 330 * 60_000);
   return new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), 1) - 330 * 60_000);

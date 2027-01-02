@@ -24,15 +24,17 @@ import {
  *   POST /act_{id}/customaudiences, POST /{audience}/users     custom audience guide
  *   DELETE /{audience}/users  {payload:{schema,data}}         custom audience guide (remove users)
  *   POST /act_{id}/advideos  (multipart `source`, `name`)      ad videos reference
- *   GET  /{video}?fields=status                                video processing state [VERIFY]
+ *   GET  /{video}?fields=status                                video ads guide (checked 2 Jan 2027)
  *   GET  /act_{id}/reachestimate?targeting_spec=…              reach estimate reference
  *   GET  /{campaign}/insights?time_increment=1                 insights reference
  *   GET  /search?type=adgeolocation                            targeting search
  *   GET  /me/adaccounts, /me/accounts                          ad accounts and Pages of the token
  *
- * [VERIFY before go-live] JSON request bodies (Meta's examples use form fields), the
- * reachestimate response fields (users_lower_bound / users_upper_bound), ad_review_feedback's
- * shape, and that /me/accounts lists business-owned Pages for a system-user token.
+ * Checked 2 Jan 2027: JSON request bodies (the Click-to-WhatsApp guide sends the ad set, creative
+ * and ad as JSON), and reachestimate's users_lower_bound / users_upper_bound (-1 when Meta has
+ * no estimate). ad_review_feedback is stored as raw JSON, so its inner shape does not matter.
+ * [VERIFY before go-live] that /me/accounts lists business-owned Pages for a system-user token —
+ * not in public docs as of 2 Jan 2027; a system-user token on a test business settles it.
  */
 export interface MetaAdsOptions {
   graphVersion?: string;
@@ -270,7 +272,8 @@ export class MetaMarketingAdsProvider implements AdsProvider {
   /**
    * DELETE /{audience}/users with the same PHONE schema the upload used. Meta's guide shows the
    * removal as DELETE with `payload` (schema, data) and no session; POST with method=DELETE is
-   * its documented alternative. [VERIFY] the 10,000 batch limit applies to removals too.
+   * its documented alternative. 10,000 per request applies to removals too (checked 2 Jan 2027:
+   * developers.facebook.com/docs/marketing-api/reference/custom-audience/users).
    */
   async removeAudienceUsers(
     ctx: AdsContext,
@@ -308,7 +311,7 @@ export class MetaMarketingAdsProvider implements AdsProvider {
     return id;
   }
 
-  /** status.video_status: 'ready', 'processing', 'error' (and upload states) [VERIFY]. */
+  /** status.video_status: 'ready', 'processing', 'error', 'expired' (checked 2 Jan 2027: graph-api/reference/video-status, video ads guide). */
   async videoStatus(ctx: AdsContext, videoId: string): Promise<AdVideoState> {
     if (!ID.test(videoId)) throw new ProviderError('bad_request', false, 'bad_video_id');
     const r = await this.#with(ctx, (t) =>

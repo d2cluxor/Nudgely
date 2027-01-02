@@ -16,7 +16,10 @@ type FetchLike = typeof fetch;
  *
  * Reference build: Pipecat (BSD-2) with its SmallWebRTC transport, which its WhatsApp calling
  * transport is built on, and Sarvam speech services (saaras STT, bulbul TTS) for Hindi, English,
- * Hinglish and other Indian languages [VERIFY: no published example combines the two; test it].
+ * Hinglish and other Indian languages. Both parts are in Pipecat's docs (checked 2 Jan 2027:
+ * docs.pipecat.ai/guides/features/whatsapp, docs.pipecat.ai/server/services/stt/sarvam,
+ * docs.pipecat.ai/server/services/tts/sarvam). [VERIFY: the two together] — not in public docs
+ * as of 2 Jan 2027; a live test call through the gateway settles it.
  *
  * The HTTP contract below is ours (documented in the README section), not a vendor API:
  *   POST   {base}/sessions                       → { external_id, sdp_answer? | sdp_offer? }
@@ -43,7 +46,7 @@ export class GatewayVoicePipeline implements VoicePipeline {
     this.base = opts.baseUrl.replace(/\/+$/, '');
     this.key = opts.apiKey;
     this.fetch = opts.fetch ?? fetch;
-    // Sarvam model names [VERIFY current names at docs.sarvam.ai].
+    // Sarvam model names (checked 2 Jan 2027: docs.sarvam.ai; saaras:v4 is the STT default).
     this.stt = { provider: 'sarvam', model: opts.sttModel || 'saaras:v4' };
     this.tts = { provider: 'sarvam', model: opts.ttsModel || 'bulbul:v3' };
   }

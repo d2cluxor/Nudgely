@@ -1533,6 +1533,12 @@ The owner chose the recommended default for all 20 open decisions; each one, its
 
 Sometimes a customer is skipped because the other reorder journey ("Running low? (predicted)" or "Time to reorder") already reminded them. Those customers no longer count in a journey's "Started" total, in "Left early" or in the goal rate. They are shown as a separate "Skipped (other reorder journey)" count on the journey list and the journey page. The same split applies in the API: `GET /v1/journeys` now returns `started_enrollments` and `skipped_other_reorder_journey`, and the MCP `list_journeys` tool returns them too. A skipped customer's timeline shows only why they were skipped, not "Started".
 
+## Fact check (Phase K)
+
+Facts in the code (Meta, Shopify, TRAI/DLT, DPDP, CERT-In, GST, RCS, MSG91) were checked against
+official sources on 2 January 2027. Results, fixes and what is still open:
+[docs/fact-check/README.md](docs/fact-check/README.md).
+
 ## Security programme (ISO 27001 / SOC 2 — console → Compliance)
 
 There is **no certificate yet**. This builds the evidence an auditor asks for, so it piles up as

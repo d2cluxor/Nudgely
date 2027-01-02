@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_VOICE_AGENT_SETTINGS,
+  VOICE_LANGUAGE_INFO,
   EMPTY_VOICE_STATE,
   OUTBOUND_BLOCK_TEXT,
   addressUsable,
@@ -456,5 +457,17 @@ describe('prompt, outcome, summary, billing', () => {
     expect(voiceBillableSeconds(61)).toBe(66);
     expect(voiceChargeInr(60, 6)).toBe(6);
     expect(voiceChargeInr(61, 6)).toBe(6.6);
+  });
+});
+
+describe('recording announcement language', () => {
+  // Meta's supported announcement languages; the purpose text we send is en, hi or hinglish only.
+  const META = ['en', 'en_US', 'en_AU', 'en_CA', 'en_GB', 'en_IN', 'en_NZ', 'hi', 'kn', 'te'];
+  it('uses a locale Meta supports that matches the language of our purpose text', () => {
+    for (const [lang, info] of Object.entries(VOICE_LANGUAGE_INFO)) {
+      expect(META).toContain(info.recordingLocale);
+      const purposeLang = lang === 'hi' || lang === 'hinglish' ? 'hi' : 'en';
+      expect(info.recordingLocale.startsWith(purposeLang)).toBe(true);
+    }
   });
 });

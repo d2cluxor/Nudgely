@@ -5,7 +5,8 @@
  * Failure codes come from two places: our own kinds (ProviderErrorKind and a few internal
  * codes such as outcome_unknown) when the send call itself fails, and the provider's numeric
  * codes when a delivery receipt reports a failure later. The numeric WhatsApp codes below are
- * the common Cloud API ones [EXT-VERIFY against Meta's error-code reference before launch].
+ * the common Cloud API ones (checked 2 Jan 2027: developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes; 131065 is on
+ * developers.facebook.com/documentation/business-messaging/whatsapp/marketing-messages/pricing).
  */
 export interface ReasonInfo {
   label: string;

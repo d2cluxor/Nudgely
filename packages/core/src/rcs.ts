@@ -184,6 +184,15 @@ export type RbmEvent =
       at: Date;
     }
   | {
+      /** The user tapped Unsubscribe in their messaging app: withdraws SMS/RCS offers consent. */
+      kind: 'unsubscribe';
+      agentId: string;
+      phone: string;
+      messageId: string;
+      eventId: string;
+      at: Date;
+    }
+  | {
       kind: 'reply';
       agentId: string;
       phone: string;
@@ -199,21 +208,41 @@ export const isRcsOptOut = (text: string) => OPT_OUT.test(text);
 
 /**
  * One decoded RBM webhook payload (the JSON inside message.data). Field names follow the RBM
- * events and receive guides: senderPhoneNumber, messageId, eventType, eventId, sendTime, agentId,
- * text, suggestionResponse.postbackData [EXT-VERIFY: check against a live agent].
+ * reference: user messages and user events carry senderPhoneNumber, messageId, agentId, eventType,
+ * eventId, sendTime, text, suggestionResponse.postbackData; server events such as
+ * TTL_EXPIRATION_REVOKED carry phoneNumber instead of senderPhoneNumber (checked 2 Jan 2027:
+ * developers.google.com/business-communications/rcs-business-messaging/guides/build/events and
+ * reference/rest/v1/ServerEvent). An UNSUBSCRIBE user event is an opt-out, like replying STOP;
+ * SUBSCRIBE is ignored (consent is only given through the brand's own opt-in).
  */
 export function parseRbmPayload(raw: unknown): RbmEvent {
   if (!raw || typeof raw !== 'object')
     return { kind: 'ignored', agentId: null, reason: 'not_object' };
   const p = raw as Record<string, unknown>;
   const agentId = typeof p.agentId === 'string' ? p.agentId : null;
-  const phone = typeof p.senderPhoneNumber === 'string' ? p.senderPhoneNumber : '';
+  const phone =
+    typeof p.senderPhoneNumber === 'string'
+      ? p.senderPhoneNumber
+      : typeof p.phoneNumber === 'string'
+        ? p.phoneNumber
+        : '';
   const messageId = typeof p.messageId === 'string' ? p.messageId : '';
   const at =
     typeof p.sendTime === 'string' && !Number.isNaN(Date.parse(p.sendTime))
       ? new Date(p.sendTime)
       : new Date();
   if (!agentId) return { kind: 'ignored', agentId, reason: 'no_agent' };
+  if (p.eventType === 'UNSUBSCRIBE') {
+    if (!phone) return { kind: 'ignored', agentId, reason: 'event_unsubscribe' };
+    return {
+      kind: 'unsubscribe',
+      agentId,
+      phone,
+      messageId,
+      eventId: typeof p.eventId === 'string' ? p.eventId : `${phone}:unsubscribe:${at.getTime()}`,
+      at,
+    };
+  }
   if (typeof p.eventType === 'string') {
     const status = (
       { DELIVERED: 'delivered', READ: 'read', TTL_EXPIRATION_REVOKED: 'revoked' } as const

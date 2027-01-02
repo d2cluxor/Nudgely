@@ -27,8 +27,9 @@ import {
  * - S3 / S3-compatible: one PutObject per page, signed with AWS Signature Version 4 (no SDK).
  *   AWS uses virtual-hosted addresses (https://<bucket>.s3.<region>.amazonaws.com/<key>); a custom
  *   endpoint (Cloudflare R2: https://<account id>.r2.cloudflarestorage.com, region "auto") uses
- *   path-style addresses (<endpoint>/<bucket>/<key>). [VERIFY] R2 path-style addressing: the R2
- *   S3 API page lists the endpoint and region "auto" but does not say path-style explicitly.
+ *   path-style addresses (<endpoint>/<bucket>/<key>), which R2 accepts alongside
+ *   virtual-hosted ones (checked 2 Jan 2027: developers.cloudflare.com/r2/platform/release-notes/,
+ *   2022-05-16, and the R2 presigned URL examples).
  *   The connection check writes `<prefix>/_nudgely/connection-check.txt` (only s3:PutObject is
  *   needed, so the least-privilege policy is enough).
  * - BigQuery: a service-account JWT (RS256) is exchanged for an access token; each page is loaded
@@ -36,7 +37,8 @@ import {
  *   then MERGEd into `<table>` on its key and the stage table is truncated. Tables are created on
  *   first use with the schema from @nudgely/core. Verified against the BigQuery REST reference
  *   (jobs.query, upload API) on 2026-12-31; jobs.get / tables.get / tables.insert / datasets.get
- *   paths are the standard v2 ones [VERIFY: no live call made from this environment].
+ *   paths match the v2 reference (checked 2 Jan 2027:
+ *   docs.cloud.google.com/bigquery/docs/reference/rest/v2). No live call made from here yet.
  * - Sandbox: writes the same files to a local folder (S3 layout) or keeps one merged NDJSON file
  *   per table (BigQuery layout), so tests and local runs need no keys.
  */

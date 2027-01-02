@@ -166,7 +166,7 @@ create table if not exists security_incidents (
   detected_at          timestamptz not null,
   summary              text not null check (length(summary) between 3 and 4000),
   personal_data        boolean not null default false,       -- DPDP: personal data affected
-  cert_in_reportable   boolean not null default false,       -- CERT-In: report within 6 hours [EXT-VERIFY]
+  cert_in_reportable   boolean not null default false,       -- CERT-In: report within 6 hours of noticing (checked 2 Jan 2027: cert-in.org.in/Directions70B.jsp)
   cert_in_reported_at  timestamptz,
   dpdp_notified_at     timestamptz,                          -- Data Protection Board / affected people
   brands_affected      int check (brands_affected is null or brands_affected >= 0),

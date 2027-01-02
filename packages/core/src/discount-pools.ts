@@ -250,7 +250,8 @@ export function normaliseCode(code: string): string | null {
 }
 
 // ---------------------------------------------------------------------------
-// Shopify Admin GraphQL (2026-10) [EXT-VERIFY on each API version bump]
+// Shopify Admin GraphQL (2026-10; recheck on each API version bump)
+// (checked 2 Jan 2027: shopify.dev/docs/api/admin-graphql/2026-10/mutations/discountCodeBasicCreate)
 // ---------------------------------------------------------------------------
 
 export const DISCOUNT_CODE_BASIC_CREATE_MUTATION = `mutation DiscountCreate($basicCodeDiscount: DiscountCodeBasicInput!) {
@@ -281,7 +282,8 @@ export const DISCOUNT_CODE_DEACTIVATE_MUTATION = `mutation DiscountOff($id: ID!)
 /**
  * discountCodeBasicCreate input. The discount is created with its first code; usageLimit 1
  * limits each code to one use (Shopify applies a code discount's usage limit to each of its
- * codes [EXT-VERIFY]); appliesOncePerCustomer stops one buyer reusing codes from the pool.
+ * codes (checked 2 Jan 2027: shopify.dev/docs/api/admin-graphql/2026-10/input-objects/DiscountCodeBasicInput));
+ * appliesOncePerCustomer stops one buyer reusing codes from the pool.
  */
 export function discountCreateInput(
   p: DiscountPoolSpec,

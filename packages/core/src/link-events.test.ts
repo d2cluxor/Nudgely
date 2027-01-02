@@ -96,6 +96,9 @@ describe('mapping events to our messages', () => {
   it('reads Meta’s click id from the URL our short link was opened with', () => {
     expect(clickIdFromUrl('https://go.example.in/l/AbCdEfGhIj?click_id=abc123')).toBe('abc123');
     expect(clickIdFromUrl('https://go.example.in/l/AbCdEfGhIj?wa_click_id=x.y-z')).toBe('x.y-z');
+    expect(
+      clickIdFromUrl('https://go.example.in/l/AbCdEfGhIj?fbclid=IwAR2F4-dbP0l7Mn1IawQQGC_qa2'),
+    ).toBe('IwAR2F4-dbP0l7Mn1IawQQGC_qa2');
     expect(clickIdFromUrl('https://go.example.in/l/AbCdEfGhIj')).toBeNull();
     expect(clickIdFromUrl('https://go.example.in/l/AbCdEfGhIj?click_id=%3Cscript%3E')).toBeNull();
     expect(clickIdFromUrl('not a url')).toBeNull();

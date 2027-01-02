@@ -1,8 +1,7 @@
 /**
  * Photos, videos, voice notes and documents in WhatsApp chats.
  *
- * WhatsApp's own limits [EXT-VERIFY against Meta's "Supported media types" page before
- * go-live]: images JPEG/PNG up to 5 MB, video MP4/3GPP up to 16 MB, audio up to 16 MB,
+ * WhatsApp's own limits (checked 2 Jan 2027: developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/media): images JPEG/PNG up to 5 MB, video MP4/3GPP up to 16 MB, audio up to 16 MB,
  * documents up to 100 MB, stickers WebP up to 500 KB. We keep files up to 16 MB; a bigger
  * received document is recorded as too_large (the customer's chat on the phone still has it).
  */
@@ -26,8 +25,9 @@ export const OUTGOING_MEDIA: Record<string, { kind: OutgoingKind; maxBytes: numb
 export type OutgoingKind = 'image' | 'document' | 'video' | 'sticker';
 
 /**
- * WhatsApp stickers [EXT-VERIFY]: WebP, exactly 512×512, up to 100 KB (static) or 500 KB
- * (animated).
+ * WhatsApp stickers: WebP, up to 100 KB (static) or 500 KB (animated) (checked 2 Jan 2027:
+ * developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/media). Exactly 512×512 [EXT-VERIFY — not in public docs as of
+ * 2 Jan 2027; only WhatsApp's sticker-maker rules say so].
  */
 export const STICKER_RULES = {
   size: 512,
@@ -264,7 +264,11 @@ export function sessionMediaBody(
   return { type: kind, payload: { ...ref, ...caption } };
 }
 
-/** Header and carousel files for templates, as WhatsApp accepts them [EXT-VERIFY]. */
+/**
+ * Header and carousel files for templates: image, video or document headers, under the normal
+ * media limits (documents may be 100 MB; we keep 16 MB)
+ * (checked 2 Jan 2027: developers.facebook.com/documentation/business-messaging/whatsapp/templates/components).
+ */
 export const TEMPLATE_MEDIA = {
   image: {
     mimes: ['image/jpeg', 'image/png'],

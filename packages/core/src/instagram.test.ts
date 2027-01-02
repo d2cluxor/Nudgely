@@ -5,6 +5,7 @@ import {
   describeCommentRule,
   fillCommentReply,
   instagramReplyWindow,
+  instagramTextBytes,
   matchCommentRule,
   parseInstagramSlice,
   routeInstagramWebhook,
@@ -166,6 +167,15 @@ describe('comment rules', () => {
     expect(matchCommentRule(rules, { text: 'link pls', mediaId: '18000000002' })?.id).toBe('reel');
     expect(matchCommentRule(rules, { text: 'wow', mediaId: '18000000009' })?.id).toBe('all');
     expect(matchCommentRule(rules, { text: 'price', mediaId: '1', parentId: 'c0' })).toBeNull();
+  });
+  it('counts the DM limit in UTF-8 bytes, as Instagram does', () => {
+    expect(instagramTextBytes('abc')).toBe(3);
+    expect(instagramTextBytes('नमस्ते')).toBe(18);
+    const rule = { name: 'P', keywords: ['a'] };
+    expect(cleanCommentRule({ ...rule, dmText: 'a'.repeat(1000) })).toMatchObject({ ok: true });
+    expect(cleanCommentRule({ ...rule, dmText: 'a'.repeat(1001) })).toMatchObject({ ok: false });
+    // 400 Hindi letters are 1200 bytes: fewer than 1000 characters but over Instagram's limit.
+    expect(cleanCommentRule({ ...rule, dmText: 'क'.repeat(400) })).toMatchObject({ ok: false });
   });
   it('cleans rules from a form', () => {
     expect(cleanCommentRule({ name: '', dmText: 'x' })).toMatchObject({ ok: false });

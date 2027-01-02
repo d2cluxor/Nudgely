@@ -80,7 +80,7 @@ describe('agency markup', () => {
       }),
     ).toBe(1035.72);
     expect(brandMessageCostInr('service', 10, NO_MARKUP)).toBeNull();
-    expect(messageMarkupMinor({ marketing: 1000, utility: 100 }, 20)).toBe(17_262 + 290);
+    expect(messageMarkupMinor({ marketing: 1000, utility: 100 }, 20)).toBe(17_262 + 230);
     expect(formatRateInr(1.0357)).toBe('₹1.0357');
     expect(formatRateInr(0.8)).toBe('₹0.80');
   });

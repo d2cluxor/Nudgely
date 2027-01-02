@@ -58,7 +58,10 @@ export function verifyHmacSha256(
 
 /**
  * Shopify OAuth and app-URL requests carry `hmac`: hex HMAC-SHA256 (client secret) of the other
- * query parameters, sorted by name and joined as `k=v&k=v` [EXT-VERIFY]. `timestamp` older than
+ * query parameters (minus `hmac` and `signature`), sorted by name and written back as a
+ * URL-encoded query string (`k=v&k=v`, spaces as %20), the way Shopify's own API library builds
+ * it (checked 2 Jan 2027: shopify.dev/docs/apps/build/authentication-authorization/access-tokens/authorization-code-grant
+ * and github.com/Shopify/shopify-app-js, lib/utils/hmac-validator.ts). `timestamp` older than
  * `maxAgeSeconds` is refused so a captured link can't be replayed later.
  */
 export function verifyShopifyQueryHmac(
@@ -71,10 +74,11 @@ export function verifyShopifyQueryHmac(
   const ts = Number(params.get('timestamp'));
   const now = (opts.now ?? Date.now()) / 1000;
   if (!Number.isFinite(ts) || Math.abs(now - ts) > (opts.maxAgeSeconds ?? 600)) return false;
-  const message = [...params.entries()]
-    .filter(([k]) => k !== 'hmac' && k !== 'signature')
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([k, v]) => `${k}=${v}`)
-    .join('&');
+  const signed = new URLSearchParams(
+    [...params.entries()]
+      .filter(([k]) => k !== 'hmac' && k !== 'signature')
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
+  const message = signed.toString().replace(/\+/g, '%20');
   return verifyHmacSha256(secret, message, hmac, 'hex');
 }

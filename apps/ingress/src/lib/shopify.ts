@@ -2,7 +2,12 @@ import { verifyHmacSha256 } from '@nudgely/crypto';
 import type { Ingest } from './ingest';
 
 /**
- * POST /webhooks/shopify (doc 06 §7, doc 10 §11.2 — header names and limits are [EXT-VERIFY]).
+ * POST /webhooks/shopify (doc 06 §7, doc 10 §11.2). Header names, base64 HMAC of the raw body and
+ * "answer 2xx within 5 seconds" (checked 2 Jan 2027: shopify.dev/docs/apps/build/webhooks/verify-deliveries,
+ * shopify.dev/docs/apps/build/webhooks/delivery-structure). The 1 MB body cap is our own [EXT-VERIFY]
+ * — not in public docs as of 2 Jan 2027: Shopify gives no size cap for classic HTTPS webhooks
+ * (HTTPS Events overflow at 5 MB). A 413 makes Shopify retry and, after 8 failures, drop an
+ * API-made subscription, so watch for 413s in the logs.
  *  1. Read the raw body (max 1 MB) and verify X-Shopify-Hmac-Sha256 (base64 HMAC-SHA256 with the
  *     app client secret) before parsing anything. Missing or wrong → 401, nothing stored.
  *  2. Route by X-Shopify-Shop-Domain, dedupe by X-Shopify-Webhook-Id, store, answer 200 fast.

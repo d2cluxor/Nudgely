@@ -546,7 +546,8 @@ export async function updateWaGroup(
     const changed: Record<string, string> = {};
     if (v.value.subject !== before.subject) changed.subject = v.value.subject;
     if (v.value.description !== before.description) changed.description = v.value.description;
-    // Join approval is chosen at creation; the Groups API has no setting to change it later [VERIFY].
+    // Join approval is chosen at creation; Update group settings takes only subject, description
+    // and picture (checked 2 Jan 2027: .../whatsapp/groups/reference).
     if (Object.keys(changed).length && g.status === 'active') await queueOp(db, actor.workspaceId, id, 'update', changed, actor.userId);
     await audit(db, actor, 'wa_group.updated', id, { ...changed, invite_template_id: input.inviteTemplateId ?? null });
   });

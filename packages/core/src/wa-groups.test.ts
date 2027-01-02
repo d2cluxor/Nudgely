@@ -6,6 +6,7 @@ import {
   estimateGroupPostCost,
   extractUrls,
   groupCostLine,
+  groupErrorText,
   groupMarketingCapBlock,
   groupPostCharge,
   groupPricingCategory,
@@ -616,5 +617,15 @@ describe('helpers', () => {
       'body.2': 'https://chat.whatsapp.com/AbCdEf123',
     });
     expect(inviteOverrides({ buttons: [], variables: {} }, 'https://evil.example/x')).toEqual({});
+  });
+
+  it("explains Meta's Groups error codes", () => {
+    expect(groupErrorText('131215')).toContain('Official Business Account');
+    expect(groupErrorText('131204')).toContain('full');
+    expect(groupErrorText('131208')).toContain('busy');
+    expect(groupErrorText('131211')).toContain('most groups');
+    expect(groupErrorText('131214')).toContain('paused group creation');
+    expect(groupErrorText('131207')).toContain('suspended');
+    expect(groupErrorText('999', 'Something else')).toBe('Something else');
   });
 });

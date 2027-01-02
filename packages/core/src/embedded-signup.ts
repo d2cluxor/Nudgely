@@ -2,9 +2,10 @@
  * Meta Embedded Signup (BUILD-PLAN A9, doc 07 §3.3) and coexistence: a brand connects its
  * WhatsApp number from inside Nudgely through Meta's popup, either a new number for the Cloud
  * API, or the number it already uses in the WhatsApp Business app, which keeps working
- * ("coexistence"). Facts below follow Meta's Embedded Signup pages as read in Dec 2026:
- * v5 is current (coexistence offered by default), v4 still served; v2/v3 retired 15 Oct 2026.
- * [EXT-VERIFY payload shapes against Meta's reference before go-live]
+ * ("coexistence"). Facts below follow Meta's Embedded Signup pages: v5 is current (coexistence
+ * offered by default), v4 still served; v2/v3 retired 15 Oct 2026. On v5 the finish message names
+ * the account in `messaging_account_ids` (same ids as the old `waba_id`), not `waba_id`.
+ * (checked 2 Jan 2027: developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/version-5)
  */
 
 export type SignupVersion = 'v4' | 'v5';
@@ -41,6 +42,8 @@ const id = (v: unknown) => {
   const t = typeof v === 'number' ? String(v) : s(v);
   return t && META_ID.test(t) ? t : null;
 };
+/** First valid id of a list (v5 `messaging_account_ids`, multi-account `waba_ids`). */
+const firstId = (v: unknown) => (Array.isArray(v) ? (v.map(id).find(Boolean) ?? null) : null);
 
 /**
  * Reads one `message` event from the popup. Only messages from a facebook.com origin with
@@ -69,7 +72,7 @@ export function parseSignupMessage(origin: string, data: unknown): SignupMessage
   const p = m.data && typeof m.data === 'object' ? (m.data as Record<string, unknown>) : {};
   const event = s(m.event) ?? '';
   if (event === 'FINISH' || event === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING') {
-    const wabaId = id(p.waba_id);
+    const wabaId = id(p.waba_id) ?? firstId(p.messaging_account_ids) ?? firstId(p.waba_ids);
     if (!wabaId)
       return {
         kind: 'error',

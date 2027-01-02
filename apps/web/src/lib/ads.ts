@@ -3,7 +3,8 @@ import { metaGraphVersion } from '@nudgely/core';
 /**
  * Facebook Login for Business for ads (Phase H1): a separate login configuration on the same
  * Meta app as Embedded Signup, asking for ads_management, ads_read, business_management,
- * pages_show_list, pages_read_engagement and pages_manage_ads [VERIFY the set in App Review].
+ * pages_show_list, pages_read_engagement and pages_manage_ads (checked 2 Jan 2027:
+ * developers.facebook.com/docs/permissions; App Review must still grant them).
  * Null when not set up; the settings page then offers the WhatsApp connection or a test account.
  */
 export function adsLoginConfig(): {

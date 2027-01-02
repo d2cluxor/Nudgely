@@ -101,10 +101,11 @@ describe('RCS cards', () => {
     expect(
       parseRbmPayload({
         agentId: 'a@rbm.goog',
+        phoneNumber: '+919800000001',
         eventType: 'TTL_EXPIRATION_REVOKED',
         messageId: 'm1',
       }),
-    ).toMatchObject({ kind: 'status', status: 'revoked' });
+    ).toMatchObject({ kind: 'status', status: 'revoked', phone: '+919800000001' });
     expect(
       parseRbmPayload({ agentId: 'a@rbm.goog', eventType: 'IS_TYPING', messageId: 'm1' }),
     ).toMatchObject({ kind: 'ignored' });
@@ -116,6 +117,18 @@ describe('RCS cards', () => {
         suggestionResponse: { postbackData: 'nudgely:1:talk', text: 'Talk' },
       }),
     ).toMatchObject({ kind: 'reply', postback: 'nudgely:1:talk' });
+    expect(
+      parseRbmPayload({
+        agentId: 'a@rbm.goog',
+        senderPhoneNumber: '+919876543210',
+        eventType: 'UNSUBSCRIBE',
+        eventId: 'e9',
+        messageId: 'm1',
+      }),
+    ).toMatchObject({ kind: 'unsubscribe', phone: '+919876543210', eventId: 'e9' });
+    expect(
+      parseRbmPayload({ agentId: 'a@rbm.goog', eventType: 'SUBSCRIBE', messageId: 'm1' }),
+    ).toMatchObject({ kind: 'ignored' });
     expect(parseRbmPayload({ agentId: 'a@rbm.goog', messageId: 'u2', text: 'STOP' })).toMatchObject(
       { kind: 'reply', text: 'STOP' },
     );

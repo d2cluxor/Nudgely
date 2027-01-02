@@ -10,7 +10,9 @@ type FetchLike = typeof fetch;
  *        output_audio_codec } → { request_id, audios: [base64] }
  *   POST https://api.sarvam.ai/speech-to-text  multipart { file, model, language_code ('unknown'
  *        to detect), mode } → { request_id, transcript, language_code }; REST audio ≤ 30 s.
- * Speaker names belong to a model (bulbul:v3 here); a wrong pair is a 400 [VERIFY on upgrades].
+ * Speaker names belong to a model (bulbul:v3 here) and are not shared between models, so a wrong
+ * pair is refused (checked 2 Jan 2027: docs.sarvam.ai/api-reference-docs/text-to-speech/convert;
+ * check again on model upgrades).
  */
 export class SarvamSpeech implements SpeechProvider {
   readonly name = 'sarvam';

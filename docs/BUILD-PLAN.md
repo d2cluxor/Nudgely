@@ -246,3 +246,9 @@ The owner chose the recommended default for every open decision; see [DECISIONS.
 | J1  | Staff can't publish to a journey that is on (edits stay a draft); only owner, developer and support staff can read brand chats, never sales                       | 113       | ✅     |
 | J2  | Voice agent daily limit counts only calls it places; WhatsApp group posts count in spend, caps and limits with a cost estimate (Meta bills the brand directly)    | 114       | ✅     |
 | J3  | Nudgely GST invoice when a Shopify outcome month can't be charged; 30-day cycle disclosure and overlap credit; skipped reorder enrollments not counted as Started | 115       | ✅     |
+
+## Phase K: fact check against official sources (2 January 2027) ✅
+
+All places in the code marked to check were checked against official sources: 81 confirmed, 15
+fixed, 16 still need a live account, the provider's support or a CA. See
+[fact-check/README.md](fact-check/README.md). Migration 116 stores Shopify's renewal date.

@@ -6,7 +6,11 @@
  * Backfill and reconciliation read the Admin GraphQL API, but the normaliser (shopify.ts) works on
  * Shopify's REST webhook JSON. The mappers below turn GraphQL nodes into that same REST shape, so
  * a backfilled order goes down exactly the path a webhook order does. Field names follow Admin API
- * 2026-10 [EXT-VERIFY on each API version bump].
+ * 2026-10; recheck on each API version bump (checked 2 Jan 2027 against the 2026-10 schema:
+ * shopify.dev/docs/api/admin-graphql/2026-10). Still valid but deprecated in 2026-10:
+ * Customer.email/phone/emailMarketingConsent/smsMarketingConsent (use defaultEmailAddress /
+ * defaultPhoneNumber), Product.featuredImage and ProductVariant.image. Move off them before a
+ * later version removes them.
  */
 
 /**
@@ -26,7 +30,8 @@ export function shopifyApiVersion(override?: string | null): string {
 /**
  * Access scopes. write_orders: tag orders and mark COD orders paid after an online payment.
  * write_pixels + read_customer_events: the web pixel for browse abandonment. Orders older than
- * 60 days need read_all_orders, which Shopify grants on request [EXT-VERIFY].
+ * 60 days need read_all_orders, which Shopify grants on request (checked 2 Jan 2027:
+ * shopify.dev/docs/api/usage/access-scopes).
  */
 export const SHOPIFY_SCOPES = [
   'read_orders',

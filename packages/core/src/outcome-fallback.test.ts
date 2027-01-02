@@ -38,6 +38,31 @@ describe('Shopify outcome overlap credit (115)', () => {
     ).toBe(0);
   });
 
+  it("counts renewals from Shopify's reported renewal date when the charge joined the store's cycle part-way (116)", () => {
+    const base = {
+      activatedAt: ist('2026-12-01T10:00:00'),
+      endedAt: ist('2026-12-20T10:00:00'),
+      fixedFeeMinor: 299_900,
+      periodEnd: ist('2026-12-10T10:00:00'),
+    };
+    // From the approval day the renewal would be 31 Dec; the store's cycle renews on 9 Jan.
+    expect(shopifyOverlapFees({ ...base, stoppedAt: ist('2027-01-05T00:00:00') }).minor).toBe(0);
+    const one = shopifyOverlapFees({ ...base, stoppedAt: ist('2027-01-16T00:00:00') });
+    expect(one.renewals).toEqual([ist('2027-01-09T10:00:00')]);
+    // A later reported date on the same cycle gives the same renewals.
+    expect(
+      shopifyOverlapFees({
+        ...base,
+        periodEnd: ist('2027-02-08T10:00:00'),
+        stoppedAt: ist('2027-01-16T00:00:00'),
+      }).renewals,
+    ).toEqual(one.renewals);
+    // Without a reported date, the approval day is used (115 behaviour).
+    expect(
+      shopifyOverlapFees({ ...base, periodEnd: null, stoppedAt: ist('2027-01-05T00:00:00') }).minor,
+    ).toBe(299_900);
+  });
+
   it('takes the overlap off the usage charge after dispute credit, never below zero', () => {
     const c = shopifyOutcomeCharge({
       feeMinor: 500_000,

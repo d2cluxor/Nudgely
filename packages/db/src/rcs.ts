@@ -403,6 +403,18 @@ async function applyRbmEvent(db: Queryable, workspaceId: string, account: { id: 
     }
     return;
   }
+  if (e.kind === 'unsubscribe') {
+    // The app's Unsubscribe button: the same opt-out as replying STOP, without crediting a click.
+    const c = await db.query<{ contact_id: string | null }>(
+      `select contact_id from messages where channel = 'rcs' and channel_account_id = $1 and to_address = $2 and contact_id is not null
+        order by created_at desc limit 1`,
+      [account.id, e.phone],
+    );
+    const k = await db.query<{ id: string }>(`select id from contacts where phone_e164 = $1 and deleted_at is null limit 1`, [e.phone]);
+    const contactId = c.rows[0]?.contact_id ?? k.rows[0]?.id;
+    if (contactId) await withdrawSmsOffers(db, workspaceId, contactId, { event: 'UNSUBSCRIBE', channel: 'rcs', event_id: e.eventId }, e.at);
+    return;
+  }
   // A reply or a button tap: credit the latest card to this phone, and honour STOP for SMS/RCS offers.
   const last = await db.query<{ id: string; contact_id: string | null }>(
     `select id, contact_id from messages where channel = 'rcs' and channel_account_id = $1 and to_address = $2 and status in ('sent', 'delivered', 'read')
@@ -415,14 +427,19 @@ async function applyRbmEvent(db: Queryable, workspaceId: string, account: { id: 
     const c = await db.query<{ id: string }>(`select id from contacts where phone_e164 = $1 and deleted_at is null limit 1`, [e.phone]);
     const contactId = msg?.contact_id ?? c.rows[0]?.id;
     if (!contactId) return;
-    const cur = await db.query<{ status: string }>(`select status::text from consents where contact_id = $1 and channel = 'sms' and purpose = 'marketing'`, [contactId]);
-    if (cur.rows[0]?.status === 'withdrawn') return;
-    await db.query(
-      `insert into consent_events (workspace_id, contact_id, channel, purpose, action, notice_version, source, actor_type, actor_id, evidence, occurred_at)
-       values ($1, $2, 'sms', 'marketing', 'withdraw', 'keyword', 'inbound_opt_out_keyword', 'contact', $2, $3, $4)`,
-      [workspaceId, contactId, { keyword: e.text.trim().slice(0, 20), channel: 'rcs', provider_message_id: e.messageId }, e.at],
-    );
+    await withdrawSmsOffers(db, workspaceId, contactId, { keyword: e.text.trim().slice(0, 20), channel: 'rcs', provider_message_id: e.messageId }, e.at);
   }
+}
+
+/** Withdraws SMS/RCS marketing consent (RCS offers use it), once: a second opt-out changes nothing. */
+async function withdrawSmsOffers(db: Queryable, workspaceId: string, contactId: string, evidence: Record<string, unknown>, at: Date): Promise<void> {
+  const cur = await db.query<{ status: string }>(`select status::text from consents where contact_id = $1 and channel = 'sms' and purpose = 'marketing'`, [contactId]);
+  if (cur.rows[0]?.status === 'withdrawn') return;
+  await db.query(
+    `insert into consent_events (workspace_id, contact_id, channel, purpose, action, notice_version, source, actor_type, actor_id, evidence, occurred_at)
+     values ($1, $2, 'sms', 'marketing', 'withdraw', 'keyword', 'inbound_opt_out_keyword', 'contact', $2, $3, $4)`,
+    [workspaceId, contactId, evidence, at],
+  );
 }
 
 export async function workspacesWithPendingRcsEvents(pool: Pool, limit = 200): Promise<string[]> {

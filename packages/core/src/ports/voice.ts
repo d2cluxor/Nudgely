@@ -4,7 +4,8 @@
  *   VoicePipeline  the realtime media leg: takes Meta's WebRTC call (SDP), runs speech-to-text and
  *                  text-to-speech, and asks us for each reply (POST turnUrl). The real adapter
  *                  talks to a voice gateway we run next to the app (reference build: Pipecat's
- *                  WhatsApp/SmallWebRTC transport with Sarvam STT/TTS [VERIFY]); the sandbox one
+ *                  WhatsApp/SmallWebRTC transport with Sarvam STT/TTS; both in Pipecat's
+ *                  docs, checked 2 Jan 2027: docs.pipecat.ai; the pair untested live); the sandbox one
  *                  returns a fake SDP and plays scripted turns in tests.
  *   VoiceBrain     the reasoning step for one turn (Claude via the Messages API, or a rule-based
  *                  demo when no key is set). Output is JSON matching VOICE_OUTPUT_SCHEMA.

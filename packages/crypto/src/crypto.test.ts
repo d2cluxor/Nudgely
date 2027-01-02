@@ -184,15 +184,20 @@ describe('verifyShopifyQueryHmac', () => {
       timestamp: String(now),
       ...extra,
     });
-    const msg = [...p.entries()]
-      .sort(([a], [b]) => (a < b ? -1 : 1))
-      .map(([k, v]) => `${k}=${v}`)
-      .join('&');
+    // Signed the way Shopify's API library does it: sorted, then URL-encoded (spaces as %20).
+    const msg = new URLSearchParams([...p.entries()].sort(([a], [b]) => (a < b ? -1 : 1)))
+      .toString()
+      .replace(/\+/g, '%20');
     p.set('hmac', createHmac('sha256', secret).update(msg).digest('hex'));
     return p;
   };
   it('accepts a correctly signed, fresh query', () => {
     expect(verifyShopifyQueryHmac(signed({}), secret)).toBe(true);
+  });
+  it('signs values that need URL-encoding in their encoded form', () => {
+    expect(
+      verifyShopifyQueryHmac(signed({ host: 'YWRtaW4/c3RvcmU+eA==', locale: 'en IN' }), secret),
+    ).toBe(true);
   });
   it('rejects tampering, a wrong secret and stale timestamps', () => {
     const p = signed({});

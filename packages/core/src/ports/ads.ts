@@ -8,7 +8,8 @@ import type { SecretHandle } from './common';
  *
  * Token: a user or system-user access token with ads_management and ads_read, plus
  * pages_show_list, pages_read_engagement and pages_manage_ads for the Page that runs the ads,
- * and business_management for business-owned ad accounts [VERIFY the exact set on the app review].
+ * and business_management for business-owned ad accounts (checked 2 Jan 2027:
+ * developers.facebook.com/docs/permissions; Meta's App Review still has to grant them).
  */
 export interface AdsContext {
   workspaceId: string;
@@ -70,7 +71,8 @@ export interface AdsProvider {
   ): Promise<number>;
   /**
    * Removes SHA-256 hashed phones from a custom audience (DELETE /{audience}/users, PHONE
-   * schema). One call per batch of at most 10,000 [VERIFY the removal batch limit].
+   * schema). One call per batch of at most 10,000 (checked 2 Jan 2027:
+   * developers.facebook.com/docs/marketing-api/reference/custom-audience/users).
    */
   removeAudienceUsers(ctx: AdsContext, audienceId: string, hashes: string[]): Promise<number>;
   deleteAudience(ctx: AdsContext, audienceId: string): Promise<void>;

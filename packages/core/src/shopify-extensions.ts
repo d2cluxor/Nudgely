@@ -9,7 +9,7 @@
  * Handles and field keys here must match the shopify.extension.toml files exactly
  * (shopify-extensions.test.ts checks it). Sources:
  *  https://shopify.dev/docs/apps/build/flow/actions/endpoints
- *  https://shopify.dev/docs/apps/build/flow/triggers/reference  [EXT-VERIFY on API bumps]
+ *  https://shopify.dev/docs/apps/build/flow/triggers/reference  (checked 2 Jan 2027; recheck on API bumps)
  */
 
 // -- Flow actions --------------------------------------------------------------------------
